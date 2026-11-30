@@ -182,7 +182,8 @@ function Ledger({ company }) {
                             the spare reverses it on the day it was removed. Spares used before transfers were recorded are
                             transferred on the day they were used, at their current cost. A job card invoice from before go-live
                             stays with NVS Travels; if the card belongs to Pvt Ltd, an invoice transfer moves its Approved Amount
-                            across once finance accepts it. A reconciliation adjustment
+                            across once finance accepts it. The other company&apos;s scrap used on a refurbishment is a scrap
+                            transfer at the value the exec gave, and works like a spare transfer. A reconciliation adjustment
                             moves only the figure it reconciles, and has no GST.
                         </p>
                     </>

@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { refurbishedName, refurbishmentLinesError, toRefurbishmentLine, approvedAmountError, refurbishmentSource } from '../refurbishment'
+import {
+    refurbishedName, refurbishmentLinesError, toRefurbishmentLine, approvedAmountError, refurbishmentSource,
+    isScrapTransfer, transferLimitPaise, transferValueError, scrapTransfers, emptyScrapNotice, scrapTransferNote,
+} from '../refurbishment'
+import { companyLabel } from '../../constants/vehicleCompanies'
 
 const scrapById = {
     s1: { quantity_snapshot: 4, unit_snapshot: 'pcs', part_name_snapshot: 'Alternator' },
@@ -110,5 +114,84 @@ describe('refurbishmentSource', () => {
 
     it('falls back when the scrap row cannot be read', () => {
         expect(refurbishmentSource({ scrap_inventory_id: 's1', scrap: null }).kind).toBe('unknown')
+    })
+})
+
+// MAIN-187 — the other company's scrap, used through a transfer at a value below its
+// purchase value. Battery Cable on staging: latest cost 270.0135 incl. GST, so 2 units
+// must be under ₹540.03 — the same limit record_refurbishment refused at.
+describe('scrap transfers', () => {
+    const cable = {
+        company: 'nvs_travels', transfer_unit_cost: '270.013500000000000000000000',
+        quantity_snapshot: 5, unit_snapshot: 'pcs', part_name_snapshot: 'Battery Cable',
+    }
+    const byId = { s1: scrapById.s1 && { ...scrapById.s1, company: 'nvs_travel_solutions' }, c1: cable }
+    const transferLine = over => fromScrap({ scrap_id: 'c1', quantity: '2', transfer_value: '540.02', ...over })
+
+    it('is a transfer only when the scrap is the other company\'s', () => {
+        expect(isScrapTransfer(cable, 'nvs_travel_solutions')).toBe(true)
+        expect(isScrapTransfer(cable, 'nvs_travels')).toBe(false)
+        expect(isScrapTransfer(cable, '')).toBe(false)
+        expect(isScrapTransfer(undefined, 'nvs_travels')).toBe(false)
+    })
+
+    it('limits the value to quantity × latest cost, rounded as the database does', () => {
+        expect(transferLimitPaise(cable, '2')).toBe(54003)
+        expect(transferLimitPaise(cable, '')).toBeNull()
+        expect(transferLimitPaise({ ...cable, transfer_unit_cost: null }, '2')).toBeNull()
+    })
+
+    it('needs a value above ₹0 and below the limit', () => {
+        expect(transferValueError(transferLine(), cable)).toBeNull()
+        expect(transferValueError(transferLine({ transfer_value: '' }), cable)).toMatch(/above ₹0/)
+        expect(transferValueError(transferLine({ transfer_value: '0' }), cable)).toMatch(/above ₹0/)
+        expect(transferValueError(transferLine({ transfer_value: 'abc' }), cable)).toMatch(/above ₹0/)
+        expect(transferValueError(transferLine({ transfer_value: '540.03' }), cable)).toBe('Must be less than ₹540.03, its purchase value.')
+    })
+
+    it('refuses a part with no purchase price', () => {
+        expect(transferValueError(transferLine(), { ...cable, transfer_unit_cost: null })).toMatch(/no purchase price/)
+    })
+
+    it('is checked with the other lines, only for transfer lines', () => {
+        expect(refurbishmentLinesError([transferLine()], byId, 'nvs_travel_solutions')).toBeNull()
+        expect(refurbishmentLinesError([transferLine({ transfer_value: '' })], byId, 'nvs_travel_solutions'))
+            .toBe('"Battery Cable": Enter a transfer value above ₹0.')
+        // Billed to the scrap's own company: no value needed.
+        expect(refurbishmentLinesError([transferLine({ transfer_value: '' })], byId, 'nvs_travels')).toBeNull()
+    })
+
+    it('sends the value only for a transfer line', () => {
+        expect(toRefurbishmentLine(transferLine(), { transfer: true })).toEqual({
+            scrap_inventory_id: 'c1', quantity: 2, unit_price: 100, gst_rate: 18, transfer_value: 540.02,
+        })
+        expect(toRefurbishmentLine(transferLine())).not.toHaveProperty('transfer_value')
+    })
+
+    it('lists the transfers for the confirm popup', () => {
+        const lines = [transferLine(), fromScrap(), notInList()]
+        expect(scrapTransfers(lines, byId, 'nvs_travel_solutions')).toEqual([
+            { part: 'Battery Cable', quantity: 2, unit: 'pcs', from: 'nvs_travels', paise: 54002 },
+        ])
+        expect(scrapTransfers(lines, byId, 'nvs_travels')).toEqual([
+            { part: 'Alternator', quantity: 2, unit: 'pcs', from: 'nvs_travel_solutions', paise: 0 },
+        ])
+    })
+
+    it('explains an empty list when the other company has scrap', () => {
+        const base = { billedToLabel: 'NVS Travel Solutions Pvt Ltd', otherLabel: 'NVS Travels', workshop: 'Bannerghatta' }
+        expect(emptyScrapNotice({ ...base, ownCount: 0, otherCount: 921 }))
+            .toBe('No NVS Travel Solutions Pvt Ltd scrap at Bannerghatta — NVS Travels has 921 items. They can be used through a transfer.')
+        expect(emptyScrapNotice({ ...base, ownCount: 0, otherCount: 1 })).toMatch(/has 1 item\./)
+        expect(emptyScrapNotice({ ...base, ownCount: 3, otherCount: 921 })).toBeNull()
+        expect(emptyScrapNotice({ ...base, ownCount: 0, otherCount: 0 })).toBeNull()
+    })
+
+    it('reads a saved transfer, embedded as an object or an array of one', () => {
+        const t = { amount: '1540.5', from_company: 'nvs_travels' }
+        expect(scrapTransferNote({ transfer: t }, companyLabel)).toBe('Transferred from NVS Travels · ₹1,540.50')
+        expect(scrapTransferNote({ transfer: [t] }, companyLabel)).toBe('Transferred from NVS Travels · ₹1,540.50')
+        expect(scrapTransferNote({ transfer: [] }, companyLabel)).toBeNull()
+        expect(scrapTransferNote(null, companyLabel)).toBeNull()
     })
 })

@@ -133,7 +133,7 @@ export function useScrapInventory(filters = {}) {
                     company,
                     location:workshop_locations!location_id(id, name),
                     job_card:job_cards!source_job_card_id(job_card_number),
-                    ${AUDIT_SOURCE_EMBED}
+                    ${AUDIT_SOURCE_EMBED}${filters.withTransferCost ? ',\n                    transfer_unit_cost' : ''}
                 `)
                 .order('created_at', { ascending: false })
 
@@ -338,6 +338,7 @@ export function useRefurbishmentInvoiceLines(invoiceId) {
                     part:parts(name, part_number, unit),
                     refurbishment:scrap_refurbishments(
                         id, comment, scrap_inventory_id,
+                        transfer:scrap_transfers(amount, from_company),
                         original:parts!original_part_id(name, part_number),
                         scrap:scrap_inventory!scrap_inventory_id(
                             job_card:job_cards!source_job_card_id(job_card_number),
@@ -365,6 +366,7 @@ export function useRefurbishments(filters = {}) {
                     comment,
                     created_at,
                     scrap_inventory_id,
+                    transfer:scrap_transfers(amount, from_company),
                     original:parts!original_part_id(name, part_number, unit),
                     refurbished:parts!refurbished_part_id(name),
                     created_by_user:users!created_by(name),

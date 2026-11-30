@@ -11,15 +11,23 @@ import { EMPTY_INVOICE_FORM, invoiceFormToRow, validateInvoiceForm } from '../ou
 import { useParts } from '../../hooks/useInventory'
 import { useWorkshopLocations } from '../../hooks/useWorkshopLocations'
 import { useScrapInventory, useRecordRefurbishment, scrapSourceLabel } from '../../hooks/useScrap'
+import { useConfirm } from '../../hooks/useFeedback'
 import { lineTotal, invoiceTotal } from '../../lib/invoiceDiscount'
 import { todayLocal } from '../../utils/datetime'
 import {
     approvedAmountError,
+    emptyScrapNotice,
+    isScrapTransfer,
     refurbishedName,
     refurbishmentLinesError,
+    scrapTransfers,
     toRefurbishmentLine,
+    transferHasNoPrice,
+    transferLimitPaise,
+    transferValueError,
 } from '../../utils/refurbishment'
 import { gstRateOptions } from '../../constants/gstRates'
+import { STOCK_COMPANIES, companyLabel, companyShortLabel } from '../../constants/vehicleCompanies'
 
 const NOT_FOUND_SENTINEL = '__NOT_FOUND__'
 const NEW_PART_SENTINEL = '__NEW__'
@@ -40,12 +48,16 @@ const emptyLine = key => ({
     unit_price: '',
     gst_rate: '0',
     comment: '',
+    transfer_value: '',
 })
+
+const rupees = paise => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 export default function RecordRefurbishmentModal({ onClose }) {
     const { data: parts = [] } = useParts()
     const { data: locations = [] } = useWorkshopLocations()
     const record = useRecordRefurbishment()
+    const confirm = useConfirm()
     const todayStr = todayLocal()
 
     const nextKey = useRef(1)
@@ -69,11 +81,27 @@ export default function RecordRefurbishmentModal({ onClose }) {
     // With a single workshop there is nothing to choose, so pick it for them.
     const locationId = invoice.location_id || (locations.length === 1 ? locations[0].id : '')
 
-    // Only scrap of the Billed to company: the refurbished stock becomes that company's,
-    // so another company's scrap would pass between them unrecorded (MAIN-157).
+    // Both companies' scrap at the workshop, Billed to's first. The refurbished stock
+    // becomes Billed to's, so the other company's scrap is used only through a transfer
+    // at a value the exec gives (MAIN-157, MAIN-187).
     const scrapReady = !!locationId && !!invoice.billed_to
-    const { data: scrapRows = [] } = useScrapInventory({ status: 'in_storage', location_id: locationId, company: invoice.billed_to })
-    const scrapItems = useMemo(() => (scrapReady ? scrapRows : []), [scrapRows, scrapReady])
+    const { data: scrapRows = [] } = useScrapInventory({ status: 'in_storage', location_id: locationId, withTransferCost: true })
+    const scrapItems = useMemo(() => {
+        if (!scrapReady) return []
+        const own = scrapRows.filter(s => s.company === invoice.billed_to)
+        const other = scrapRows.filter(s => s.company !== invoice.billed_to)
+        return [...own, ...other]
+    }, [scrapRows, scrapReady, invoice.billed_to])
+    const otherCompany = STOCK_COMPANIES.find(c => c.value !== invoice.billed_to)?.value
+    const scrapNotice = scrapReady
+        ? emptyScrapNotice({
+            ownCount: scrapItems.filter(s => s.company === invoice.billed_to).length,
+            otherCount: scrapItems.filter(s => s.company !== invoice.billed_to).length,
+            billedToLabel: companyLabel(invoice.billed_to),
+            otherLabel: companyLabel(otherCompany),
+            workshop: locations.find(l => l.id === locationId)?.name,
+        })
+        : null
     const scrapById = useMemo(
         () => Object.fromEntries(scrapItems.map(s => [s.id, s])),
         [scrapItems]
@@ -86,7 +114,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
 
     // Scrap items belong to one workshop and one company, so earlier picks no longer apply.
     const clearScrapPicks = () =>
-        setLines(prev => prev.map(l => ({ ...l, scrap_id: '', quantity: l.notFound ? l.quantity : '' })))
+        setLines(prev => prev.map(l => ({ ...l, scrap_id: '', transfer_value: '', quantity: l.notFound ? l.quantity : '' })))
 
     function chooseWorkshop(id) {
         setInvoice(p => ({ ...p, location_id: id }))
@@ -100,9 +128,9 @@ export default function RecordRefurbishmentModal({ onClose }) {
 
     function chooseScrap(line, value) {
         if (value === NOT_FOUND_SENTINEL) {
-            updateLine(line.key, { notFound: true, scrap_id: '', quantity: '' })
+            updateLine(line.key, { notFound: true, scrap_id: '', quantity: '', transfer_value: '' })
         } else {
-            updateLine(line.key, { scrap_id: value, quantity: '' })
+            updateLine(line.key, { scrap_id: value, quantity: '', transfer_value: '' })
         }
     }
 
@@ -144,10 +172,30 @@ export default function RecordRefurbishmentModal({ onClose }) {
             setError('Check the invoice details.')
             return
         }
-        const problem = refurbishmentLinesError(lines, scrapById) || amountProblem
+        const problem = refurbishmentLinesError(lines, scrapById, invoice.billed_to) || amountProblem
         if (problem) {
             setError(problem)
             return
+        }
+
+        // MAIN-187: the other company's scrap moves between the companies' books, so the
+        // exec sees each transfer and its value before anything is saved.
+        const transfers = scrapTransfers(lines, scrapById, invoice.billed_to)
+        if (transfers.length > 0) {
+            const total = transfers.reduce((sum, t) => sum + t.paise, 0)
+            const ok = await confirm({
+                title: transfers.length === 1 ? 'Transfer 1 scrap item?' : `Transfer ${transfers.length} scrap items?`,
+                message: [
+                    `These are another company's scrap. Saving transfers them to ${companyLabel(invoice.billed_to)}, and the values go into both company ledgers.`,
+                    '',
+                    ...transfers.map(t => `• ${t.part} × ${fmt(t.quantity)} ${t.unit ?? ''} — from ${companyLabel(t.from)} — ${rupees(t.paise)}`),
+                    '',
+                    `Total: ${rupees(total)}`,
+                ].join('\n'),
+                confirmLabel: 'Transfer and record',
+                tone: 'primary',
+            })
+            if (!ok) return
         }
 
         const { invoice_no, date_of_activity, ...details } = invoiceFormToRow(invoiceForm)
@@ -161,7 +209,9 @@ export default function RecordRefurbishmentModal({ onClose }) {
                     location_id: locationId,
                     invoice_file_url: invoiceFile.url,
                 },
-                lines: lines.map(toRefurbishmentLine),
+                lines: lines.map(l => toRefurbishmentLine(l, {
+                    transfer: !l.notFound && isScrapTransfer(scrapById[l.scrap_id], invoice.billed_to),
+                })),
             })
             onClose()
         } catch (err) {
@@ -213,7 +263,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                     value={invoice.billed_to}
                                     onChange={chooseBilledTo}
                                     showError={showErrors}
-                                    hint="The refurbished parts become this company's stock, and only its scrap can be used."
+                                    hint="The refurbished parts become this company's stock. The other company's scrap can be used through a transfer."
                                 />
                                 <div>
                                     <label className="block text-xs font-medium text-gray-600 mb-1">
@@ -263,6 +313,11 @@ export default function RecordRefurbishmentModal({ onClose }) {
 
                         <div>
                             <h3 className="text-sm font-semibold text-gray-700 mb-3">Refurbished Parts</h3>
+                            {scrapNotice && (
+                                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">
+                                    {scrapNotice}
+                                </p>
+                            )}
                             <div className="space-y-3">
                                 <div className={`${LINE_GRID} px-1 text-xs font-medium text-gray-500`}>
                                     <div>Scrap item</div>
@@ -282,17 +337,32 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                     const quantity = Number(line.quantity)
                                     const tooMuch = available !== null && quantity > available
                                     const total = lineTotal(line)
+                                    const transfer = !line.notFound && isScrapTransfer(scrap, invoice.billed_to)
+                                    const transferLimit = transfer ? transferLimitPaise(scrap, line.quantity) : null
+                                    const transferProblem = transfer && (showErrors || line.transfer_value !== '')
+                                        ? transferValueError(line, scrap)
+                                        : null
 
                                     const takenElsewhere = new Set(
                                         lines.filter(l => l.key !== line.key).map(l => l.scrap_id).filter(Boolean)
                                     )
                                     const scrapOptions = scrapItems
                                         .filter(s => !takenElsewhere.has(s.id))
-                                        .map(s => ({
-                                            value: s.id,
-                                            label: `${s.part_name_snapshot}${s.part_number_snapshot ? ` (${s.part_number_snapshot})` : ''} · ${fmt(s.quantity_snapshot)} ${s.unit_snapshot} · ${scrapSourceLabel(s)}`,
-                                            searchText: s.source_vehicle_number,
-                                        }))
+                                        .map(s => {
+                                            const other = isScrapTransfer(s, invoice.billed_to)
+                                            const noPrice = other && transferHasNoPrice(s)
+                                            return {
+                                                value: s.id,
+                                                label: `${s.part_name_snapshot}${s.part_number_snapshot ? ` (${s.part_number_snapshot})` : ''} · ${fmt(s.quantity_snapshot)} ${s.unit_snapshot} · ${scrapSourceLabel(s)}`,
+                                                searchText: s.source_vehicle_number,
+                                                ...(other ? {
+                                                    badge: noPrice
+                                                        ? `${companyShortLabel(s.company)} · no price, can't transfer`
+                                                        : `${companyShortLabel(s.company)} scrap — transfer`,
+                                                    disabled: noPrice,
+                                                } : {}),
+                                            }
+                                        })
 
                                     return (
                                         <div key={line.key} className="space-y-2">
@@ -405,6 +475,32 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                                         value={line.comment}
                                                         onChange={e => updateLine(line.key, { comment: e.target.value })}
                                                     />
+                                                </div>
+                                            )}
+
+                                            {transfer && (
+                                                <div className="flex flex-wrap items-start gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                                                    <label className="text-xs text-amber-900 pt-2">
+                                                        Transfer value from {companyLabel(scrap.company)} (₹) <span className="text-red-500">*</span>
+                                                    </label>
+                                                    <div className="w-36">
+                                                        <input
+                                                            type="number"
+                                                            min="0"
+                                                            step="0.01"
+                                                            aria-label="Transfer value"
+                                                            className={`no-spinner w-full border rounded-lg px-2 py-1.5 text-sm bg-white focus:ring-2 ${transferProblem ? 'border-red-400 focus:ring-red-500' : 'focus:ring-blue-500'}`}
+                                                            placeholder="0.00"
+                                                            value={line.transfer_value}
+                                                            onChange={e => updateLine(line.key, { transfer_value: e.target.value })}
+                                                        />
+                                                    </div>
+                                                    <p className={`text-xs pt-2 ${transferProblem ? 'text-red-600' : 'text-amber-800'}`}>
+                                                        {transferProblem
+                                                            ?? (transferLimit !== null
+                                                                ? `Must be less than ${rupees(transferLimit)} (${fmt(line.quantity)} × ₹${Number(scrap.transfer_unit_cost).toFixed(2)} latest purchase price incl. GST).`
+                                                                : `Enter the quantity to see the limit: under ₹${Number(scrap.transfer_unit_cost).toFixed(2)} per ${scrap.unit_snapshot ?? 'unit'}, the latest purchase price incl. GST.`)}
+                                                    </p>
                                                 </div>
                                             )}
 

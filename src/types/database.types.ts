@@ -1536,6 +1536,91 @@ export type Database = {
           },
         ]
       }
+      scrap_transfers: {
+        Row: {
+          amount: number
+          from_company: string
+          gst: number
+          gst_rate: number
+          id: string
+          limit_amount: number
+          part_id: string
+          part_name: string
+          posted_at: string
+          posted_by: string | null
+          posted_by_name: string | null
+          purchase_invoice_id: string
+          purchase_number: number | null
+          quantity: number
+          scrap_inventory_id: string | null
+          scrap_refurbishment_id: string
+          to_company: string
+          unit: string | null
+        }
+        Insert: {
+          amount: number
+          from_company: string
+          gst?: number
+          gst_rate?: number
+          id?: string
+          limit_amount: number
+          part_id: string
+          part_name: string
+          posted_at?: string
+          posted_by?: string | null
+          posted_by_name?: string | null
+          purchase_invoice_id: string
+          purchase_number?: number | null
+          quantity: number
+          scrap_inventory_id?: string | null
+          scrap_refurbishment_id: string
+          to_company: string
+          unit?: string | null
+        }
+        Update: {
+          amount?: number
+          from_company?: string
+          gst?: number
+          gst_rate?: number
+          id?: string
+          limit_amount?: number
+          part_id?: string
+          part_name?: string
+          posted_at?: string
+          posted_by?: string | null
+          posted_by_name?: string | null
+          purchase_invoice_id?: string
+          purchase_number?: number | null
+          quantity?: number
+          scrap_inventory_id?: string | null
+          scrap_refurbishment_id?: string
+          to_company?: string
+          unit?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scrap_transfers_purchase_invoice_id_fkey"
+            columns: ["purchase_invoice_id"]
+            isOneToOne: false
+            referencedRelation: "purchase_invoices"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scrap_transfers_scrap_inventory_id_fkey"
+            columns: ["scrap_inventory_id"]
+            isOneToOne: false
+            referencedRelation: "scrap_inventory"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scrap_transfers_scrap_refurbishment_id_fkey"
+            columns: ["scrap_refurbishment_id"]
+            isOneToOne: true
+            referencedRelation: "scrap_refurbishments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       scrap_writeoff: {
         Row: {
           description: string
@@ -3630,6 +3715,7 @@ export type Database = {
         Args: { p_part_id: string }
         Returns: number
       }
+      part_latest_unit_cost: { Args: { p_part_id: string }; Returns: number }
       part_name_key: { Args: { p_name: string }; Returns: string }
       payment_run_for: { Args: { p_date: string }; Returns: string }
       post_backfill_spare_transfers: {
@@ -3900,6 +3986,10 @@ export type Database = {
       transfer_stock: {
         Args: { p_from: string; p_items: Json; p_notes?: string; p_to: string }
         Returns: string
+      }
+      transfer_unit_cost: {
+        Args: { s: Database["public"]["Tables"]["scrap_inventory"]["Row"] }
+        Returns: number
       }
       vehicle_company_at: {
         Args: { p_at: string; p_registration: string }
