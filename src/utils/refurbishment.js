@@ -15,12 +15,67 @@ export function refurbishedName(name) {
 
 const hasAtMostTwoDecimals = n => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6
 
+const rupees = paise => `₹${(paise / 100).toFixed(2)}`
+
+/**
+ * MAIN-187: a scrap item of a company other than Billed to is used through a transfer.
+ * False until both are known.
+ */
+export const isScrapTransfer = (scrap, billedTo) => !!scrap && !!billedTo && scrap.company !== billedTo
+
+/**
+ * The transfer value must be below this, in paise: quantity × the part's latest cost per
+ * unit incl. GST (`transfer_unit_cost`), rounded as record_refurbishment rounds it. Null
+ * when the part has no price (it then cannot be transferred) or the quantity is not set.
+ */
+export function transferLimitPaise(scrap, quantity) {
+    const unitCost = Number(scrap?.transfer_unit_cost)
+    const qty = Number(quantity)
+    if (!(unitCost > 0) || !(qty > 0)) return null
+    return Math.round(qty * unitCost * 100)
+}
+
+/** Whether a transfer is impossible because the part has no purchase price. */
+export const transferHasNoPrice = scrap => !(Number(scrap?.transfer_unit_cost) > 0)
+
+/** What is wrong with a transfer line's value, or null. Mirrors record_refurbishment. */
+export function transferValueError(line, scrap) {
+    if (transferHasNoPrice(scrap)) return 'This part has no purchase price, so it cannot be transferred.'
+    const raw = String(line.transfer_value ?? '').trim()
+    const value = toPaise(raw)
+    if (raw === '' || Number.isNaN(value) || !(value > 0)) return 'Enter a transfer value above ₹0.'
+    const limit = transferLimitPaise(scrap, line.quantity)
+    if (limit !== null && value >= limit) return `Must be less than ${rupees(limit)}, its purchase value.`
+    return null
+}
+
+/**
+ * The lines that take the other company's scrap, for the confirm popup: part, quantity,
+ * unit, from which company and the value in paise.
+ */
+export function scrapTransfers(lines, scrapById, billedTo) {
+    return lines
+        .filter(l => !l.notFound && isScrapTransfer(scrapById[l.scrap_id], billedTo))
+        .map(l => {
+            const scrap = scrapById[l.scrap_id]
+            return {
+                part: scrap.part_name_snapshot,
+                quantity: Number(l.quantity),
+                unit: scrap.unit_snapshot,
+                from: scrap.company,
+                paise: toPaise(l.transfer_value),
+            }
+        })
+}
+
 /**
  * The first thing wrong with these lines, or null.
  * @param lines form lines
  * @param scrapById scrap rows available at the invoice's workshop, keyed by id
+ * @param billedTo the invoice's Billed to; a line of another company's scrap needs a
+ *                 transfer value (MAIN-187)
  */
-export function refurbishmentLinesError(lines, scrapById) {
+export function refurbishmentLinesError(lines, scrapById, billedTo) {
     if (lines.length === 0) return 'Add at least one refurbished part.'
 
     for (const line of lines) {
@@ -42,13 +97,21 @@ export function refurbishmentLinesError(lines, scrapById) {
         }
 
         if (line.unit_price === '' || !(Number(line.unit_price) >= 0)) return 'Enter a unit price for every line.'
+
+        if (isScrapTransfer(scrap, billedTo)) {
+            const problem = transferValueError(line, scrap)
+            if (problem) return `"${scrap.part_name_snapshot}": ${problem}`
+        }
     }
 
     return null
 }
 
-/** A form line as record_refurbishment expects it. */
-export function toRefurbishmentLine(line) {
+/**
+ * A form line as record_refurbishment expects it. `transfer` says the line takes the
+ * other company's scrap, so its transfer value goes along (MAIN-187).
+ */
+export function toRefurbishmentLine(line, { transfer = false } = {}) {
     return {
         ...(line.notFound
             ? { original_part_id: line.original_part_id, comment: line.comment.trim() }
@@ -56,7 +119,19 @@ export function toRefurbishmentLine(line) {
         quantity: Number(line.quantity),
         unit_price: Number(line.unit_price),
         gst_rate: Number(line.gst_rate) || 0,
+        ...(transfer ? { transfer_value: Number(line.transfer_value) } : {}),
     }
+}
+
+/**
+ * MAIN-187: why the scrap list for Billed to is empty at this workshop when the other
+ * company has some, e.g. "No NVS Travel Solutions Pvt Ltd scrap at Bannerghatta —
+ * NVS Travels has 921 items." Null when Billed to has scrap or neither does.
+ */
+export function emptyScrapNotice({ ownCount, otherCount, billedToLabel, otherLabel, workshop }) {
+    if (ownCount > 0 || otherCount === 0) return null
+    const items = otherCount === 1 ? '1 item' : `${otherCount} items`
+    return `No ${billedToLabel} scrap${workshop ? ` at ${workshop}` : ''} — ${otherLabel} has ${items}. They can be used through a transfer.`
 }
 
 /**
@@ -70,6 +145,18 @@ export function approvedAmountError(lines, approvedAmount) {
     const parts = Math.round(invoiceTotal(lines) * 100)
     if (parts === approved) return null
     return `The parts add up to ₹${(parts / 100).toFixed(2)}; the approved amount is ₹${(approved / 100).toFixed(2)}.`
+}
+
+/**
+ * MAIN-187: "Transferred from NVS Travels · ₹540.02" for a refurbishment line that used the
+ * other company's scrap, from its scrap_refurbishments row's `transfer` embed (an object,
+ * or an array of one); null for any other line.
+ */
+export function scrapTransferNote(refurbishment, companyLabel) {
+    const t = Array.isArray(refurbishment?.transfer) ? refurbishment.transfer[0] : refurbishment?.transfer
+    if (!t) return null
+    const amount = Number(t.amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    return `Transferred from ${companyLabel(t.from_company)} · ₹${amount}`
 }
 
 /**

@@ -42,6 +42,8 @@ export const ENTRY_TAGS = {
     spare_transfer_out:          { label: 'Spare transfer out',          className: 'bg-emerald-100 text-emerald-800' },
     spare_transfer_in_reversed:  { label: 'Spare transfer in reversed',  className: 'bg-red-100 text-red-800' },
     spare_transfer_out_reversed: { label: 'Spare transfer out reversed', className: 'bg-red-100 text-red-800' },
+    scrap_transfer_in:           { label: 'Scrap transfer in',           className: 'bg-amber-100 text-amber-800' },
+    scrap_transfer_out:          { label: 'Scrap transfer out',          className: 'bg-emerald-100 text-emerald-800' },
     invoice_transfer_in:         { label: 'Invoice transfer in',         className: 'bg-amber-100 text-amber-800' },
     invoice_transfer_out:        { label: 'Invoice transfer out',        className: 'bg-emerald-100 text-emerald-800' },
     adjustment:          { label: 'Adjustment', className: 'bg-orange-100 text-orange-800' },
@@ -74,8 +76,10 @@ export const isAdjustment = line => line.kind === 'adjustment' || line.kind === 
 export const isSpareTransfer = line => typeof line.kind === 'string' && line.kind.startsWith('spare_transfer_')
 /** An invoice transfer (MAIN-160): moves both figures, signed, like a spare transfer. */
 export const isInvoiceTransfer = line => line.kind === 'invoice_transfer_in' || line.kind === 'invoice_transfer_out'
+/** A scrap transfer (MAIN-187): the other company's scrap used on a refurbishment, signed. */
+export const isScrapTransfer = line => line.kind === 'scrap_transfer_in' || line.kind === 'scrap_transfer_out'
 /** A line whose Amount is shown with its sign: an adjustment or a transfer. */
-export const isSigned = line => isAdjustment(line) || isSpareTransfer(line) || isInvoiceTransfer(line)
+export const isSigned = line => isAdjustment(line) || isSpareTransfer(line) || isInvoiceTransfer(line) || isScrapTransfer(line)
 /** A vehicle sale between the companies: its GST is not spending. */
 const isVehicleSale = line => line.kind === 'vehicle_sold' || line.kind === 'vehicle_bought'
 /** A reversed adjustment: shown struck through, adds nothing. */
@@ -87,7 +91,7 @@ export const isVoided = line => line.kind === 'reversed_adjustment'
  */
 export function lineAmount(line) {
     if (isAdjustment(line)) return Number(line.detail?.amount ?? 0)
-    if (isSpareTransfer(line) || isInvoiceTransfer(line)) return Number(line.spend)
+    if (isSpareTransfer(line) || isInvoiceTransfer(line) || isScrapTransfer(line)) return Number(line.spend)
     return isSpend(line) ? Number(line.spend) : Math.abs(Number(line.owed))
 }
 export const entryDay = line => formatAs(line.entry_at, 'yyyy-MM-dd', '')
@@ -170,6 +174,22 @@ export function describeEntry(line, company) {
                 ].filter(Boolean).join(' · '),
                 link: d.job_card_number != null
                     ? { to: `/job-cards/${d.job_card_number}`, label: `Job card ${d.job_card_number}` }
+                    : null,
+            }
+        }
+        case 'scrap_transfer_in':
+        case 'scrap_transfer_out': {
+            const incoming = line.kind === 'scrap_transfer_in'
+            const qty = `${Number(d.quantity)} ${d.unit ?? ''}`.trim()
+            return {
+                title: `Scrap ${d.part} × ${qty} ${incoming ? 'from' : 'to'} ${companyLabel(d.other_company)}`,
+                sub: [
+                    'Used on a refurbishment',
+                    d.gst_rate != null && `GST ${Number(d.gst_rate)}% included`,
+                    d.posted_by && `Transferred by ${d.posted_by}`,
+                ].filter(Boolean).join(' · '),
+                link: d.purchase_number != null
+                    ? { to: purchaseInvoicePath(d.purchase_number), label: formatPurchaseNumber(d.purchase_number) }
                     : null,
             }
         }

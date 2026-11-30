@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useRefurbishmentInvoiceLines } from '../../hooks/useScrap'
 import { usePurchaseInvoiceForm } from '../../hooks/usePurchaseInvoiceForm'
-import { refurbishmentSource } from '../../utils/refurbishment'
+import { refurbishmentSource, scrapTransferNote } from '../../utils/refurbishment'
+import { companyLabel } from '../../constants/vehicleCompanies'
 import { invoiceTotal as calcInvoiceTotal } from '../../lib/invoiceDiscount'
 import { PurchaseInvoiceModal, PurchaseInvoiceFields, InvoiceTotal } from './PurchaseInvoiceShared'
 import BilledToField from './BilledToField'
@@ -99,6 +100,7 @@ export default function EditRefurbishmentModal({ invoice, onClose }) {
                             {(lines ?? []).map(line => {
                                 const refurb = line.refurbishment
                                 const source = refurbishmentSource(refurb)
+                                const transferNote = scrapTransferNote(refurb, companyLabel)
                                 return (
                                     <tr key={line.id} className="align-top">
                                         <td className="px-3 py-2">
@@ -118,6 +120,9 @@ export default function EditRefurbishmentModal({ invoice, onClose }) {
                                                     </Link>
                                                 ) : source.label}
                                             </span>
+                                            {transferNote && (
+                                                <div className="text-xs text-amber-800 mt-1 whitespace-nowrap">{transferNote}</div>
+                                            )}
                                         </td>
                                         <td className="px-3 py-2 text-right text-gray-700 whitespace-nowrap">
                                             {fmtQty(line.quantity)} {line.part?.unit}

@@ -295,3 +295,29 @@ describe('backfilled and invoice transfers', () => {
         expect([t.spent, t.owed]).toEqual([0, 170])
     })
 })
+
+// MAIN-187 — the other company's scrap used on a refurbishment: moves both figures,
+// signed, like a spare transfer, and links to the refurbishment invoice.
+describe('scrap transfers', () => {
+    const detail = {
+        purchase_number: 267, part: 'Battery Cable', unit: 'pcs', quantity: 2, amount: 540.02, gst_rate: 18,
+        other_company: 'nvs_travels', posted_by: 'Darryl',
+    }
+    const scrapIn = { kind: 'scrap_transfer_in', entry_at: '2026-12-01T06:00:00+00:00', spend: 540.02, owed: -540.02, gst: 82.38, gst_status: 'inter_company', detail }
+    const scrapOut = { ...scrapIn, kind: 'scrap_transfer_out', spend: -540.02, owed: 540.02, gst: -82.38, detail: { ...detail, other_company: 'nvs_travel_solutions' } }
+
+    it('reads the part, the other company and the refurbishment', () => {
+        const e = describeEntry(scrapIn, 'nvs_travel_solutions')
+        expect(e.title).toBe('Scrap Battery Cable × 2 pcs from NVS Travels')
+        expect(e.sub).toBe('Used on a refurbishment · GST 18% included · Transferred by Darryl')
+        expect(e.link).toEqual({ to: '/inventory?tab=history&invoice=PI-267', label: 'PI-267' })
+        expect(describeEntry(scrapOut, 'nvs_travels').title).toBe('Scrap Battery Cable × 2 pcs to NVS Travel Solutions Pvt Ltd')
+    })
+
+    it('is signed and moves spending, owed and GST', () => {
+        expect(isSigned(scrapIn)).toBe(true)
+        expect(lineAmount(scrapOut)).toBe(-540.02)
+        const t = ledgerTotals([scrapIn])
+        expect([t.spent, t.owed, t.spendGst]).toEqual([540.02, -540.02, 82.38])
+    })
+})

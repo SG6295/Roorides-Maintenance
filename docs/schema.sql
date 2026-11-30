@@ -2765,6 +2765,32 @@ CREATE FUNCTION public.company_ledger_lines(p_company text) RETURNS TABLE(entry_
     and  o.owner in ('nvs_travels', 'nvs_travel_solutions')
     and  o.owner <> oi.company
     and  p_company in (oi.company, o.owner)
+
+  union all
+
+  -- MAIN-187: the other company's scrap used on a refurbishment, at the value the exec
+  -- gave. Like a spare transfer: the Billed to company spends the value and owes it; the
+  -- supplying company's spending goes down by it and it is owed. GST moves with the
+  -- spending. Refurbishment lines cannot change, so there is no reversal.
+  select t.posted_at, 8, t.id,
+         case when t.to_company = p_company then 'scrap_transfer_in' else 'scrap_transfer_out' end,
+         (t.posted_at at time zone 'Asia/Kolkata')::date,
+         case when t.to_company = p_company then t.amount else -t.amount end,
+         case when t.to_company = p_company then -t.amount else t.amount end,
+         case when t.to_company = p_company then t.gst else -t.gst end,
+         'inter_company',
+         jsonb_build_object(
+             'purchase_number', t.purchase_number,
+             'part',            t.part_name,
+             'unit',            t.unit,
+             'quantity',        t.quantity,
+             'amount',          t.amount,
+             'gst_rate',        t.gst_rate,
+             'other_company',   case when t.to_company = p_company then t.from_company else t.to_company end,
+             'posted_at',       t.posted_at,
+             'posted_by',       t.posted_by_name)
+  from   public.scrap_transfers t
+  where  p_company in (t.from_company, t.to_company)
 $$;
 
 
@@ -2774,7 +2800,7 @@ ALTER FUNCTION public.company_ledger_lines(p_company text) OWNER TO postgres;
 -- Name: FUNCTION company_ledger_lines(p_company text); Type: COMMENT; Schema: public; Owner: postgres
 --
 
-COMMENT ON FUNCTION public.company_ledger_lines(p_company text) IS 'MAIN-156: every line of one company''s ledger, derived from purchases, accepted invoices and vehicle sales, plus its reconciliation adjustments (MAIN-163). Internal; read through get_company_ledger.';
+COMMENT ON FUNCTION public.company_ledger_lines(p_company text) IS 'MAIN-156: every line of one company''s ledger, derived from purchases, accepted invoices, vehicle sales, spare transfers (MAIN-159), invoice transfers (MAIN-160) and scrap transfers (MAIN-187), plus its reconciliation adjustments (MAIN-163). Internal; read through get_company_ledger.';
 
 
 --
@@ -6126,21 +6152,9 @@ BEGIN
     -- Times here are timestamp WITHOUT time zone holding UTC, like purchase_invoices and
     -- stock_audits. opening_stock_lots.created_at is timestamptz, so it is turned into
     -- UTC explicitly rather than by the session time zone (MAIN-171).
-    -- Stock found in an audit takes the part's latest cost: its latest purchase, else
-    -- its latest opening price, else nothing.
-    SELECT x.cost INTO v_found_cost FROM (
-        SELECT ((pii.quantity * pii.unit_price - pii.discount_amount) * (1 + pii.gst_rate / 100.0)) / pii.quantity AS cost,
-               1 AS r, pi.invoice_date::timestamp AS t, pi.created_at AS t2
-        FROM   public.purchase_invoice_items pii
-        JOIN   public.purchase_invoices pi ON pi.id = pii.invoice_id
-        WHERE  pii.part_id = p_part_id AND NOT public.is_workshop_move_invoice(pi.purchase_number)
-        UNION ALL
-        SELECT o.unit_cost, 0, o.created_at AT TIME ZONE 'UTC', o.created_at AT TIME ZONE 'UTC'
-        FROM   public.opening_stock_lots o
-        WHERE  o.part_id = p_part_id
-    ) x
-    ORDER BY x.r DESC, x.t DESC, x.t2 DESC
-    LIMIT 1;
+    -- Stock found in an audit takes the part's latest cost (MAIN-187 moved the rule into
+    -- part_latest_unit_cost, which a scrap transfer's limit shares).
+    v_found_cost := public.part_latest_unit_cost(p_part_id);
 
     RETURN QUERY
     SELECT 'opening'::text, o.id, o.quantity::numeric, o.unit_cost::numeric, 0,
@@ -6191,6 +6205,39 @@ $$;
 
 
 ALTER FUNCTION public.part_latest_cost_gst_rate(p_part_id uuid) OWNER TO postgres;
+
+--
+-- Name: part_latest_unit_cost(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.part_latest_unit_cost(p_part_id uuid) RETURNS numeric
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT x.cost FROM (
+        SELECT ((pii.quantity * pii.unit_price - pii.discount_amount) * (1 + pii.gst_rate / 100.0)) / pii.quantity AS cost,
+               1 AS r, pi.invoice_date::timestamp AS t, pi.created_at AS t2
+        FROM   public.purchase_invoice_items pii
+        JOIN   public.purchase_invoices pi ON pi.id = pii.invoice_id
+        WHERE  pii.part_id = p_part_id AND NOT public.is_workshop_move_invoice(pi.purchase_number)
+        UNION ALL
+        SELECT o.unit_cost, 0, o.created_at AT TIME ZONE 'UTC', o.created_at AT TIME ZONE 'UTC'
+        FROM   public.opening_stock_lots o
+        WHERE  o.part_id = p_part_id
+    ) x
+    ORDER BY x.r DESC, x.t DESC, x.t2 DESC
+    LIMIT 1;
+$$;
+
+
+ALTER FUNCTION public.part_latest_unit_cost(p_part_id uuid) OWNER TO postgres;
+
+--
+-- Name: FUNCTION part_latest_unit_cost(p_part_id uuid); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.part_latest_unit_cost(p_part_id uuid) IS 'MAIN-187: a part''s latest cost per unit incl. GST — latest purchase, else latest opening price. Used for stock found in an audit (part_cost_lots) and the limit of a scrap transfer.';
+
 
 --
 -- Name: part_name_key(text); Type: FUNCTION; Schema: public; Owner: postgres
@@ -6644,6 +6691,13 @@ DECLARE
     v_comment     text;
     v_seen        uuid[] := '{}';
     v_billed_to   text := NULLIF(p_invoice->>'billed_to', '');
+    v_refurb_row  uuid;
+    v_transfer    numeric;
+    v_unit_cost   numeric;
+    v_limit       numeric;
+    v_gst_rate    numeric;
+    v_purchase_no integer;
+    v_posted_by   text;
 BEGIN
     IF NOT public.is_maintenance_exec() THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -6790,24 +6844,55 @@ BEGIN
                     'details',       null
                 )::text;
             END IF;
-            -- Scrap belongs to a company too; the refurbished stock goes to the Billed to
-            -- company, so nothing passes between the companies unrecorded (MAIN-157).
-            IF v_scrap.company <> v_billed_to THEN
-                RAISE EXCEPTION '%', json_build_object(
-                    'error_code',    'COMPANY_MISMATCH',
-                    'error_message', format('"%s" is %s scrap, but this refurbishment is billed to %s.',
-                                            v_scrap.part_name_snapshot,
-                                            public.stock_company_label(v_scrap.company),
-                                            public.stock_company_label(v_billed_to)),
-                    'details',       null
-                )::text;
-            END IF;
             IF v_quantity > v_scrap.quantity_snapshot THEN
                 RAISE EXCEPTION '%', json_build_object(
                     'error_code',    'QUANTITY_EXCEEDS_SCRAP',
                     'error_message', format('Only %s of "%s" is in scrap.', v_scrap.quantity_snapshot, v_scrap.part_name_snapshot),
                     'details',       null
                 )::text;
+            END IF;
+
+            -- Scrap belongs to a company too (MAIN-157). The other company's scrap may be
+            -- used only as a transfer at a value the exec gives: above zero and below the
+            -- part's latest purchase value incl. GST (MAIN-187). The refurbished stock is the
+            -- Billed to company's, so the value moves between the companies in their ledgers.
+            v_transfer := NULL;
+            IF v_scrap.company <> v_billed_to THEN
+                v_transfer  := round(NULLIF(v_line->>'transfer_value', '')::numeric, 2);
+                v_unit_cost := public.part_latest_unit_cost(v_scrap.part_id_snapshot);
+
+                IF v_unit_cost IS NULL OR v_unit_cost <= 0 THEN
+                    RAISE EXCEPTION '%', json_build_object(
+                        'error_code',    'TRANSFER_NO_PRICE',
+                        'error_message', format('"%s" is %s scrap and has no purchase price, so it cannot be transferred to %s.',
+                                                v_scrap.part_name_snapshot,
+                                                public.stock_company_label(v_scrap.company),
+                                                public.stock_company_label(v_billed_to)),
+                        'details',       json_build_object('scrap_inventory_id', v_scrap_id)
+                    )::text;
+                END IF;
+
+                v_limit := round(v_quantity * v_unit_cost, 2);
+
+                IF v_transfer IS NULL OR v_transfer <= 0 THEN
+                    RAISE EXCEPTION '%', json_build_object(
+                        'error_code',    'TRANSFER_VALUE_REQUIRED',
+                        'error_message', format('"%s" is %s scrap. Enter a transfer value above ₹0 to use it for %s.',
+                                                v_scrap.part_name_snapshot,
+                                                public.stock_company_label(v_scrap.company),
+                                                public.stock_company_label(v_billed_to)),
+                        'details',       json_build_object('scrap_inventory_id', v_scrap_id)
+                    )::text;
+                END IF;
+                IF v_transfer >= v_limit THEN
+                    RAISE EXCEPTION '%', json_build_object(
+                        'error_code',    'TRANSFER_VALUE_TOO_HIGH',
+                        'error_message', format('The transfer value of "%s" must be less than ₹%s, its purchase value.',
+                                                v_scrap.part_name_snapshot,
+                                                to_char(v_limit, 'FM999999999990.00')),
+                        'details',       json_build_object('scrap_inventory_id', v_scrap_id, 'limit', v_limit)
+                    )::text;
+                END IF;
             END IF;
 
             v_part_id := v_scrap.part_id_snapshot;
@@ -6915,7 +7000,28 @@ BEGIN
             refurbished_part_id, quantity, comment, created_by
         ) VALUES (
             v_item_id, v_final_scrap, v_part_id, v_refurb_id, v_quantity, v_comment, auth.uid()
-        );
+        )
+        RETURNING id INTO v_refurb_row;
+
+        IF v_transfer IS NOT NULL THEN
+            IF v_purchase_no IS NULL THEN
+                SELECT purchase_number INTO v_purchase_no FROM public.purchase_invoices WHERE id = v_invoice_id;
+                SELECT name INTO v_posted_by FROM public.users WHERE id = auth.uid();
+            END IF;
+            v_gst_rate := COALESCE(public.part_latest_cost_gst_rate(v_scrap.part_id_snapshot), 0);
+
+            INSERT INTO public.scrap_transfers (
+                scrap_refurbishment_id, purchase_invoice_id, purchase_number, scrap_inventory_id,
+                part_id, part_name, unit, quantity, from_company, to_company,
+                amount, gst, gst_rate, limit_amount, posted_by, posted_by_name
+            ) VALUES (
+                v_refurb_row, v_invoice_id, v_purchase_no, v_final_scrap,
+                v_scrap.part_id_snapshot, v_scrap.part_name_snapshot, v_scrap.unit_snapshot, v_quantity,
+                v_scrap.company, v_billed_to,
+                v_transfer, round(v_transfer * v_gst_rate / (100 + v_gst_rate), 2), v_gst_rate, v_limit,
+                auth.uid(), v_posted_by
+            );
+        END IF;
     END LOOP;
 
     PERFORM set_config('app.recording_refurbishment', 'off', true);
@@ -10477,6 +10583,82 @@ $$;
 
 
 ALTER FUNCTION public.transfer_stock(p_from uuid, p_to uuid, p_items jsonb, p_notes text) OWNER TO postgres;
+
+--
+-- Name: scrap_inventory; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.scrap_inventory (
+    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
+    source_ticket_id uuid,
+    source_job_card_id uuid,
+    source_issue_id uuid,
+    source_issue_part_id uuid,
+    source_vehicle_number text,
+    part_id_snapshot uuid,
+    part_name_snapshot text NOT NULL,
+    part_number_snapshot text,
+    quantity_snapshot numeric(10,2) NOT NULL,
+    unit_snapshot text NOT NULL,
+    description text,
+    notes text,
+    estimated_value numeric(10,2),
+    photos text[] DEFAULT '{}'::text[] NOT NULL,
+    status public.scrap_item_status DEFAULT 'in_storage'::public.scrap_item_status NOT NULL,
+    received_by uuid,
+    received_at timestamp with time zone,
+    current_location text,
+    outsource_part_disposition_snapshot public.outsource_part_disposition,
+    outsource_vendor_credit_amount_snapshot numeric(10,2),
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid,
+    location_id uuid DEFAULT 'a1e1d4c0-0000-4000-8000-000000000001'::uuid NOT NULL,
+    source_audit_reason_id uuid,
+    company text DEFAULT 'nvs_travels'::text NOT NULL,
+    CONSTRAINT scrap_inventory_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
+    CONSTRAINT scrap_inventory_one_source_check CHECK ((num_nonnulls(source_job_card_id, source_audit_reason_id) = 1))
+);
+
+
+ALTER TABLE public.scrap_inventory OWNER TO postgres;
+
+--
+-- Name: COLUMN scrap_inventory.location_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.scrap_inventory.location_id IS 'Workshop holding this salvage item, inherited from the source job card. Supersedes the unused free-text current_location column.';
+
+
+--
+-- Name: COLUMN scrap_inventory.source_audit_reason_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.scrap_inventory.source_audit_reason_id IS 'The Damaged line of a stock audit this item came from. Exactly one of this and source_job_card_id is set.';
+
+
+--
+-- Name: COLUMN scrap_inventory.company; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.scrap_inventory.company IS 'The company this scrap belongs to (MAIN-157): from a job card, its vehicle''s company; from an audit, the counted stock''s company. Scrap from before then is NVS Travels.';
+
+
+--
+-- Name: transfer_unit_cost(public.scrap_inventory); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.transfer_unit_cost(s public.scrap_inventory) RETURNS numeric
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+    SELECT CASE WHEN public.is_maintenance_exec() OR public.is_finance()
+                THEN public.part_latest_unit_cost(s.part_id_snapshot) END;
+$$;
+
+
+ALTER FUNCTION public.transfer_unit_cost(s public.scrap_inventory) OWNER TO postgres;
 
 --
 -- Name: trg_set_acceptance_sla_on_first_issue(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -15420,67 +15602,6 @@ COMMENT ON COLUMN public.scrap_excluded_parts.from_part_default IS 'True when th
 
 
 --
--- Name: scrap_inventory; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.scrap_inventory (
-    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
-    source_ticket_id uuid,
-    source_job_card_id uuid,
-    source_issue_id uuid,
-    source_issue_part_id uuid,
-    source_vehicle_number text,
-    part_id_snapshot uuid,
-    part_name_snapshot text NOT NULL,
-    part_number_snapshot text,
-    quantity_snapshot numeric(10,2) NOT NULL,
-    unit_snapshot text NOT NULL,
-    description text,
-    notes text,
-    estimated_value numeric(10,2),
-    photos text[] DEFAULT '{}'::text[] NOT NULL,
-    status public.scrap_item_status DEFAULT 'in_storage'::public.scrap_item_status NOT NULL,
-    received_by uuid,
-    received_at timestamp with time zone,
-    current_location text,
-    outsource_part_disposition_snapshot public.outsource_part_disposition,
-    outsource_vendor_credit_amount_snapshot numeric(10,2),
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    created_by uuid NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_by uuid,
-    location_id uuid DEFAULT 'a1e1d4c0-0000-4000-8000-000000000001'::uuid NOT NULL,
-    source_audit_reason_id uuid,
-    company text DEFAULT 'nvs_travels'::text NOT NULL,
-    CONSTRAINT scrap_inventory_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
-    CONSTRAINT scrap_inventory_one_source_check CHECK ((num_nonnulls(source_job_card_id, source_audit_reason_id) = 1))
-);
-
-
-ALTER TABLE public.scrap_inventory OWNER TO postgres;
-
---
--- Name: COLUMN scrap_inventory.location_id; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.scrap_inventory.location_id IS 'Workshop holding this salvage item, inherited from the source job card. Supersedes the unused free-text current_location column.';
-
-
---
--- Name: COLUMN scrap_inventory.source_audit_reason_id; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.scrap_inventory.source_audit_reason_id IS 'The Damaged line of a stock audit this item came from. Exactly one of this and source_job_card_id is set.';
-
-
---
--- Name: COLUMN scrap_inventory.company; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.scrap_inventory.company IS 'The company this scrap belongs to (MAIN-157): from a job card, its vehicle''s company; from an audit, the counted stock''s company. Scrap from before then is NVS Travels.';
-
-
---
 -- Name: scrap_refurbishments; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -15506,6 +15627,44 @@ ALTER TABLE public.scrap_refurbishments OWNER TO postgres;
 --
 
 COMMENT ON COLUMN public.scrap_refurbishments.scrap_inventory_id IS 'NULL when the part was never recorded as scrap ("Scrap source details missing") — for example it was excluded at job card closure but kept in the scrap room. A comment is then required.';
+
+
+--
+-- Name: scrap_transfers; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.scrap_transfers (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    scrap_refurbishment_id uuid NOT NULL,
+    purchase_invoice_id uuid NOT NULL,
+    purchase_number integer,
+    scrap_inventory_id uuid,
+    part_id uuid NOT NULL,
+    part_name text NOT NULL,
+    unit text,
+    quantity numeric(12,2) NOT NULL,
+    from_company text NOT NULL,
+    to_company text NOT NULL,
+    amount numeric(14,2) NOT NULL,
+    gst numeric(14,2) DEFAULT 0 NOT NULL,
+    gst_rate numeric(5,2) DEFAULT 0 NOT NULL,
+    limit_amount numeric(14,2) NOT NULL,
+    posted_at timestamp with time zone DEFAULT now() NOT NULL,
+    posted_by uuid,
+    posted_by_name text,
+    CONSTRAINT scrap_transfers_amount_check CHECK (((amount > (0)::numeric) AND (amount < limit_amount) AND (gst >= (0)::numeric) AND (gst <= amount))),
+    CONSTRAINT scrap_transfers_companies_check CHECK (((from_company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text])) AND (to_company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text])) AND (from_company <> to_company))),
+    CONSTRAINT scrap_transfers_quantity_check CHECK ((quantity > (0)::numeric))
+);
+
+
+ALTER TABLE public.scrap_transfers OWNER TO postgres;
+
+--
+-- Name: TABLE scrap_transfers; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.scrap_transfers IS 'MAIN-187: the other company''s scrap used on a refurbishment, at the value the exec gave (above 0, below limit_amount = quantity × the part''s latest cost incl. GST). Written only by record_refurbishment; read into company_ledger_lines. Part, unit and posted_by are snapshots, not foreign keys.';
 
 
 --
@@ -17298,6 +17457,22 @@ ALTER TABLE ONLY public.scrap_refurbishments
 
 
 --
+-- Name: scrap_transfers scrap_transfers_one_per_line; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.scrap_transfers
+    ADD CONSTRAINT scrap_transfers_one_per_line UNIQUE (scrap_refurbishment_id);
+
+
+--
+-- Name: scrap_transfers scrap_transfers_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.scrap_transfers
+    ADD CONSTRAINT scrap_transfers_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: scrap_writeoff_items scrap_writeoff_items_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -18666,6 +18841,27 @@ CREATE INDEX refurbished_part_links_refurbished_part_id_idx ON public.refurbishe
 --
 
 CREATE INDEX scrap_inventory_location_idx ON public.scrap_inventory USING btree (location_id);
+
+
+--
+-- Name: scrap_transfers_from_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX scrap_transfers_from_idx ON public.scrap_transfers USING btree (from_company);
+
+
+--
+-- Name: scrap_transfers_invoice_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX scrap_transfers_invoice_idx ON public.scrap_transfers USING btree (purchase_invoice_id);
+
+
+--
+-- Name: scrap_transfers_to_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX scrap_transfers_to_idx ON public.scrap_transfers USING btree (to_company);
 
 
 --
@@ -20214,6 +20410,30 @@ ALTER TABLE ONLY public.scrap_refurbishments
 
 
 --
+-- Name: scrap_transfers scrap_transfers_purchase_invoice_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.scrap_transfers
+    ADD CONSTRAINT scrap_transfers_purchase_invoice_id_fkey FOREIGN KEY (purchase_invoice_id) REFERENCES public.purchase_invoices(id);
+
+
+--
+-- Name: scrap_transfers scrap_transfers_scrap_inventory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.scrap_transfers
+    ADD CONSTRAINT scrap_transfers_scrap_inventory_id_fkey FOREIGN KEY (scrap_inventory_id) REFERENCES public.scrap_inventory(id);
+
+
+--
+-- Name: scrap_transfers scrap_transfers_scrap_refurbishment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.scrap_transfers
+    ADD CONSTRAINT scrap_transfers_scrap_refurbishment_id_fkey FOREIGN KEY (scrap_refurbishment_id) REFERENCES public.scrap_refurbishments(id);
+
+
+--
 -- Name: scrap_writeoff_items scrap_writeoff_items_scrap_inventory_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -20930,6 +21150,13 @@ CREATE POLICY "Exec and finance view opening stock lots" ON public.opening_stock
 --
 
 CREATE POLICY "Exec and finance view refurbished_part_links" ON public.refurbished_part_links FOR SELECT TO authenticated USING ((public.is_maintenance_exec() OR public.is_finance()));
+
+
+--
+-- Name: scrap_transfers Exec and finance view scrap transfers; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY "Exec and finance view scrap transfers" ON public.scrap_transfers FOR SELECT USING ((public.is_maintenance_exec() OR public.is_finance()));
 
 
 --
@@ -21783,6 +22010,12 @@ ALTER TABLE public.scrap_inventory ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE public.scrap_refurbishments ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: scrap_transfers; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.scrap_transfers ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: scrap_writeoff; Type: ROW SECURITY; Schema: public; Owner: postgres
@@ -23781,6 +24014,15 @@ GRANT ALL ON FUNCTION public.part_latest_cost_gst_rate(p_part_id uuid) TO servic
 
 
 --
+-- Name: FUNCTION part_latest_unit_cost(p_part_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.part_latest_unit_cost(p_part_id uuid) TO anon;
+GRANT ALL ON FUNCTION public.part_latest_unit_cost(p_part_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.part_latest_unit_cost(p_part_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION part_name_key(p_name text); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -24458,6 +24700,24 @@ GRANT ALL ON FUNCTION public.ticket_list_rows(p_from date, p_to date) TO service
 GRANT ALL ON FUNCTION public.transfer_stock(p_from uuid, p_to uuid, p_items jsonb, p_notes text) TO anon;
 GRANT ALL ON FUNCTION public.transfer_stock(p_from uuid, p_to uuid, p_items jsonb, p_notes text) TO authenticated;
 GRANT ALL ON FUNCTION public.transfer_stock(p_from uuid, p_to uuid, p_items jsonb, p_notes text) TO service_role;
+
+
+--
+-- Name: TABLE scrap_inventory; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.scrap_inventory TO anon;
+GRANT ALL ON TABLE public.scrap_inventory TO authenticated;
+GRANT ALL ON TABLE public.scrap_inventory TO service_role;
+
+
+--
+-- Name: FUNCTION transfer_unit_cost(s public.scrap_inventory); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.transfer_unit_cost(s public.scrap_inventory) TO anon;
+GRANT ALL ON FUNCTION public.transfer_unit_cost(s public.scrap_inventory) TO authenticated;
+GRANT ALL ON FUNCTION public.transfer_unit_cost(s public.scrap_inventory) TO service_role;
 
 
 --
@@ -25229,21 +25489,21 @@ GRANT ALL ON TABLE public.scrap_excluded_parts TO service_role;
 
 
 --
--- Name: TABLE scrap_inventory; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.scrap_inventory TO anon;
-GRANT ALL ON TABLE public.scrap_inventory TO authenticated;
-GRANT ALL ON TABLE public.scrap_inventory TO service_role;
-
-
---
 -- Name: TABLE scrap_refurbishments; Type: ACL; Schema: public; Owner: postgres
 --
 
 GRANT ALL ON TABLE public.scrap_refurbishments TO anon;
 GRANT ALL ON TABLE public.scrap_refurbishments TO authenticated;
 GRANT ALL ON TABLE public.scrap_refurbishments TO service_role;
+
+
+--
+-- Name: TABLE scrap_transfers; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.scrap_transfers TO anon;
+GRANT ALL ON TABLE public.scrap_transfers TO authenticated;
+GRANT ALL ON TABLE public.scrap_transfers TO service_role;
 
 
 --

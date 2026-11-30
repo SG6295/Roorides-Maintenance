@@ -3,6 +3,8 @@ import { MagnifyingGlassIcon } from '@heroicons/react/24/outline'
 import { formatDate } from '../../utils/datetime'
 import { TicketListSkeleton } from '../shared/LoadingSkeleton'
 import { useRefurbishments, scrapSourceLabel } from '../../hooks/useScrap'
+import { scrapTransferNote } from '../../utils/refurbishment'
+import { companyLabel } from '../../constants/vehicleCompanies'
 
 const rupees = n =>
     `₹${Number(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -108,7 +110,12 @@ export default function RefurbishmentHistoryTab() {
                                         <td className="px-4 py-3 text-gray-700">{invoice?.location?.name || '—'}</td>
                                         <td className="px-4 py-3">
                                             {r.scrap_inventory_id ? (
-                                                <span className="text-gray-500 font-mono text-xs">{scrapSourceLabel(r.scrap)}</span>
+                                                <>
+                                                    <span className="text-gray-500 font-mono text-xs">{scrapSourceLabel(r.scrap)}</span>
+                                                    {scrapTransferNote(r, companyLabel) && (
+                                                        <div className="text-xs text-amber-800 mt-1">{scrapTransferNote(r, companyLabel)}</div>
+                                                    )}
+                                                </>
                                             ) : (
                                                 <>
                                                     <span className="px-2 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800 whitespace-nowrap">
