@@ -1,4 +1,4 @@
-import { Fragment } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react'
 import { AdjustmentsHorizontalIcon, ChevronLeftIcon, ChevronRightIcon, XMarkIcon, MagnifyingGlassIcon } from '@heroicons/react/20/solid'
 import ColumnMenu from './ColumnMenu'
@@ -23,6 +23,13 @@ export default function DataTable({
     rowKey = r => r.id, onRowClick, emptyText = 'Nothing matches these filters.',
     pageSize = list.state.pageSize || DEFAULT_PAGE_SIZE, rowClassName, footer = null, expandedRow,
 }) {
+    // A page past the end — an old or shared link, or a row edited out of a filtered last
+    // page — goes to the last page instead of showing an empty table (MAIN-172).
+    const lastPage = Math.max(1, Math.ceil(total / pageSize))
+    useEffect(() => {
+        if (!loading && !stale && total > 0 && list.state.page > lastPage) list.setPage(lastPage)
+    }, [list, loading, stale, total, lastPage])
+
     return (
         <div className="bg-white rounded-lg shadow border border-gray-200">
             <div className="overflow-x-auto">
@@ -134,15 +141,49 @@ export function Pagination({ page, pageSize = DEFAULT_PAGE_SIZE, total, onPage, 
     )
 }
 
-/** The list's one search box. */
-export function ListSearch({ list, placeholder }) {
+/**
+ * The list's one search box. It keeps its own text and writes it to the address once typing
+ * pauses: written on every keystroke, a fast typist's letters overwrote each other while the
+ * address caught up ("KA51AL5241" ended as "1", MAIN-172). A change that comes from the
+ * address — Clear all, a link, Back — still replaces the text.
+ */
+export function ListSearch({ list, placeholder, delay = 250 }) {
+    const fromAddress = list.state.search
+    const [text, setText] = useState(fromAddress)
+    // The last address value seen, and the last text this box wrote to the address.
+    const [seen, setSeen] = useState(fromAddress)
+    const [sent, setSent] = useState(fromAddress)
+    if (fromAddress !== seen) {
+        setSeen(fromAddress)
+        // Our own write coming back changes nothing; anything else replaces the text.
+        if (fromAddress !== sent) {
+            setText(fromAddress)
+            setSent(fromAddress)
+        }
+    }
+
+    const timer = useRef(null)
+    const setSearch = useRef(list.setSearch)
+    useEffect(() => { setSearch.current = list.setSearch })
+    useEffect(() => () => clearTimeout(timer.current), [])
+
+    const onChange = e => {
+        const value = e.target.value
+        setText(value)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => {
+            setSent(value)
+            setSearch.current(value)
+        }, delay)
+    }
+
     return (
         <label className="relative flex items-center flex-1 min-w-[200px] sm:max-w-md">
             <MagnifyingGlassIcon className="w-5 h-5 text-gray-500 absolute left-3" aria-hidden="true" />
             <input
                 type="search"
-                value={list.state.search}
-                onChange={e => list.setSearch(e.target.value)}
+                value={text}
+                onChange={onChange}
                 placeholder={placeholder}
                 aria-label={placeholder}
                 className="w-full pl-10 pr-3 min-h-[44px] text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none"

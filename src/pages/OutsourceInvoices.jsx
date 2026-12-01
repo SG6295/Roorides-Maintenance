@@ -193,6 +193,7 @@ function InvoiceList() {
                 <div className="flex flex-wrap gap-2 items-center">
                     <div className="flex flex-wrap items-center gap-2 text-sm">
                         <span className="text-gray-600">Activity Date</span>
+                        <span className="inline-flex items-center gap-2">
                         <input
                             type="date"
                             aria-label="Activity Date from"
@@ -211,6 +212,7 @@ function InvoiceList() {
                             onChange={e => list.setDateRange({ start: from, end: e.target.value })}
                             className="min-h-[44px] border border-gray-300 rounded-lg px-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
+                        </span>
                     </div>
                     <ListSearch list={list} placeholder="Search invoice no, job card #, MVI-, PI-, vehicle, supplier…" />
                     <div className="flex items-center gap-2 sm:ml-auto">
