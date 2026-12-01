@@ -2,17 +2,23 @@ import { useState } from 'react'
 import { PlusIcon, TrashIcon } from '@heroicons/react/24/outline'
 import { usePartUnits, useAddPartUnit, useDeletePartUnit } from '../../hooks/useInventory'
 import { useConfirm } from '../../hooks/useFeedback'
-import { usePagedRows } from '../../hooks/usePagedRows'
-import { Pagination } from '../../components/shared/table/DataTable'
+import { useLocalList } from '../../hooks/useLocalList'
+import DataTable, { ActiveFilters, ListSearch } from '../../components/shared/table/DataTable'
+
+const EMPTY = []
+const DEFAULTS = { sort: 'name', dir: 'asc' }
+// Sorted and searched in the browser (MAIN-189).
+const OPTIONS = { search: u => [u.name] }
 
 export default function PartUnitsSettings() {
     const confirm = useConfirm()
-    const { data: units = [], isLoading } = usePartUnits()
+    const { data, isLoading } = usePartUnits()
+    const units = data ?? EMPTY
     const addUnit = useAddPartUnit()
     const deleteUnit = useDeletePartUnit()
     const [newName, setNewName] = useState('')
     const [error, setError] = useState(null)
-    const paged = usePagedRows(units)   // MAIN-183
+    const local = useLocalList(units, DEFAULTS, OPTIONS)
 
     async function handleAdd(e) {
         e.preventDefault()
@@ -44,6 +50,22 @@ export default function PartUnitsSettings() {
         }
     }
 
+    const columns = [
+        { key: 'name', label: 'Unit', sortKey: 'name', render: unit => <span className="text-sm text-gray-800">{unit.name}</span> },
+        {
+            key: 'remove', label: '', align: 'right',
+            render: unit => (
+                <button
+                    onClick={() => handleDelete(unit)}
+                    className="text-gray-400 hover:text-red-500 transition-colors"
+                    title={`Remove ${unit.name}`}
+                >
+                    <TrashIcon className="w-4 h-4" />
+                </button>
+            ),
+        },
+    ]
+
     return (
         <div>
             <div className="mb-6">
@@ -74,30 +96,20 @@ export default function PartUnitsSettings() {
             {error && <p className="text-sm text-red-600 mb-4">{error}</p>}
 
             {/* Units list */}
-            {isLoading ? (
-                <p className="text-sm text-gray-400">Loading…</p>
-            ) : (
-                <div className="max-w-sm">
-                <ul className="divide-y border rounded-lg overflow-hidden">
-                    {paged.rows.map(unit => (
-                        <li key={unit.id} className="flex items-center justify-between px-4 py-3 bg-white">
-                            <span className="text-sm text-gray-800">{unit.name}</span>
-                            <button
-                                onClick={() => handleDelete(unit)}
-                                className="text-gray-400 hover:text-red-500 transition-colors"
-                                title="Remove unit"
-                            >
-                                <TrashIcon className="w-4 h-4" />
-                            </button>
-                        </li>
-                    ))}
-                    {units.length === 0 && (
-                        <li className="px-4 py-3 text-sm text-gray-400">No units defined yet.</li>
-                    )}
-                </ul>
-                <Pagination {...paged.pagination} className="border-t-0 px-0" />
+            <div className="max-w-md space-y-4">
+                <div className="flex flex-wrap gap-2 items-center">
+                    <ListSearch list={local.list} placeholder="Search unit…" />
                 </div>
-            )}
+                <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
+                <DataTable
+                    list={local.list}
+                    columns={columns}
+                    rows={local.rows}
+                    total={local.total}
+                    loading={isLoading}
+                    emptyText={units.length ? 'No units match.' : 'No units defined yet.'}
+                />
+            </div>
         </div>
     )
 }

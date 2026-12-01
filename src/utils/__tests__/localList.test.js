@@ -94,3 +94,63 @@ describe('helpers', () => {
         expect(listStateToParams(s, DEFAULTS).toString()).toBe('rows=50&f.status=sold')
     })
 })
+
+describe('several values on a row (MAIN-175)', () => {
+    const VEHICLES = [
+        { id: 1, reg: 'KA51B5997', sites: ['BWIS', 'KUNS'] },
+        { id: 2, reg: 'KA01AB1234', sites: ['KUNS'] },
+        { id: 3, reg: 'KA02CD9', sites: [] },
+    ]
+    const opts = {
+        fields: { site: r => r.sites },
+        search: r => [r.reg],
+        normalize: s => s.toLowerCase().replace(/[\s-]/g, ''),
+    }
+
+    it('lets a row through when any of its values is ticked', () => {
+        const s = state({ sort: 'reg', dir: 'asc', filters: { site: { values: ['BWIS'] } } })
+        expect(ids(applyLocalList(VEHICLES, s, opts))).toEqual([1])
+    })
+
+    it('treats no values as (Blank)', () => {
+        const s = state({ sort: 'reg', dir: 'asc', filters: { site: { values: [null] } } })
+        expect(ids(applyLocalList(VEHICLES, s, opts))).toEqual([3])
+    })
+
+    it('counts a row once under each of its values', () => {
+        expect(facetValues(VEHICLES, state(), 'site', opts)).toEqual([
+            { value: 'BWIS', n: 1 }, { value: 'KUNS', n: 2 }, { value: null, n: 1 },
+        ])
+    })
+
+    it('sorts by the values joined, blanks last', () => {
+        expect(ids(applyLocalList(VEHICLES, state({ sort: 'site', dir: 'asc' }), opts))).toEqual([1, 2, 3])
+        expect(ids(applyLocalList(VEHICLES, state({ sort: 'site', dir: 'desc' }), opts))).toEqual([2, 1, 3])
+    })
+
+    it('passes nothing through a number filter on an array field', () => {
+        expect(passesFilter(['1'], { min: '0' })).toBe(false)
+    })
+
+    it('compares the search through normalize, so "KA 51 B" finds KA51B5997', () => {
+        expect(ids(applyLocalList(VEHICLES, state({ search: 'ka 51-b' }), opts))).toEqual([1])
+    })
+})
+
+describe('date range box (MAIN-189)', () => {
+    const opts = { ...OPTIONS, dateField: r => istDayOf(r.created_at) }
+
+    it('keeps rows whose Indian day is inside the range', () => {
+        // Item 3 is 18 Nov in India though 17 Nov in UTC.
+        expect(ids(applyLocalList(ROWS, state({ from: '2026-11-18', to: '2026-11-30' }), opts))).toEqual([4, 3])
+    })
+
+    it('narrows the tick-list counts too', () => {
+        expect(facetValues(ROWS, state({ from: '2026-11-18', to: '2026-11-30' }), 'status', opts))
+            .toEqual([{ value: 'in_storage', n: 1 }, { value: 'written_off', n: 1 }])
+    })
+
+    it('is ignored without a dateField', () => {
+        expect(ids(applyLocalList(ROWS, state({ from: '2026-11-18', to: '2026-11-30' }), OPTIONS))).toEqual([4, 3, 2, 1])
+    })
+})

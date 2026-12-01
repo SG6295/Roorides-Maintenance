@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import Navigation from '../components/shared/Navigation'
 import CreditDaysEditor from '../components/supplier-ledger/CreditDaysEditor'
@@ -14,16 +13,53 @@ import { formatSupplierNumber, supplierLedgerPath } from '../utils/supplierNumbe
 import { LEDGER_COMPANIES, companyLedgerPath } from '../utils/companyLedger'
 import { ledgerCompanyFrom, supplierLedgerHome, advanceStatementPath, possessive } from '../utils/ledgerCompany'
 import { companyLabel } from '../constants/vehicleCompanies'
-import { usePagedRows } from '../hooks/usePagedRows'
-import { Pagination } from '../components/shared/table/DataTable'
+import { useLocalList } from '../hooks/useLocalList'
+import DataTable, { ActiveFilters, ListSearch } from '../components/shared/table/DataTable'
 
-const FILTERS = [
-    { key: 'balance', label: 'With a balance', test: r => r.outstanding !== 0 },
-    { key: 'overdue', label: 'Overdue', test: r => r.overdue > 0 },
-    { key: 'all',     label: 'All',     test: () => true },
+const EMPTY = []
+const money = v => (v ? fmtMoney(v) : '—')
+const num = v => (v === null || v === undefined ? null : Number(v))
+
+// Sorted and filtered in the browser (MAIN-189). The dates come from the database as Indian
+// dates already. "With a balance" has no column of its own: it is a shortcut and the
+// filter the list opens with.
+const WITH_BALANCE = 'With a balance'
+const SUPPLIER_DEFAULTS = { sort: 'entity', dir: 'asc', filters: { balance: { values: [WITH_BALANCE] } } }
+const SUPPLIER_OPTIONS = {
+    fields: {
+        entity: r => r.entity_name,
+        balance: r => (num(r.outstanding) !== 0 ? WITH_BALANCE : 'Settled'),
+        credit_days: r => num(r.credit_days),
+        outstanding: r => num(r.outstanding),
+        overdue: r => num(r.overdue),
+        due_this_wednesday: r => num(r.due_this_wednesday),
+        due_next_wednesday: r => num(r.due_next_wednesday),
+        later: r => num(r.later),
+    },
+    search: r => [r.entity_name, formatSupplierNumber(r.supplier_number)],
+}
+const BALANCE_FILTER_COLUMN = { key: 'balance', label: 'Balance' }
+
+const SHORTCUTS = [
+    { key: 'balance', label: 'With a balance', filters: { balance: { values: [WITH_BALANCE] } } },
+    { key: 'overdue', label: 'Overdue', filters: { overdue: { min: '0.01' } } },
+    { key: 'all', label: 'All', filters: {} },
 ]
 
-const money = v => (v ? fmtMoney(v) : '—')
+/** Money columns: right-aligned, a number "between" filter. */
+const moneyColumn = (key, label, extra = {}) => ({
+    key, label, sortKey: key, filter: 'number', align: 'right',
+    cellClassName: `whitespace-nowrap tabular-nums ${extra.cellClassName || ''}`,
+    headerClassName: extra.headerClassName,
+    sortLabels: ['Smallest first', 'Largest first'],
+    render: extra.render || (r => <span className="text-gray-700">{money(r[key])}</span>),
+})
+
+const dateColumn = (key, label, empty) => ({
+    key, label, sortKey: key, filter: 'date',
+    formatValue: d => fmtDate(d),
+    render: r => (r[key] ? <span className="text-gray-700">{fmtDate(r[key])}</span> : <span className="text-gray-400">{empty}</span>),
+})
 
 /**
  * The supplier ledger (MAIN-119): what each supplier is owed for accepted invoices, less
@@ -42,9 +78,10 @@ export default function SupplierLedger() {
 function Ledger({ company }) {
     const { userProfile } = useAuth()
     const canWrite = LEDGER_WRITE_ROLES.includes(userProfile?.role)
-    const { data: rows = [], isLoading, error } = useSupplierBalances(company)
-    const [search, setSearch] = useState('')
-    const [filter, setFilter] = useState('balance')
+    const { data, isLoading, error } = useSupplierBalances(company)
+    const rows = data ?? EMPTY
+    const local = useLocalList(rows, SUPPLIER_DEFAULTS, SUPPLIER_OPTIONS)
+    const { list } = local
 
     const today = todayLocal()
     const { thisRun, nextRun } = upcomingRuns(today)
@@ -60,11 +97,47 @@ function Ledger({ company }) {
         awaiting: rows.reduce((s, r) => s + r.awaiting_acceptance, 0),
     }
 
-    const test = FILTERS.find(f => f.key === filter).test
-    const visible = rows
-        .filter(test)
-        .filter(r => !search || r.entity_name.toLowerCase().includes(search.toLowerCase()))
-    const paged = usePagedRows(visible, { resetKey: [search, filter, company] })   // MAIN-183
+    const columns = [
+        {
+            key: 'entity', label: 'Supplier', sortKey: 'entity',
+            render: r => (
+                <>
+                    <Link to={supplierLedgerPath(r.supplier_number, company)} className="font-semibold text-blue-600 hover:underline">
+                        {r.entity_name}
+                    </Link>
+                    <span className="ml-1.5 text-xs text-gray-500">{formatSupplierNumber(r.supplier_number)}</span>
+                    {r.awaiting_acceptance > 0 && (
+                        <span className="block text-xs text-gray-500">
+                            {r.awaiting_acceptance} invoice{r.awaiting_acceptance === 1 ? '' : 's'} awaiting acceptance
+                        </span>
+                    )}
+                </>
+            ),
+        },
+        {
+            key: 'credit_days', label: 'Credit days', sortKey: 'credit_days', filter: 'number',
+            sortLabels: ['Smallest first', 'Largest first'],
+            render: r => <CreditDaysEditor supplierId={r.supplier_id} value={r.credit_days} canEdit={canWrite} />,
+        },
+        moneyColumn('outstanding', 'Outstanding', { render: r => <span className="font-semibold text-gray-900">{fmtMoney(r.outstanding)}</span> }),
+        moneyColumn('overdue', 'Overdue', { render: r => <span className={r.overdue > 0 ? 'text-red-700 font-semibold' : 'text-gray-700'}>{money(r.overdue)}</span> }),
+        moneyColumn('due_this_wednesday', `Wed ${runLabel(thisRun)}`, {
+            headerClassName: 'bg-amber-50', cellClassName: 'bg-amber-50/60',
+            render: r => <span className={r.due_this_wednesday > 0 ? 'text-amber-800 font-semibold' : 'text-gray-700'}>{money(r.due_this_wednesday)}</span>,
+        }),
+        moneyColumn('due_next_wednesday', `Wed ${runLabel(nextRun)}`),
+        moneyColumn('later', 'Later'),
+        dateColumn('last_payment_on', 'Last payment', 'None yet'),
+        dateColumn('last_reconciled_on', 'Last reconciled', 'Never'),
+    ]
+    const filterColumns = [...columns, BALANCE_FILTER_COLUMN]
+
+    // Which shortcut matches the filters as they stand, if any.
+    const f = list.state.filters
+    const activeShortcut = SHORTCUTS.find(sc =>
+        JSON.stringify(Object.fromEntries(Object.entries(f).filter(([k]) => k === 'balance' || k === 'overdue')))
+        === JSON.stringify(sc.filters))?.key
+    const applyShortcut = sc => list.setFilters({ balance: sc.filters.balance ?? null, overdue: sc.filters.overdue ?? null })
 
     return (
         <div className="min-h-screen bg-gray-50">
@@ -95,8 +168,8 @@ function Ledger({ company }) {
                     </div>
                     <button
                         type="button"
-                        onClick={() => exportSupplierBalances(visible, { company, thisRun, nextRun, today })}
-                        disabled={visible.length === 0}
+                        onClick={() => exportSupplierBalances(local.all, { company, thisRun, nextRun, today })}
+                        disabled={local.all.length === 0}
                         className="text-sm px-3 py-2 text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50"
                     >
                         Export to Excel
@@ -111,83 +184,38 @@ function Ledger({ company }) {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
-                    <input
-                        type="text"
-                        value={search}
-                        onChange={e => setSearch(e.target.value)}
-                        placeholder="Search supplier…"
-                        aria-label="Search suppliers"
-                        className="flex-1 min-w-[16rem] text-sm border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
+                    <ListSearch list={list} placeholder="Search supplier or SUP no.…" />
                     <div className="flex gap-1.5">
-                        {FILTERS.map(f => (
+                        {SHORTCUTS.map(sc => (
                             <button
-                                key={f.key}
+                                key={sc.key}
                                 type="button"
-                                onClick={() => setFilter(f.key)}
-                                className={`px-3 py-1 text-xs rounded-full border transition-colors ${filter === f.key
+                                aria-pressed={activeShortcut === sc.key}
+                                onClick={() => applyShortcut(sc)}
+                                className={`px-3 py-1 text-xs rounded-full border transition-colors ${activeShortcut === sc.key
                                     ? 'bg-blue-600 text-white border-blue-600'
                                     : 'bg-white text-gray-600 border-gray-300 hover:border-gray-400'}`}
                             >
-                                {f.label}
+                                {sc.label}
                             </button>
                         ))}
                     </div>
                 </div>
+                <ActiveFilters list={list} columns={filterColumns} defaults={local.defaults} />
 
-                <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto">
-                    {isLoading ? (
-                        <div className="p-8 text-center text-sm text-gray-500">Loading…</div>
-                    ) : error ? (
-                        <div className="p-8 text-center text-sm text-red-600">Could not load the ledger: {error.message}</div>
-                    ) : visible.length === 0 ? (
-                        <div className="p-8 text-center text-sm text-gray-400">No suppliers match.</div>
-                    ) : (
-                        <table className="min-w-full divide-y divide-gray-200 text-sm">
-                            <thead className="bg-gray-50">
-                                <tr>
-                                    <Th>Supplier</Th>
-                                    <Th>Credit days</Th>
-                                    <Th right>Outstanding</Th>
-                                    <Th right>Overdue</Th>
-                                    <Th right className="bg-amber-50">Wed {runLabel(thisRun)}</Th>
-                                    <Th right>Wed {runLabel(nextRun)}</Th>
-                                    <Th right>Later</Th>
-                                    <Th>Last payment</Th>
-                                    <Th>Last reconciled</Th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-gray-100">
-                                {paged.rows.map(r => (
-                                    <tr key={r.supplier_id} className="hover:bg-gray-50">
-                                        <td className="px-3 py-3 whitespace-nowrap">
-                                            <Link to={supplierLedgerPath(r.supplier_number, company)} className="font-semibold text-blue-600 hover:underline">
-                                                {r.entity_name}
-                                            </Link>
-                                            <span className="ml-1.5 text-xs text-gray-500">{formatSupplierNumber(r.supplier_number)}</span>
-                                            {r.awaiting_acceptance > 0 && (
-                                                <span className="block text-xs text-gray-500">
-                                                    {r.awaiting_acceptance} invoice{r.awaiting_acceptance === 1 ? '' : 's'} awaiting acceptance
-                                                </span>
-                                            )}
-                                        </td>
-                                        <td className="px-3 py-3 whitespace-nowrap">
-                                            <CreditDaysEditor supplierId={r.supplier_id} value={r.credit_days} canEdit={canWrite} />
-                                        </td>
-                                        <Td right strong>{fmtMoney(r.outstanding)}</Td>
-                                        <Td right className={r.overdue > 0 ? 'text-red-700 font-semibold' : ''}>{money(r.overdue)}</Td>
-                                        <Td right className={`bg-amber-50/60 ${r.due_this_wednesday > 0 ? 'text-amber-800 font-semibold' : ''}`}>{money(r.due_this_wednesday)}</Td>
-                                        <Td right>{money(r.due_next_wednesday)}</Td>
-                                        <Td right>{money(r.later)}</Td>
-                                        <Td className={r.last_payment_on ? '' : 'text-gray-400'}>{r.last_payment_on ? fmtDate(r.last_payment_on) : 'None yet'}</Td>
-                                        <Td className={r.last_reconciled_on ? '' : 'text-gray-400'}>{r.last_reconciled_on ? fmtDate(r.last_reconciled_on) : 'Never'}</Td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    )}
-                    {!isLoading && !error && <Pagination {...paged.pagination} />}
-                </div>
+                {error ? (
+                    <div className="bg-white rounded-xl border border-gray-200 p-8 text-center text-sm text-red-600">Could not load the ledger: {error.message}</div>
+                ) : (
+                    <DataTable
+                        list={list}
+                        columns={columns}
+                        rows={local.rows}
+                        total={local.total}
+                        loading={isLoading}
+                        rowKey={r => r.supplier_id}
+                        emptyText="No suppliers match."
+                    />
+                )}
 
                 <AdvancesPanel company={company} thisRun={thisRun} nextRun={nextRun} />
 
@@ -207,9 +235,47 @@ function Ledger({ company }) {
  * supplier Approved − Advance and repays the advance to whoever paid it, so its total
  * outflow is the approved value and each person's balance keeps returning to zero.
  */
+// The panel is a second list on the screen, so its address parameters carry the prefix
+// "a" (asort, af.person, …). It keeps the people in their usual order until sorted.
+const ADVANCE_DEFAULTS = { sort: '', dir: 'asc', prefix: 'a' }
+const personName = r => ADVANCE_PEOPLE.find(x => x.ledger === r.person)?.name ?? r.person
+const ADVANCE_OPTIONS = {
+    fields: {
+        name: personName,
+        owed: r => num(r.owed),
+        overdue: r => num(r.overdue),
+        due_this_wednesday: r => num(r.due_this_wednesday),
+        due_next_wednesday: r => num(r.due_next_wednesday),
+        later: r => num(r.later),
+    },
+    search: r => [personName(r), r.person],
+}
+
 function AdvancesPanel({ company, thisRun, nextRun }) {
-    const { data: rows = [], isLoading, error } = useAdvanceBalances(company)
+    const { data, isLoading, error } = useAdvanceBalances(company)
+    const local = useLocalList(data ?? EMPTY, ADVANCE_DEFAULTS, ADVANCE_OPTIONS)
     const runLabel = iso => formatAs(iso, 'dd MMM')
+
+    const columns = [
+        {
+            key: 'name', label: 'Person', sortKey: 'name',
+            render: r => (
+                <Link to={advanceStatementPath(r.person, company)} className="font-semibold text-blue-600 hover:underline">
+                    {personName(r)}
+                </Link>
+            ),
+        },
+        { key: 'person', label: 'Ledger', sortKey: 'person', filter: 'values', render: r => <span className="text-gray-500">{r.person}</span> },
+        moneyColumn('owed', 'Owed', { render: r => <span className="font-semibold text-gray-900">{fmtMoney(r.owed)}</span> }),
+        moneyColumn('overdue', 'Overdue', { render: r => <span className={r.overdue > 0 ? 'text-red-700 font-semibold' : 'text-gray-700'}>{money(r.overdue)}</span> }),
+        moneyColumn('due_this_wednesday', `Wed ${runLabel(thisRun)}`, {
+            headerClassName: 'bg-amber-50', cellClassName: 'bg-amber-50/60',
+            render: r => <span className={r.due_this_wednesday > 0 ? 'text-amber-800 font-semibold' : 'text-gray-700'}>{money(r.due_this_wednesday)}</span>,
+        }),
+        moneyColumn('due_next_wednesday', `Wed ${runLabel(nextRun)}`),
+        moneyColumn('later', 'Later'),
+        dateColumn('last_repaid_on', 'Last repaid', 'None yet'),
+    ]
 
     return (
         <section id="advances" className="space-y-2">
@@ -217,65 +283,20 @@ function AdvancesPanel({ company, thisRun, nextRun }) {
                 <h2 className="text-lg font-semibold text-gray-900">Advances to repay</h2>
                 <p className="text-sm text-gray-500">Advances {advancePeopleNames()} paid to suppliers on {possessive(companyLabel(company))} accepted invoices, less what it has repaid them.</p>
             </div>
-            <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto">
-                {isLoading ? (
-                    <div className="p-6 text-center text-sm text-gray-500">Loading…</div>
-                ) : error ? (
-                    <div className="p-6 text-center text-sm text-red-600">Could not load advances: {error.message}</div>
-                ) : (
-                    <table className="min-w-full divide-y divide-gray-200 text-sm">
-                        <thead className="bg-gray-50">
-                            <tr>
-                                <Th>Person</Th>
-                                <Th>Ledger</Th>
-                                <Th right>Owed</Th>
-                                <Th right>Overdue</Th>
-                                <Th right className="bg-amber-50">Wed {runLabel(thisRun)}</Th>
-                                <Th right>Wed {runLabel(nextRun)}</Th>
-                                <Th right>Later</Th>
-                                <Th>Last repaid</Th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-100">
-                            {rows.map(r => {
-                                const p = ADVANCE_PEOPLE.find(x => x.ledger === r.person)
-                                return (
-                                    <tr key={r.person} className="hover:bg-gray-50">
-                                        <td className="px-3 py-3 whitespace-nowrap">
-                                            <Link to={advanceStatementPath(r.person, company)} className="font-semibold text-blue-600 hover:underline">
-                                                {p?.name ?? r.person}
-                                            </Link>
-                                        </td>
-                                        <Td className="text-gray-500">{r.person}</Td>
-                                        <Td right strong>{fmtMoney(r.owed)}</Td>
-                                        <Td right className={r.overdue > 0 ? 'text-red-700 font-semibold' : ''}>{money(r.overdue)}</Td>
-                                        <Td right className={`bg-amber-50/60 ${r.due_this_wednesday > 0 ? 'text-amber-800 font-semibold' : ''}`}>{money(r.due_this_wednesday)}</Td>
-                                        <Td right>{money(r.due_next_wednesday)}</Td>
-                                        <Td right>{money(r.later)}</Td>
-                                        <Td className={r.last_repaid_on ? '' : 'text-gray-400'}>{r.last_repaid_on ? fmtDate(r.last_repaid_on) : 'None yet'}</Td>
-                                    </tr>
-                                )
-                            })}
-                        </tbody>
-                    </table>
-                )}
-            </div>
+            <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
+            {error ? (
+                <div className="bg-white rounded-xl border border-gray-200 p-6 text-center text-sm text-red-600">Could not load advances: {error.message}</div>
+            ) : (
+                <DataTable
+                    list={local.list}
+                    columns={columns}
+                    rows={local.rows}
+                    total={local.total}
+                    loading={isLoading}
+                    rowKey={r => r.person}
+                    emptyText="No one matches."
+                />
+            )}
         </section>
-    )
-}
-
-function Th({ children, right = false, className = '' }) {
-    return (
-        <th className={`px-3 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap ${right ? 'text-right' : 'text-left'} ${className}`}>
-            {children}
-        </th>
-    )
-}
-
-function Td({ children, right = false, strong = false, className = '' }) {
-    return (
-        <td className={`px-3 py-3 whitespace-nowrap ${right ? 'text-right tabular-nums' : ''} ${strong ? 'font-semibold text-gray-900' : 'text-gray-700'} ${className}`}>
-            {children}
-        </td>
     )
 }

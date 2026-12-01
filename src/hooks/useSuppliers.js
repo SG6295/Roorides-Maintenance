@@ -1,33 +1,17 @@
-import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { parseSupplierNumber } from '../utils/supplierNumber'
 
-export function useSuppliers(filters = {}) {
+// Every supplier, newest first. The Suppliers page sorts, filters and searches them in the
+// browser (MAIN-175) — there are only a few dozen.
+export function useSuppliers() {
   return useQuery({
-    queryKey: ['suppliers', filters],
-    // A new search term is a new cache key with nothing in it. Without this the table
-    // blanks to a spinner on every refetch; with it the previous rows stay put until
-    // the new ones arrive. Pairs with useDebouncedValue at the call site.
-    placeholderData: keepPreviousData,
+    queryKey: ['suppliers', 'all'],
     queryFn: async () => {
-      let query = supabase
+      const { data, error } = await supabase
         .from('suppliers')
         .select('id, supplier_number, created_at, status, email, entity_name, entity_type, pan_number, nature_of_work, submitted_by, created_via')
         .order('created_at', { ascending: false })
-
-      if (filters.status) {
-        query = query.eq('status', filters.status)
-      }
-      if (filters.search) {
-        // "SUP-5" (or "5") also finds the supplier's running number (MAIN-143).
-        const number = parseSupplierNumber(filters.search)
-        query = query.or(
-          `entity_name.ilike.%${filters.search}%,pan_number.ilike.%${filters.search}%,email.ilike.%${filters.search}%`
-          + (number != null ? `,supplier_number.eq.${number}` : '')
-        )
-      }
-
-      const { data, error } = await query
       if (error) throw error
       return data || []
     },

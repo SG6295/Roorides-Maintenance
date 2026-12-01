@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
     parseListState, listStateToParams, toServerQuery, tickListFilter, describeFilter, isActiveFilter,
-    parsePageSize, pageSlice, DEFAULT_PAGE_SIZE, withOtherParams, isListParam,
+    parsePageSize, pageSlice, DEFAULT_PAGE_SIZE, withOtherParams, isListParam, isListParamOf,
 } from '../listQuery'
 
 const defaults = { sort: 'created_at', dir: 'desc', from: '2026-11-01', to: '2026-11-30' }
@@ -168,5 +168,40 @@ describe('withOtherParams (MAIN-173)', () => {
     it('knows which parameters are the list’s', () => {
         expect(['q', 'sort', 'dir', 'page', 'rows', 'from', 'to', 'f.site', 'min.v', 'max.v', 'from.d', 'to.d', 'an.site'].every(isListParam)).toBe(true)
         expect(['tab', 'invoice', 'audit', 'hpage', 'filter'].some(isListParam)).toBe(false)
+    })
+})
+
+describe('a second list on one screen (MAIN-189)', () => {
+    const adv = { sort: 'person', dir: 'asc', noDateRange: true, prefix: 'a' }
+    const main = { sort: 'outstanding', dir: 'desc', noDateRange: true }
+    const address = new URLSearchParams('co=nvs-travels&sort=entity_name&dir=asc&f.credit_days=30&asort=owed&adir=desc&af.person=PCN&apage=2')
+
+    it('reads only its own prefixed parameters', () => {
+        const s = parseListState(address, adv)
+        expect(s.sort).toBe('owed')
+        expect(s.page).toBe(2)
+        expect(s.filters).toEqual({ person: { values: ['PCN'] } })
+    })
+
+    it('leaves the prefixed ones to the other list', () => {
+        const s = parseListState(address, main)
+        expect(s.sort).toBe('entity_name')
+        expect(s.page).toBe(1)
+        expect(s.filters).toEqual({ credit_days: { values: ['30'] } })
+    })
+
+    it('writes its parameters under its prefix and keeps the other list’s', () => {
+        const next = listStateToParams({ ...parseListState(address, adv), filters: {}, page: 1 }, adv)
+        expect(withOtherParams(address, next, 'a').toString())
+            .toBe('co=nvs-travels&sort=entity_name&dir=asc&f.credit_days=30&asort=owed&adir=desc')
+        const mainNext = listStateToParams({ ...parseListState(address, main), filters: {} }, main)
+        expect(withOtherParams(address, mainNext).toString())
+            .toBe('co=nvs-travels&asort=owed&adir=desc&af.person=PCN&apage=2&sort=entity_name&dir=asc')
+    })
+
+    it('knows whose parameter is whose', () => {
+        expect(['asort', 'aq', 'af.person', 'amin.owed', 'apage'].every(n => isListParamOf(n, 'a'))).toBe(true)
+        expect(['sort', 'f.person', 'an.site', 'co'].some(n => isListParamOf(n, 'a'))).toBe(false)
+        expect(['asort', 'af.person'].some(n => isListParamOf(n))).toBe(false)
     })
 })
