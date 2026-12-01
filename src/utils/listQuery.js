@@ -16,6 +16,10 @@
  *   min.value=1000&max.value=5000   a number between
  *   from.raised_on=2026-11-10&to.raised_on=2026-11-20   a date between
  *
+ *   asort=owed&af.person=PCN     a second list on the same screen (MAIN-189: Supplier Ledger's
+ *                                Advances panel) puts a prefix before every name of its own
+ *                                (`defaults.prefix`, here 'a'), so the two never clash
+ *
  *   an.from=…&an.to=…&an.site=…&an.acceptance=Violated   opened from an Analytics number
  *                                (MAIN-152, src/utils/analyticsDrill.js); while present the
  *                                Analytics period replaces from/to
@@ -43,13 +47,25 @@ export function parsePage(raw) {
     return Number.isFinite(n) && n > 0 ? n : 1
 }
 
+/** Only the parameters under a list's prefix, with the prefix taken off. */
+function ownParams(params, prefix) {
+    if (!prefix) return params
+    const out = new URLSearchParams()
+    for (const [name, value] of params.entries()) {
+        if (name.startsWith(prefix)) out.append(name.slice(prefix.length), value)
+    }
+    return out
+}
+
 /**
  * @param {URLSearchParams} params
- * @param {{ sort: string, dir: 'asc'|'desc', from?: string, to?: string, noDateRange?: boolean }} defaults
+ * @param {{ sort: string, dir: 'asc'|'desc', from?: string, to?: string, noDateRange?: boolean, prefix?: string }} defaults
  *        `noDateRange`: the list has no date range box (the lists sorted in the browser,
  *        MAIN-174), so `from` / `to` are never written into the address.
+ *        `prefix`: a second list on the same screen (see the address format above).
  */
-export function parseListState(params, defaults) {
+export function parseListState(allParams, defaults) {
+    const params = ownParams(allParams, defaults.prefix)
     const filters = {}
     const put = (key, patch) => { filters[key] = { ...(filters[key] || {}), ...patch } }
 
@@ -112,7 +128,10 @@ export function listStateToParams(state, defaults) {
             }
         }
     }
-    return p
+    if (!defaults.prefix) return p
+    const prefixed = new URLSearchParams()
+    for (const [name, value] of p.entries()) prefixed.append(`${defaults.prefix}${name}`, value)
+    return prefixed
 }
 
 const LIST_PARAMS = new Set(['q', 'sort', 'dir', 'page', 'rows', 'from', 'to'])
@@ -123,13 +142,20 @@ export function isListParam(name) {
     return LIST_PARAMS.has(name) || LIST_PREFIXES.some(p => name.startsWith(p))
 }
 
+/** Whether an address parameter belongs to the list with this prefix (none = the page's main list). */
+export function isListParamOf(name, prefix = '') {
+    if (!prefix) return isListParam(name)
+    return name.startsWith(prefix) && isListParam(name.slice(prefix.length)) && !name.slice(prefix.length).startsWith('an.')
+}
+
 /**
  * The list's parameters plus every other one already in the address — a page's tab, or an
  * open record such as `invoice=PI-257` (MAIN-173) — so changing a filter never drops them.
+ * `prefix` is the list's own (a second list on the screen), so the other list's survive too.
  */
-export function withOtherParams(prev, listParams) {
+export function withOtherParams(prev, listParams, prefix = '') {
     const out = new URLSearchParams()
-    for (const [name, value] of prev.entries()) if (!isListParam(name)) out.append(name, value)
+    for (const [name, value] of prev.entries()) if (!isListParamOf(name, prefix)) out.append(name, value)
     for (const [name, value] of listParams.entries()) out.append(name, value)
     return out
 }

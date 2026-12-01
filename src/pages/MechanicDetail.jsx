@@ -1,13 +1,15 @@
 import { useState } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useParams, Link, useSearchParams } from 'react-router-dom'
 import { formatDate, toDate } from '../utils/datetime'
+import { istDayOf } from '../utils/maintenanceCost'
 import Navigation from '../components/shared/Navigation'
 import { TicketListSkeleton } from '../components/shared/LoadingSkeleton'
 import { useMechanicProfile, useMechanicActivity } from '../hooks/useInventory'
 import { formatHours } from '../utils/labour'
 import { usePageParams } from '../hooks/usePagedRows'
-import { pageSlice } from '../utils/listQuery'
-import { Pagination } from '../components/shared/table/DataTable'
+import { pageSlice, withOtherParams } from '../utils/listQuery'
+import { useLocalList } from '../hooks/useLocalList'
+import DataTable, { ActiveFilters, ListSearch, Pagination } from '../components/shared/table/DataTable'
 import { UserCircleIcon } from '@heroicons/react/24/outline'
 
 const STATUS_BADGE = {
@@ -21,9 +23,95 @@ const TABS = [
     { key: 'labour', label: 'Labour Track' },
 ]
 
+const ACTIVITY_DEFAULTS = { sort: 'created_at', dir: 'desc' }
+
+// Activity History, sorted and filtered in the browser (MAIN-189). Dates are the Indian day:
+// job_cards.created_at / completed_at are zone-less UTC.
+const ACTIVITY_OPTIONS = {
+    fields: {
+        job_card: jc => jc.job_card_number,
+        vehicle: jc => jc.vehicle_number,
+        issues: jc => jc.issues?.length ?? 0,
+        created_on: jc => istDayOf(jc.created_at),
+        completed_on: jc => istDayOf(jc.completed_at),
+    },
+    search: jc => [jc.job_card_number, `JC-${jc.job_card_number}`, jc.vehicle_number],
+}
+
+const ACTIVITY_COLUMNS = [
+    {
+        key: 'job_card', label: 'Job Card', sortKey: 'job_card',
+        render: jc => (
+            <Link to={`/job-cards/${jc.job_card_number}`} className="text-blue-600 hover:underline font-mono text-xs">
+                JC-{jc.job_card_number}
+            </Link>
+        ),
+    },
+    {
+        key: 'vehicle', label: 'Vehicle', sortKey: 'vehicle', filter: 'values',
+        render: jc => (
+            <Link to={`/vehicles/${encodeURIComponent(jc.vehicle_number)}`} className="text-blue-600 hover:underline">
+                {jc.vehicle_number}
+            </Link>
+        ),
+    },
+    { key: 'type', label: 'Type', sortKey: 'type', filter: 'values', render: jc => <span className="text-gray-600">{jc.type || '—'}</span> },
+    {
+        key: 'created', label: 'Created', sortKey: 'created_at', filter: 'date', filterKey: 'created_on',
+        formatValue: d => formatDate(d),
+        render: jc => <span className="text-gray-600 text-xs">{jc.created_at ? formatDate(jc.created_at) : '—'}</span>,
+    },
+    {
+        key: 'completed', label: 'Completed', sortKey: 'completed_at', filter: 'date', filterKey: 'completed_on',
+        formatValue: d => formatDate(d),
+        render: jc => <span className="text-gray-600 text-xs">{jc.completed_at ? formatDate(jc.completed_at) : '—'}</span>,
+    },
+    { key: 'issues', label: 'Issues', sortKey: 'issues', filter: 'number', align: 'right', render: jc => <span className="text-gray-700">{jc.issues?.length ?? 0}</span> },
+    {
+        key: 'status', label: 'Status', sortKey: 'status', filter: 'values',
+        render: jc => (
+            <span className={`px-2 py-0.5 text-xs rounded-full ${STATUS_BADGE[jc.status] || 'bg-gray-100 text-gray-600'}`}>
+                {jc.status}
+            </span>
+        ),
+    },
+]
+
+function ActivityHistory({ jobCards }) {
+    const local = useLocalList(jobCards, ACTIVITY_DEFAULTS, ACTIVITY_OPTIONS)
+    if (jobCards.length === 0) {
+        return (
+            <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
+                No job cards assigned yet.
+            </div>
+        )
+    }
+    return (
+        <div className="space-y-4">
+            <div className="flex flex-wrap gap-2 items-center">
+                <ListSearch list={local.list} placeholder="Search job card or vehicle…" />
+            </div>
+            <ActiveFilters list={local.list} columns={ACTIVITY_COLUMNS} defaults={local.defaults} />
+            <DataTable
+                list={local.list}
+                columns={ACTIVITY_COLUMNS}
+                rows={local.rows}
+                total={local.total}
+                emptyText="No job cards match these filters."
+            />
+        </div>
+    )
+}
+
 export default function MechanicDetail() {
     const { employeeId } = useParams()
-    const [tab, setTab] = useState('activity')
+    const [tab, setTabState] = useState('activity')
+    const [, setSearchParams] = useSearchParams()
+    // A tab never inherits the other's filters or page (as on Scrap).
+    const setTab = key => {
+        setTabState(key)
+        setSearchParams(prev => withOtherParams(prev, new URLSearchParams()), { replace: true })
+    }
 
     // The address carries the employee ID (MAIN-143); the activity is keyed on the id.
     const { data: profile, isLoading: profileLoading } = useMechanicProfile(employeeId)
@@ -55,9 +143,9 @@ export default function MechanicDetail() {
             }))
     ).sort((a, b) => toDate(b.date) - toDate(a.date))
 
-    // One page at a time on either tab (MAIN-183); switching tab starts at page 1.
+    // Labour Track: one page at a time (MAIN-183). Activity History pages through its list.
     const { page, pageSize, setPage, setPageSize } = usePageParams({ resetKey: tab })
-    const shown = pageSlice(tab === 'labour' ? labourRows : jobCards, page, pageSize)
+    const shown = pageSlice(labourRows, page, pageSize)
     const pagination = { page: shown.page, pageSize, total: shown.total, onPage: setPage, onPageSize: setPageSize }
 
     return (
@@ -124,67 +212,7 @@ export default function MechanicDetail() {
                         </div>
 
                         {/* Activity History */}
-                        {tab === 'activity' && (
-                            jobCards.length === 0 ? (
-                                <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
-                                    No job cards assigned yet.
-                                </div>
-                            ) : (
-                                <div className="bg-white rounded-lg shadow-sm overflow-hidden">
-                                    <table className="min-w-full divide-y divide-gray-100 text-sm">
-                                        <thead className="bg-gray-50 text-xs font-medium text-gray-500 uppercase tracking-wide">
-                                            <tr>
-                                                <th className="px-4 py-3 text-left">Job Card</th>
-                                                <th className="px-4 py-3 text-left">Vehicle</th>
-                                                <th className="px-4 py-3 text-left">Type</th>
-                                                <th className="px-4 py-3 text-left">Created</th>
-                                                <th className="px-4 py-3 text-left">Completed</th>
-                                                <th className="px-4 py-3 text-center">Issues</th>
-                                                <th className="px-4 py-3 text-left">Status</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-gray-50">
-                                            {shown.rows.map(jc => (
-                                                <tr key={jc.id} className="hover:bg-gray-50">
-                                                    <td className="px-4 py-3 font-mono text-xs">
-                                                        <Link
-                                                            to={`/job-cards/${jc.job_card_number}`}
-                                                            className="text-blue-600 hover:underline"
-                                                        >
-                                                            JC-{jc.job_card_number}
-                                                        </Link>
-                                                    </td>
-                                                    <td className="px-4 py-3">
-                                                        <Link
-                                                            to={`/vehicles/${encodeURIComponent(jc.vehicle_number)}`}
-                                                            className="text-blue-600 hover:underline text-sm"
-                                                        >
-                                                            {jc.vehicle_number}
-                                                        </Link>
-                                                    </td>
-                                                    <td className="px-4 py-3 text-gray-500 text-sm">{jc.type || '—'}</td>
-                                                    <td className="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">
-                                                        {jc.created_at ? formatDate(jc.created_at) : '—'}
-                                                    </td>
-                                                    <td className="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">
-                                                        {jc.completed_at ? formatDate(jc.completed_at) : '—'}
-                                                    </td>
-                                                    <td className="px-4 py-3 text-center text-gray-600">
-                                                        {jc.issues?.length ?? 0}
-                                                    </td>
-                                                    <td className="px-4 py-3">
-                                                        <span className={`px-2 py-0.5 text-xs rounded-full ${STATUS_BADGE[jc.status] || 'bg-gray-100 text-gray-600'}`}>
-                                                            {jc.status}
-                                                        </span>
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
-                                    <Pagination {...pagination} />
-                                </div>
-                            )
-                        )}
+                        {tab === 'activity' && <ActivityHistory jobCards={jobCards} />}
 
                         {/* Labour Track */}
                         {tab === 'labour' && (

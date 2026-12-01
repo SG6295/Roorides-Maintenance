@@ -2,18 +2,41 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
-import { parseListState, listStateToParams, toServerQuery, withOtherParams } from '../utils/listQuery'
+import { parseListState, listStateToParams, toServerQuery, withOtherParams, isListParamOf } from '../utils/listQuery'
 
 /**
  * A list's sort, filters, search, page, rows per page and date range, kept in the address (MAIN-151).
  *
- * `defaults` must be stable (a module constant or memoised): { sort, dir, from, to }.
+ * `defaults` must be stable (a module constant or memoised): { sort, dir, from, to }, plus
+ * optional `filters` (the filters it opens with) and `prefix` (a second list on the screen).
  * Any change but paging goes back to page 1. Typing in the search box replaces the history
  * entry instead of adding one per keystroke.
  */
 export function useListState(defaults) {
     const [params, setParams] = useSearchParams()
-    const state = useMemo(() => parseListState(params, defaults), [params, defaults])
+    const prefix = defaults.prefix || ''
+
+    // A list may open with a filter set (`defaults.filters`, MAIN-175: Vehicles open on Active).
+    // It is written into the address only when the page is opened with none of the list's own
+    // parameters, so removing it sticks; Clear all puts it back. Until the address has it, the
+    // state carries it, so the unfiltered rows never flash up.
+    // The address the page opened with, if it needs the opening filters written in. Once the
+    // address changes (the write below, or anything else) they are never applied again.
+    const [seedFor] = useState(
+        () => (defaults.filters && ![...params.keys()].some(name => isListParamOf(name, prefix)) ? params : null),
+    )
+    const seedPending = seedFor !== null && params === seedFor
+    const state = useMemo(() => {
+        const parsed = parseListState(params, defaults)
+        return seedPending ? { ...parsed, filters: { ...defaults.filters } } : parsed
+    }, [params, defaults, seedPending])
+
+    useEffect(() => {
+        if (!seedPending) return
+        setParams(prev => withOtherParams(
+            prev, listStateToParams({ ...parseListState(prev, defaults), filters: { ...defaults.filters } }, defaults), prefix,
+        ), { replace: true })
+    }, [seedPending, setParams, defaults, prefix])
 
     // A list opened with no date range in its address gets the default written in, so
     // that copying the address always shares the same period. A list opened from Analytics
@@ -29,9 +52,9 @@ export function useListState(defaults) {
             const cur = parseListState(prev, defaults)
             const next = { ...cur, ...patchFn(cur) }
             if (!keepPage) next.page = 1
-            return withOtherParams(prev, listStateToParams(next, defaults))
+            return withOtherParams(prev, listStateToParams(next, defaults), prefix)
         }, { replace })
-    }, [setParams, defaults])
+    }, [setParams, defaults, prefix])
 
     return {
         state,
@@ -43,9 +66,19 @@ export function useListState(defaults) {
             else delete filters[key]
             return { filters }
         }),
+        // Several filters in one change, `{ key: spec | null }` — a shortcut that sets one
+        // and clears another (Supplier Ledger's "Overdue", MAIN-189).
+        setFilters: patch => update(cur => {
+            const filters = { ...cur.filters }
+            for (const [key, spec] of Object.entries(patch)) {
+                if (spec) filters[key] = spec
+                else delete filters[key]
+            }
+            return { filters }
+        }),
         // Back to the plain list: the Analytics selection goes too, and the default period returns.
         clearAll: () => update(() => ({
-            filters: {}, search: '', sort: defaults.sort, dir: defaults.dir,
+            filters: { ...(defaults.filters || {}) }, search: '', sort: defaults.sort, dir: defaults.dir,
             analytics: undefined, from: defaults.from ?? '', to: defaults.to ?? '',
         })),
         clearAnalytics: () => update(() => ({ analytics: undefined, from: defaults.from ?? '', to: defaults.to ?? '' })),
