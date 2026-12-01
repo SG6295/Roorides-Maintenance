@@ -3519,6 +3519,7 @@ export type Database = {
         }[]
       }
       get_consumption_list: { Args: { p_query?: Json }; Returns: Json }
+      get_invoice_list: { Args: { p_query?: Json }; Returns: Json }
       get_issue_list: { Args: { p_query?: Json }; Returns: Json }
       get_job_card_list: { Args: { p_query?: Json }; Returns: Json }
       get_labour_list: { Args: { p_query?: Json }; Returns: Json }
@@ -3553,25 +3554,6 @@ export type Database = {
           performed_at: string
           performed_by_name: string
           source: string
-        }[]
-      }
-      get_outsource_invoice_rows: { Args: { p_filters?: Json }; Returns: Json }
-      get_outsource_invoice_summary: {
-        Args: {
-          p_company?: string[]
-          p_date_from?: string
-          p_date_to?: string
-          p_finance_payment_status?: string[]
-          p_maintenance_payment_status?: string[]
-          p_paid_by?: string[]
-          p_type?: string[]
-        }
-        Returns: {
-          accepted_count: number
-          hold_count: number
-          new_count: number
-          pending_count: number
-          reject_count: number
         }[]
       }
       get_supplier_balances: {
@@ -3635,6 +3617,10 @@ export type Database = {
       has_labour_on_job_card: {
         Args: { p_job_card_id: string }
         Returns: boolean
+      }
+      invoice_list_rows: {
+        Args: { p_from: string; p_to: string }
+        Returns: Json[]
       }
       invoice_submitted_day: {
         Args: {

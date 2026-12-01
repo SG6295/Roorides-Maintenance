@@ -16,7 +16,7 @@ function readableError(error) {
 
 // Everything that shows a batch, its lines or its invoice.
 const BATCH_QUERY_KEYS = [
-    ['batch_service'], ['vehicle_batch_services'], ['outsource_invoices'], ['outsource_invoice_summary'],
+    ['batch_service'], ['vehicle_batch_services'], ['outsource_invoices'],
     ['outsource_invoice_history'], ['job_card_batch_lines'], ['outsource_job_cards_for_vehicles'],
 ]
 

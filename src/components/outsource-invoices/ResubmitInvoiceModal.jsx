@@ -23,7 +23,7 @@ import { todayLocal } from '../../utils/datetime'
 /**
  * Corrects and resubmits a rejected invoice (MAIN-120), from the Invoices list
  * or the job card page: the file, the supplier and the invoice fields, with an optional
- * note to finance. `invoice` is a row in the list's shape (get_outsource_invoice_rows).
+ * note to finance. `invoice` is a row in the list's shape (invoice_list_rows, MAIN-172).
  *
  * A multi-vehicle invoice's or purchase's lines change only on its own page, which
  * resubmits in the same save; when the Approved Amount no longer matches them the popup
