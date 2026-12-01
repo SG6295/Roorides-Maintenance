@@ -14,6 +14,8 @@ import { useAuth } from '../hooks/useAuth'
 import FeedbackModal from '../components/tickets/FeedbackModal'
 import FilterSelect from '../components/shared/FilterSelect'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
+import { usePagedRows } from '../hooks/usePagedRows'
+import { Pagination } from '../components/shared/table/DataTable'
 
 const SMILEYS = [
     { value: 'Good', emoji: '😊', activeColor: 'text-green-500', label: 'Good' },
@@ -145,6 +147,7 @@ export default function FeedbackReport() {
 
         return result
     }, [feedbackData, filters, sortConfig, dateRange])
+    const paged = usePagedRows(filteredAndSortedData, { resetKey: [filters, sortConfig, dateRange] })   // MAIN-183
 
     const handleSort = (key) => {
         setSortConfig(prev => ({
@@ -289,7 +292,7 @@ export default function FeedbackReport() {
                                     </td>
                                 </tr>
                             ) : (
-                                filteredAndSortedData.map((row) => (
+                                paged.rows.map((row) => (
                                     <tr key={row.id} className="hover:bg-gray-50 transition-colors">
                                         <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-700">
                                             {row.issue_number}
@@ -338,6 +341,7 @@ export default function FeedbackReport() {
                             )}
                         </tbody>
                     </table>
+                    {!isLoading && <Pagination {...paged.pagination} />}
                 </div>
             </div>
 

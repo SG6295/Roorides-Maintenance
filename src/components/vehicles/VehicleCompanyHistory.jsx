@@ -1,10 +1,9 @@
-import { useState } from 'react'
 import { ClockIcon } from '@heroicons/react/24/outline'
 import { useVehicleCompanyChanges } from '../../hooks/useVehicleCompany'
 import { companyLabel } from '../../constants/vehicleCompanies'
 import { formatDateTime } from '../../utils/datetime'
-
-const PAGE_SIZE = 20
+import { usePageParams } from '../../hooks/usePagedRows'
+import { Pagination } from '../shared/table/DataTable'
 
 const rupees = v => `₹${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
@@ -29,18 +28,18 @@ function describe(entry) {
 
 /**
  * Every change of a vehicle's company, newest first (MAIN-155). With `vehicle` set, only
- * that vehicle's; `onShowAll` clears it. The parent keys it on the vehicle, so switching
- * vehicle starts again at page 1.
+ * that vehicle's; `onShowAll` clears it. Switching vehicle starts again at page 1.
+ *
+ * Its page and rows per page are `hpage` / `hrows` in the address (MAIN-183), apart from
+ * the vehicle list above it.
  */
 export default function VehicleCompanyHistory({ vehicle = null, onShowAll }) {
-    const [page, setPage] = useState(0)
+    const { page, pageSize, setPage, setPageSize } = usePageParams({ prefix: 'h', resetKey: vehicle?.id ?? null })
 
-    const { data, isLoading, isError } = useVehicleCompanyChanges({ vehicleId: vehicle?.id ?? null, page, pageSize: PAGE_SIZE })
+    const { data, isLoading, isError } = useVehicleCompanyChanges({ vehicleId: vehicle?.id ?? null, page: page - 1, pageSize })
 
     const entries = data?.entries ?? []
     const total = data?.total ?? 0
-    const from = total === 0 ? 0 : page * PAGE_SIZE + 1
-    const to = Math.min((page + 1) * PAGE_SIZE, total)
 
     return (
         <div className="mt-8">
@@ -85,28 +84,8 @@ export default function VehicleCompanyHistory({ vehicle = null, onShowAll }) {
                     </ul>
                 )}
 
-                {total > PAGE_SIZE && (
-                    <div className="flex items-center justify-between border-t border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
-                        <p className="text-xs text-gray-600">Showing {from}–{to} of {total}</p>
-                        <div className="flex gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setPage(p => Math.max(0, p - 1))}
-                                disabled={page === 0}
-                                className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-                            >
-                                Previous
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setPage(p => p + 1)}
-                                disabled={to >= total}
-                                className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-                            >
-                                Next
-                            </button>
-                        </div>
-                    </div>
+                {!isLoading && !isError && (
+                    <Pagination page={page} pageSize={pageSize} total={total} onPage={setPage} onPageSize={setPageSize} />
                 )}
             </div>
         </div>

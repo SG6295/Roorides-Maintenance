@@ -12,6 +12,8 @@ import EditUserModal from '../components/users/EditUserModal'
 import UserAuditLog from '../components/users/UserAuditLog'
 import PasswordPanel from '../components/users/PasswordPanel'
 import { useToast } from '../hooks/useFeedback'
+import { usePagedRows } from '../hooks/usePagedRows'
+import { Pagination } from '../components/shared/table/DataTable'
 import { USER_AUDIT_LOGS_KEY } from '../hooks/useUserAuditLogs'
 import { ROLE_LABELS, ROLE_COLORS, MANAGEABLE_BY } from '../constants/userRoles'
 import { PlusIcon, UserIcon, WrenchIcon, BriefcaseIcon, CurrencyDollarIcon, MagnifyingGlassIcon, ShieldCheckIcon, BoltIcon, PencilSquareIcon } from '@heroicons/react/24/outline'
@@ -93,6 +95,7 @@ export default function Users({ embedded = false }) {
             user.email?.toLowerCase().includes(searchQuery.toLowerCase())
         return matchesRole && matchesSearch
     })
+    const paged = usePagedRows(filteredUsers, { resetKey: [filterRole, searchQuery] })   // MAIN-183
 
     const getSiteDisplay = (user) => {
         if (user.user_sites?.length > 0) {
@@ -182,7 +185,7 @@ export default function Users({ embedded = false }) {
                         ) : filteredUsers?.length === 0 ? (
                             <li className="px-6 py-12 text-center text-gray-600">No users found matching your filters.</li>
                         ) : (
-                            filteredUsers.map((user) => {
+                            paged.rows.map((user) => {
                                 const toggleAllowed = canManage(user.role, user.id)
                                 const canEdit = isSuperAdmin && user.id !== currentUserProfile?.id
                                 return (
@@ -259,6 +262,7 @@ export default function Users({ embedded = false }) {
                             })
                         )}
                     </ul>
+                    {!isLoading && <Pagination {...paged.pagination} />}
                 </div>
 
                 {isSuperAdmin && <UserAuditLog users={users ?? []} enabled={isSuperAdmin} />}

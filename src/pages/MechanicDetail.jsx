@@ -5,6 +5,9 @@ import Navigation from '../components/shared/Navigation'
 import { TicketListSkeleton } from '../components/shared/LoadingSkeleton'
 import { useMechanicProfile, useMechanicActivity } from '../hooks/useInventory'
 import { formatHours } from '../utils/labour'
+import { usePageParams } from '../hooks/usePagedRows'
+import { pageSlice } from '../utils/listQuery'
+import { Pagination } from '../components/shared/table/DataTable'
 import { UserCircleIcon } from '@heroicons/react/24/outline'
 
 const STATUS_BADGE = {
@@ -51,6 +54,11 @@ export default function MechanicDetail() {
                 date: i.completed_on || jc.completed_at || jc.created_at,
             }))
     ).sort((a, b) => toDate(b.date) - toDate(a.date))
+
+    // One page at a time on either tab (MAIN-183); switching tab starts at page 1.
+    const { page, pageSize, setPage, setPageSize } = usePageParams({ resetKey: tab })
+    const shown = pageSlice(tab === 'labour' ? labourRows : jobCards, page, pageSize)
+    const pagination = { page: shown.page, pageSize, total: shown.total, onPage: setPage, onPageSize: setPageSize }
 
     return (
         <div className="min-h-screen bg-gray-50">
@@ -136,7 +144,7 @@ export default function MechanicDetail() {
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-gray-50">
-                                            {jobCards.map(jc => (
+                                            {shown.rows.map(jc => (
                                                 <tr key={jc.id} className="hover:bg-gray-50">
                                                     <td className="px-4 py-3 font-mono text-xs">
                                                         <Link
@@ -173,9 +181,7 @@ export default function MechanicDetail() {
                                             ))}
                                         </tbody>
                                     </table>
-                                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                                        {totalJobCards} job card{totalJobCards !== 1 ? 's' : ''}
-                                    </div>
+                                    <Pagination {...pagination} />
                                 </div>
                             )
                         )}
@@ -200,7 +206,7 @@ export default function MechanicDetail() {
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-gray-50">
-                                            {labourRows.map(row => (
+                                            {shown.rows.map(row => (
                                                 <tr key={row.issue_id} className="hover:bg-gray-50">
                                                     <td className="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">
                                                         {row.date ? formatDate(row.date) : '—'}
@@ -234,10 +240,10 @@ export default function MechanicDetail() {
                                             ))}
                                         </tbody>
                                     </table>
-                                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t flex justify-between">
-                                        <span>{labourRows.length} entr{labourRows.length !== 1 ? 'ies' : 'y'}</span>
-                                        <span className="font-medium text-gray-600">Total: {formatHours(totalLabourHours)} hrs</span>
+                                    <div className="px-4 py-2 bg-gray-50 text-xs border-t text-right font-medium text-gray-600">
+                                        Total: {formatHours(totalLabourHours)} hrs
                                     </div>
+                                    <Pagination {...pagination} />
                                 </div>
                             )
                         )}

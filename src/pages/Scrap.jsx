@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { PlusIcon } from '@heroicons/react/24/outline'
 import Navigation from '../components/shared/Navigation'
 import ScrapInventoryTab from '../components/scrap/ScrapInventoryTab'
@@ -19,7 +20,17 @@ const TABS = [
 
 export default function Scrap() {
     const { userProfile } = useAuth()
-    const [tab, setTab] = useState('inventory')
+    const [tab, setTabState] = useState('inventory')
+    const [, setSearchParams] = useSearchParams()
+    // Each tab is its own list, so another tab starts at page 1 (MAIN-183).
+    const setTab = key => {
+        setTabState(key)
+        setSearchParams(prev => {
+            const next = new URLSearchParams(prev)
+            next.delete('page')
+            return next
+        }, { replace: true })
+    }
     const [showSaleModal, setShowSaleModal] = useState(false)
     const [showWriteoffModal, setShowWriteoffModal] = useState(false)
     const [showRefurbishModal, setShowRefurbishModal] = useState(false)

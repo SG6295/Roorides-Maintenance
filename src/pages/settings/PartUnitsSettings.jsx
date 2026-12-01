@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { PlusIcon, TrashIcon } from '@heroicons/react/24/outline'
 import { usePartUnits, useAddPartUnit, useDeletePartUnit } from '../../hooks/useInventory'
 import { useConfirm } from '../../hooks/useFeedback'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../../components/shared/table/DataTable'
 
 export default function PartUnitsSettings() {
     const confirm = useConfirm()
@@ -10,6 +12,7 @@ export default function PartUnitsSettings() {
     const deleteUnit = useDeletePartUnit()
     const [newName, setNewName] = useState('')
     const [error, setError] = useState(null)
+    const paged = usePagedRows(units)   // MAIN-183
 
     async function handleAdd(e) {
         e.preventDefault()
@@ -74,8 +77,9 @@ export default function PartUnitsSettings() {
             {isLoading ? (
                 <p className="text-sm text-gray-400">Loading…</p>
             ) : (
-                <ul className="divide-y border rounded-lg overflow-hidden max-w-sm">
-                    {units.map(unit => (
+                <div className="max-w-sm">
+                <ul className="divide-y border rounded-lg overflow-hidden">
+                    {paged.rows.map(unit => (
                         <li key={unit.id} className="flex items-center justify-between px-4 py-3 bg-white">
                             <span className="text-sm text-gray-800">{unit.name}</span>
                             <button
@@ -91,6 +95,8 @@ export default function PartUnitsSettings() {
                         <li className="px-4 py-3 text-sm text-gray-400">No units defined yet.</li>
                     )}
                 </ul>
+                <Pagination {...paged.pagination} className="border-t-0 px-0" />
+                </div>
             )}
         </div>
     )

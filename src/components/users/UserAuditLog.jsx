@@ -1,10 +1,10 @@
 
-import { useState, useMemo } from 'react'
+import { useMemo } from 'react'
 import { ClockIcon } from '@heroicons/react/24/outline'
 import { useUserAuditLogs } from '../../hooks/useUserAuditLogs'
 import { ROLE_LABELS } from '../../constants/userRoles'
-
-const PAGE_SIZE = 20
+import { usePageParams } from '../../hooks/usePagedRows'
+import { Pagination } from '../shared/table/DataTable'
 
 const FIELD_LABELS = {
     name: 'name',
@@ -84,17 +84,14 @@ function EntryName({ name, id, liveIds }) {
  * whose subject or actor no longer exists, so no extra query is needed.
  */
 export default function UserAuditLog({ users = [], enabled = true }) {
-    const [page, setPage] = useState(0)
-    const { data, isLoading, isError } = useUserAuditLogs({ page, pageSize: PAGE_SIZE, enabled })
+    // `hpage` / `hrows` in the address, apart from the user list above it (MAIN-183).
+    const { page, pageSize, setPage, setPageSize } = usePageParams({ prefix: 'h' })
+    const { data, isLoading, isError } = useUserAuditLogs({ page: page - 1, pageSize, enabled })
 
     const liveIds = useMemo(() => new Set(users.map(u => u.id)), [users])
 
     const entries = data?.entries ?? []
     const total = data?.total ?? 0
-    const from = total === 0 ? 0 : page * PAGE_SIZE + 1
-    const to = Math.min((page + 1) * PAGE_SIZE, total)
-    const hasPrev = page > 0
-    const hasNext = to < total
 
     return (
         <div className="mt-8">
@@ -149,30 +146,8 @@ export default function UserAuditLog({ users = [], enabled = true }) {
                     </ul>
                 )}
 
-                {total > PAGE_SIZE && (
-                    <div className="flex items-center justify-between border-t border-gray-200 bg-gray-50 px-4 py-3 sm:px-6">
-                        <p className="text-xs text-gray-600">
-                            Showing {from}–{to} of {total}
-                        </p>
-                        <div className="flex gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setPage(p => Math.max(0, p - 1))}
-                                disabled={!hasPrev}
-                                className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-                            >
-                                Previous
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setPage(p => p + 1)}
-                                disabled={!hasNext}
-                                className="px-3 py-1.5 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-                            >
-                                Next
-                            </button>
-                        </div>
-                    </div>
+                {!isLoading && !isError && (
+                    <Pagination page={page} pageSize={pageSize} total={total} onPage={setPage} onPageSize={setPageSize} />
                 )}
             </div>
         </div>

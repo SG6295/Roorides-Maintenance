@@ -5,6 +5,8 @@ import { TicketListSkeleton } from '../shared/LoadingSkeleton'
 import { useRefurbishments, scrapSourceLabel } from '../../hooks/useScrap'
 import { scrapTransferNote } from '../../utils/refurbishment'
 import { companyLabel } from '../../constants/vehicleCompanies'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../shared/table/DataTable'
 
 const rupees = n =>
     `₹${Number(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -21,6 +23,7 @@ export default function RefurbishmentHistoryTab() {
                 .some(v => v?.toLowerCase().includes(term))
         )
     }, [rows, filters.search])
+    const paged = usePagedRows(visible, { resetKey: filters })   // MAIN-183
 
     return (
         <div className="space-y-4">
@@ -78,7 +81,7 @@ export default function RefurbishmentHistoryTab() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
-                            {visible.map(r => {
+                            {paged.rows.map(r => {
                                 const invoice = r.line?.invoice
                                 return (
                                     <tr key={r.id} className="hover:bg-gray-50 align-top">
@@ -134,9 +137,7 @@ export default function RefurbishmentHistoryTab() {
                             })}
                         </tbody>
                     </table>
-                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {visible.length} line{visible.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
         </div>

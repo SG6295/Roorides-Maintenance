@@ -7,6 +7,8 @@ import {
     useToggleWorkshopLocation,
 } from '../../hooks/useWorkshopLocations'
 import { useConfirm } from '../../hooks/useFeedback'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../../components/shared/table/DataTable'
 
 export default function WorkshopLocationSettings() {
     const confirm = useConfirm()
@@ -18,6 +20,7 @@ export default function WorkshopLocationSettings() {
     const [form, setForm] = useState({ name: '', address: '' })
     const [editing, setEditing] = useState(null) // { id, name, address }
     const [error, setError] = useState(null)
+    const paged = usePagedRows(locations)   // MAIN-183
 
     const duplicateName = (name, ignoreId = null) =>
         locations.some(l => l.id !== ignoreId && l.name.toLowerCase() === name.trim().toLowerCase())
@@ -124,8 +127,9 @@ export default function WorkshopLocationSettings() {
             {isLoading ? (
                 <p className="text-sm text-gray-400">Loading…</p>
             ) : (
+                <>
                 <ul className="divide-y border rounded-lg overflow-hidden">
-                    {locations.map(location => (
+                    {paged.rows.map(location => (
                         <li key={location.id} className="px-4 py-3 bg-white">
                             {editing?.id === location.id ? (
                                 <div className="space-y-2">
@@ -199,6 +203,8 @@ export default function WorkshopLocationSettings() {
                         <li className="px-4 py-3 text-sm text-gray-400">No workshops defined yet.</li>
                     )}
                 </ul>
+                <Pagination {...paged.pagination} className="border-t-0 px-0" />
+                </>
             )}
         </div>
     )

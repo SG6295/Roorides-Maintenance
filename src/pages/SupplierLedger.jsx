@@ -14,6 +14,8 @@ import { formatSupplierNumber, supplierLedgerPath } from '../utils/supplierNumbe
 import { LEDGER_COMPANIES, companyLedgerPath } from '../utils/companyLedger'
 import { ledgerCompanyFrom, supplierLedgerHome, advanceStatementPath, possessive } from '../utils/ledgerCompany'
 import { companyLabel } from '../constants/vehicleCompanies'
+import { usePagedRows } from '../hooks/usePagedRows'
+import { Pagination } from '../components/shared/table/DataTable'
 
 const FILTERS = [
     { key: 'balance', label: 'With a balance', test: r => r.outstanding !== 0 },
@@ -62,6 +64,7 @@ function Ledger({ company }) {
     const visible = rows
         .filter(test)
         .filter(r => !search || r.entity_name.toLowerCase().includes(search.toLowerCase()))
+    const paged = usePagedRows(visible, { resetKey: [search, filter, company] })   // MAIN-183
 
     return (
         <div className="min-h-screen bg-gray-50">
@@ -155,7 +158,7 @@ function Ledger({ company }) {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100">
-                                {visible.map(r => (
+                                {paged.rows.map(r => (
                                     <tr key={r.supplier_id} className="hover:bg-gray-50">
                                         <td className="px-3 py-3 whitespace-nowrap">
                                             <Link to={supplierLedgerPath(r.supplier_number, company)} className="font-semibold text-blue-600 hover:underline">
@@ -183,6 +186,7 @@ function Ledger({ company }) {
                             </tbody>
                         </table>
                     )}
+                    {!isLoading && !error && <Pagination {...paged.pagination} />}
                 </div>
 
                 <AdvancesPanel company={company} thisRun={thisRun} nextRun={nextRun} />

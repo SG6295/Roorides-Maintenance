@@ -5,6 +5,8 @@ import ChangeCompanyModal from '../../components/vehicles/ChangeCompanyModal'
 import VehicleCompanyHistory from '../../components/vehicles/VehicleCompanyHistory'
 import { useVehicles } from '../../hooks/useVehicles'
 import { useAuth } from '../../hooks/useAuth'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../../components/shared/table/DataTable'
 import { VEHICLE_COMPANIES, companyColor, companyLabel } from '../../constants/vehicleCompanies'
 
 // "KA 51 B 5997", "ka51b5997" and "KA51B5997" are one search.
@@ -50,7 +52,7 @@ export default function VehicleRegistrationMaster() {
         )
     }, [inStatus, company, search])
 
-    const statusLabel = status === 'active' ? 'active ' : status === 'inactive' ? 'inactive ' : ''
+    const paged = usePagedRows(shown, { resetKey: [search, company, status] })   // MAIN-183
 
     return (
         <div>
@@ -127,7 +129,7 @@ export default function VehicleRegistrationMaster() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-50 bg-white">
-                                {shown.map(v => (
+                                {paged.rows.map(v => (
                                     <tr key={v.id} className="hover:bg-gray-50">
                                         <td className="px-3 py-2.5 font-mono font-medium text-gray-900">{v.registration_number}</td>
                                         <td className="px-3 py-2.5 text-gray-700 max-w-[9rem] truncate" title={[v.make, v.model].filter(Boolean).join(' ')}>
@@ -173,13 +175,11 @@ export default function VehicleRegistrationMaster() {
                             </tbody>
                         </table>
                     </div>
-                    <div className="px-3 py-2 bg-gray-50 text-xs text-gray-500 border-t">
-                        {shown.length} {statusLabel}vehicle{shown.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
 
-            <VehicleCompanyHistory key={historyFor?.id ?? 'all'} vehicle={historyFor} onShowAll={() => setHistoryFor(null)} />
+            <VehicleCompanyHistory vehicle={historyFor} onShowAll={() => setHistoryFor(null)} />
 
             {changing && <ChangeCompanyModal vehicle={changing} onClose={() => setChanging(null)} />}
         </div>

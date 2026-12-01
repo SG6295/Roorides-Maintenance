@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { formatAs, formatDate } from '../../../utils/datetime'
 import {
@@ -27,6 +27,8 @@ import UploadCountSheetModal from './UploadCountSheetModal'
 import AuditReviewTable from './AuditReviewTable'
 import AuditSummary from './AuditSummary'
 import { useConfirm } from '../../../hooks/useFeedback'
+import { usePagedRows } from '../../../hooks/usePagedRows'
+import { Pagination } from '../../shared/table/DataTable'
 
 function StatusBadge({ status }) {
     return (
@@ -240,10 +242,10 @@ function LocationAudit({ location, canAudit, onViewAudit }) {
     const { data: items = [], isLoading: loadingItems } = useStockAuditItems(openAudit?.id)
     const { data: parts = [] } = useParts()
     const { data: history = [] } = useStockAudits({ locationId: location.id })
+    const past = useMemo(() => history.filter(a => a.status === 'completed' || a.status === 'cancelled'), [history])
+    const paged = usePagedRows(past)   // MAIN-183
 
     if (loadingOpen) return <TicketListSkeleton />
-
-    const past = history.filter(a => a.status === 'completed' || a.status === 'cancelled')
 
     return (
         <div className="space-y-6">
@@ -293,7 +295,7 @@ function LocationAudit({ location, canAudit, onViewAudit }) {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-50">
-                                {past.map(a => (
+                                {paged.rows.map(a => (
                                     <tr
                                         key={a.id}
                                         onClick={() => a.status === 'completed' && onViewAudit(a.id)}
@@ -326,6 +328,7 @@ function LocationAudit({ location, canAudit, onViewAudit }) {
                                 ))}
                             </tbody>
                         </table>
+                        <Pagination {...paged.pagination} />
                     </div>
                 </div>
             )}
@@ -345,7 +348,7 @@ function LocationAudit({ location, canAudit, onViewAudit }) {
 export default function StockAuditTab({ canAudit }) {
     const { data: locations = [], isLoading } = useWorkshopLocations()
     const { data: audits = [] } = useStockAudits()
-    const [selectedId, setSelectedId] = useState(null)
+    const [selectedId, setSelectedIdState] = useState(null)
 
     // Which audit is open lives in the URL, so a Consumption History row can link
     // straight to the audit that explains it.
@@ -354,6 +357,15 @@ export default function StockAuditTab({ canAudit }) {
     const setViewingAuditId = id =>
         setSearchParams(id ? { tab: 'audit', audit: id } : { tab: 'audit' })
     const { data: viewingAudit } = useStockAudit(viewingAuditId)
+    // Another workshop's past audits start at page 1 (MAIN-183).
+    const setSelectedId = id => {
+        setSelectedIdState(id)
+        setSearchParams(prev => {
+            const next = new URLSearchParams(prev)
+            next.delete('page')
+            return next
+        }, { replace: true })
+    }
 
     if (isLoading) return <TicketListSkeleton />
 

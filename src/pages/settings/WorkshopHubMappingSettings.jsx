@@ -4,6 +4,8 @@ import { useAllSites } from '../../hooks/useSites'
 import { useWorkshopLocations } from '../../hooks/useWorkshopLocations'
 import { useSiteWorkshops, useSetSiteWorkshop } from '../../hooks/useSiteWorkshops'
 import { formatSiteLabel } from '../../utils/siteLabel'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../../components/shared/table/DataTable'
 
 // CustomSelect matches options on a truthy value, so "Not assigned" needs one.
 const NOT_ASSIGNED = 'none'
@@ -20,6 +22,7 @@ export default function WorkshopHubMappingSettings() {
     const { data: mapping = [], isLoading: mappingLoading } = useSiteWorkshops()
     const setSiteWorkshop = useSetSiteWorkshop()
     const [error, setError] = useState(null)
+    const paged = usePagedRows(sites)   // MAIN-183
 
     const locationBySite = new Map(mapping.map(m => [m.site_id, m.location_id]))
     const options = [
@@ -63,8 +66,9 @@ export default function WorkshopHubMappingSettings() {
             {sitesLoading || mappingLoading ? (
                 <p className="text-sm text-gray-400">Loading…</p>
             ) : (
+                <>
                 <ul className="divide-y border rounded-lg">
-                    {sites.map(site => (
+                    {paged.rows.map(site => (
                         <li key={site.id} className="px-4 py-2 bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                             <div className="min-w-0 flex items-center gap-2">
                                 <span className="text-sm text-gray-900">{formatSiteLabel(site)}</span>
@@ -89,6 +93,8 @@ export default function WorkshopHubMappingSettings() {
                         <li className="px-4 py-3 text-sm text-gray-400">No sites yet.</li>
                     )}
                 </ul>
+                <Pagination {...paged.pagination} className="border-t-0 px-0" />
+                </>
             )}
         </div>
     )
