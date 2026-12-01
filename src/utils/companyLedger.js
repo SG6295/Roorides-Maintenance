@@ -307,9 +307,30 @@ export function ledgerTotals(lines) {
     }
 }
 
-/** Lines entered between two IST days (`yyyy-MM-dd`, either may be blank). */
+/**
+ * Lines entered between two IST days (`yyyy-MM-dd`, either may be blank) — the Indian day,
+ * whatever the browser's time zone (MAIN-186).
+ */
 export const linesInRange = (lines, from, to) =>
     lines.filter(l => {
-        const day = entryDay(l)
+        const day = entryIstDay(l)
         return (!from || day >= from) && (!to || day <= to)
     })
+
+/**
+ * A statement for a period, in bank-statement form (MAIN-186): the running totals as at the
+ * start (`opening`, 0 with no start date), every entry in the period oldest first, and the
+ * totals after its last entry (`closing`; the opening when there is none). `lines` are
+ * get_company_ledger's, in ledger order, whose running totals count from the first entry —
+ * so opening + the entries' spend and owed = closing, to the paisa.
+ *
+ * @returns {{ opening: { spent: number, owed: number }, entries: object[], closing: { spent: number, owed: number } }}
+ */
+export function companyLedgerStatement(lines, from, to) {
+    const totalsAfter = line => ({ spent: Number(line.spent_to_date ?? 0), owed: Number(line.owed_balance ?? 0) })
+    const before = from ? lines.filter(l => entryIstDay(l) < from) : []
+    const opening = before.length ? totalsAfter(before[before.length - 1]) : { spent: 0, owed: 0 }
+    const entries = linesInRange(lines, from, to)
+    const closing = entries.length ? totalsAfter(entries[entries.length - 1]) : opening
+    return { opening, entries, closing }
+}

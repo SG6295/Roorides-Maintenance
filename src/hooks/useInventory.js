@@ -136,7 +136,6 @@ const toFinanceDetails = finance => finance ? {
 // Purchases go to finance, so its views are stale after a save.
 function invalidateFinance(queryClient) {
     queryClient.invalidateQueries({ queryKey: ['outsource_invoices'] })
-    queryClient.invalidateQueries({ queryKey: ['outsource_invoice_summary'] })
     queryClient.invalidateQueries({ queryKey: ['supplier_ledger'] })
 }
 

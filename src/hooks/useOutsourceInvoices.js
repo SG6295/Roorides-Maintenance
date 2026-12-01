@@ -1,6 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
-import { DEFAULT_PAGE_SIZE } from '../utils/listQuery'
 
 /**
  * Fetches the outsource_invoices row for a job card (if any).
@@ -75,87 +74,6 @@ export function useSaveInvoiceGstBreakdown() {
 }
 
 /**
- * Fetches paginated closed outsource invoices for the list page.
- *
- * filters:
- *   maintenancePaymentStatus — string[]       server-side IN filter on maintenance_payment_status
- *   financePaymentStatus     — string[]       server-side IN filter on finance_payment_status
- *   paidBy                   — string[]       server-side IN filter on paid_by
- *   type                     — string[]       server-side IN filter on the invoice's type (MAIN-142)
- *   dateFrom                 — string         ISO date, gte date_of_activity
- *   dateTo                   — string         ISO date, lte date_of_activity
- *   page                     — number | null  0-based page index; null = fetch all (search mode)
- *   pageSize                 — number         rows a page (MAIN-183; 20 when not given)
- *
- * Returns { invoices: [], totalCount: number | null }.
- * totalCount is null when page=null (search mode — client handles count).
- * Returns invoices of completed job cards, every multi-vehicle invoice (MAIN-99) and
- * every purchase invoice's finance invoice (refurbishments from MAIN-123, all purchases
- * from MAIN-129) — a batch or purchase is complete by construction, its invoice details
- * being mandatory at save.
- *
- * Served by get_outsource_invoice_rows (MAIN-141) for every role, under the same rule
- * as the summary tiles: a supervisor sees only their own sites' invoices, and cannot
- * read the job cards, batches or suppliers a plain PostgREST embed would need. Rows
- * keep the embed shape (job_card / batch_service / purchase_invoice, supplier name only).
- */
-export function useOutsourceInvoices(filters = {}) {
-    return useQuery({
-        queryKey: ['outsource_invoices', filters],
-        queryFn: async () => {
-            const isPaginated = filters.page !== null && filters.page !== undefined
-
-            const { data, error } = await supabase.rpc('get_outsource_invoice_rows', {
-                p_filters: {
-                    maintenance_payment_status: filters.maintenancePaymentStatus?.length ? filters.maintenancePaymentStatus : null,
-                    finance_payment_status:     filters.financePaymentStatus?.length     ? filters.financePaymentStatus     : null,
-                    paid_by:                    filters.paidBy?.length                   ? filters.paidBy                   : null,
-                    type:                       filters.type?.length                     ? filters.type                     : null,
-                    company:                    filters.company?.length                  ? filters.company                  : null,
-                    date_from:                  filters.dateFrom || null,
-                    date_to:                    filters.dateTo   || null,
-                    page:                       isPaginated ? filters.page : null,
-                    page_size:                  filters.pageSize || DEFAULT_PAGE_SIZE,
-                },
-            })
-            if (error) throw error
-            return { invoices: data?.rows || [], totalCount: isPaginated ? data?.total ?? 0 : null }
-        },
-    })
-}
-
-/**
- * Fetches the finance-status counts for the Invoices dashboard tiles
- * (MAIN-118) via a single RPC call. Applies the same server-side filters as useOutsourceInvoices
- * but ignores pagination — tiles always reflect the full filtered set.
- */
-export function useOutsourceInvoiceSummary(filters = {}) {
-    return useQuery({
-        queryKey: ['outsource_invoice_summary', filters],
-        queryFn: async () => {
-            const { data, error } = await supabase.rpc('get_outsource_invoice_summary', {
-                p_maintenance_payment_status: filters.maintenancePaymentStatus?.length ? filters.maintenancePaymentStatus : null,
-                p_finance_payment_status:     filters.financePaymentStatus?.length     ? filters.financePaymentStatus     : null,
-                p_paid_by:                    filters.paidBy?.length                   ? filters.paidBy                   : null,
-                p_type:                       filters.type?.length                     ? filters.type                     : null,
-                p_company:                    filters.company?.length                  ? filters.company                  : null,
-                p_date_from:                  filters.dateFrom || null,
-                p_date_to:                    filters.dateTo   || null,
-            })
-            if (error) throw error
-            const row = data?.[0] ?? {}
-            return {
-                newCount:      Number(row.new_count      ?? 0),
-                pendingCount:  Number(row.pending_count  ?? 0),
-                holdCount:     Number(row.hold_count     ?? 0),
-                rejectCount:   Number(row.reject_count   ?? 0),
-                acceptedCount: Number(row.accepted_count ?? 0),
-            }
-        },
-    })
-}
-
-/**
  * Transitions a 'Completed - Invoice Pending' job card to 'Completed' once the
  * invoice file and all required details have been provided.
  */
@@ -204,7 +122,6 @@ export function useUpdateFinancePaymentStatus() {
         },
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['outsource_invoices'] })
-            queryClient.invalidateQueries({ queryKey: ['outsource_invoice_summary'] })
             queryClient.invalidateQueries({ queryKey: ['outsource_invoice'] })
             queryClient.invalidateQueries({ queryKey: ['outsource_invoice_history'] })
         },
@@ -229,7 +146,7 @@ export function useResubmitOutsourceInvoice() {
         },
         onSuccess: () => {
             for (const queryKey of [
-                ['outsource_invoices'], ['outsource_invoice_summary'], ['outsource_invoice'],
+                ['outsource_invoices'], ['outsource_invoice'],
                 ['outsource_invoice_history'], ['job_card'], ['batch_service'],
                 ['purchase_invoices'], ['supplier_ledger'],
             ]) queryClient.invalidateQueries({ queryKey })
