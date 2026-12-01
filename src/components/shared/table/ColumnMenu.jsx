@@ -98,7 +98,15 @@ function MenuFooter({ onCancel, onApply, disabled }) {
 
 function ValuesFilter({ column, list, spec, onApply, onCancel }) {
     const fKey = columnFilterKey(column)
-    const { data: facet = [], isLoading, isError } = useListFacet(list.rpc, list.keyBase, list.state, fKey, true)
+    // A list sorted in the browser (useLocalList, MAIN-174) counts its values itself.
+    const localFacet = list.facet
+    const server = useListFacet(list.rpc, list.keyBase, list.state, fKey, !localFacet)
+    const facet = useMemo(
+        () => (localFacet ? localFacet(fKey) : (server.data ?? [])),
+        [localFacet, fKey, server.data],
+    )
+    const isLoading = !localFacet && server.isLoading
+    const isError = !localFacet && server.isError
     const allValues = useMemo(() => facet.map(f => f.value), [facet])
     const [ticked, setTicked] = useState(null)
     const [search, setSearch] = useState('')

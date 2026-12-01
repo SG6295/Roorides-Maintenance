@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react'
 import { AdjustmentsHorizontalIcon, ChevronLeftIcon, ChevronRightIcon, XMarkIcon, MagnifyingGlassIcon } from '@heroicons/react/20/solid'
 import ColumnMenu from './ColumnMenu'
@@ -13,12 +14,14 @@ import { describeFilter, isActiveFilter, DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, c
  * `list` = useListState(...) plus { rpc, keyBase }; `columns` as ColumnMenu describes, plus
  * `render(row)`, optional `align: 'right'` and `headerClassName` / `cellClassName`.
  * Optional `rowClassName(row, index)` adds classes to a row, and `footer` (table rows)
- * goes under the body — the Labour list's Total row (MAIN-176).
+ * goes under the body — the Labour list's Total row (MAIN-176). Optional `expandedRow(row)`
+ * returns what to show in a full-width row under it (or nothing) — Scrap's Sale and
+ * Write-off History (MAIN-174).
  */
 export default function DataTable({
     list, columns, rows = [], total = 0, loading = false, stale = false,
     rowKey = r => r.id, onRowClick, emptyText = 'Nothing matches these filters.',
-    pageSize = list.state.pageSize || DEFAULT_PAGE_SIZE, rowClassName, footer = null,
+    pageSize = list.state.pageSize || DEFAULT_PAGE_SIZE, rowClassName, footer = null, expandedRow,
 }) {
     return (
         <div className="bg-white rounded-lg shadow border border-gray-200">
@@ -44,19 +47,26 @@ export default function DataTable({
                         {!loading && rows.length === 0 && (
                             <tr><td colSpan={columns.length} className="px-4 py-12 text-center text-gray-600">{emptyText}</td></tr>
                         )}
-                        {rows.map((row, index) => (
-                            <tr
-                                key={rowKey(row)}
-                                onClick={onRowClick ? () => onRowClick(row) : undefined}
-                                className={`hover:bg-gray-50 ${onRowClick ? 'cursor-pointer' : ''} ${rowClassName ? rowClassName(row, index) : ''}`}
-                            >
-                                {columns.map(c => (
-                                    <td key={c.key} className={`px-4 py-3 ${c.align === 'right' ? 'text-right' : ''} ${c.cellClassName ?? 'whitespace-nowrap'}`}>
-                                        {c.render ? c.render(row) : (row[c.key] ?? '—')}
-                                    </td>
-                                ))}
-                            </tr>
-                        ))}
+                        {rows.map((row, index) => {
+                            const extra = expandedRow ? expandedRow(row) : null
+                            return (
+                                <Fragment key={rowKey(row)}>
+                                    <tr
+                                        onClick={onRowClick ? () => onRowClick(row) : undefined}
+                                        className={`hover:bg-gray-50 ${onRowClick ? 'cursor-pointer' : ''} ${rowClassName ? rowClassName(row, index) : ''}`}
+                                    >
+                                        {columns.map(c => (
+                                            <td key={c.key} className={`px-4 py-3 ${c.align === 'right' ? 'text-right' : ''} ${c.cellClassName ?? 'whitespace-nowrap'}`}>
+                                                {c.render ? c.render(row) : (row[c.key] ?? '—')}
+                                            </td>
+                                        ))}
+                                    </tr>
+                                    {extra && (
+                                        <tr><td colSpan={columns.length} className="p-0">{extra}</td></tr>
+                                    )}
+                                </Fragment>
+                            )
+                        })}
                     </tbody>
                     {footer && rows.length > 0 && <tfoot className="border-t border-gray-200">{footer}</tfoot>}
                 </table>

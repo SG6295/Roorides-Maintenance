@@ -45,7 +45,9 @@ export function parsePage(raw) {
 
 /**
  * @param {URLSearchParams} params
- * @param {{ sort: string, dir: 'asc'|'desc', from?: string, to?: string }} defaults
+ * @param {{ sort: string, dir: 'asc'|'desc', from?: string, to?: string, noDateRange?: boolean }} defaults
+ *        `noDateRange`: the list has no date range box (the lists sorted in the browser,
+ *        MAIN-174), so `from` / `to` are never written into the address.
  */
 export function parseListState(params, defaults) {
     const filters = {}
@@ -96,7 +98,7 @@ export function listStateToParams(state, defaults) {
     if (state.page > 1) p.set('page', String(state.page))
     if (state.pageSize && state.pageSize !== DEFAULT_PAGE_SIZE) p.set('rows', String(state.pageSize))
     if (state.analytics) appendAnalytics(p, state.analytics)
-    else {
+    else if (!defaults.noDateRange) {
         p.set('from', state.from || '')
         p.set('to', state.to || '')
     }
