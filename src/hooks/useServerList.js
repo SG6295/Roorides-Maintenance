@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase'
 import { parseListState, listStateToParams, toServerQuery } from '../utils/listQuery'
 
 /**
- * A list's sort, filters, search, page and date range, kept in the address (MAIN-151).
+ * A list's sort, filters, search, page, rows per page and date range, kept in the address (MAIN-151).
  *
  * `defaults` must be stable (a module constant or memoised): { sort, dir, from, to }.
  * Any change but paging goes back to page 1. Typing in the search box replaces the history
@@ -50,6 +50,8 @@ export function useListState(defaults) {
         })),
         clearAnalytics: () => update(() => ({ analytics: undefined, from: defaults.from ?? '', to: defaults.to ?? '' })),
         setPage: page => update(() => ({ page }), { keepPage: true }),
+        // Rows per page (MAIN-183): back to page 1, so the first rows stay in view.
+        setPageSize: pageSize => update(() => ({ pageSize })),
         setDateRange: ({ start, end }) => update(() => ({ from: start || '', to: end || '' })),
     }
 }

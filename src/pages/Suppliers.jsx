@@ -7,6 +7,8 @@ import Navigation from '../components/shared/Navigation'
 import FilterSelect from '../components/shared/FilterSelect'
 import QuickAddSupplierModal from '../components/suppliers/QuickAddSupplierModal'
 import { formatSupplierNumber, supplierPath } from '../utils/supplierNumber'
+import { usePagedRows } from '../hooks/usePagedRows'
+import { Pagination } from '../components/shared/table/DataTable'
 
 const STATUS_COLORS = {
   pending: 'bg-yellow-100 text-yellow-800',
@@ -29,6 +31,7 @@ export default function Suppliers() {
     search: debouncedSearch || undefined,
     status: statusFilter || undefined,
   })
+  const paged = usePagedRows(suppliers, { resetKey: [search, statusFilter] })   // MAIN-183
 
   const registrationUrl = `${window.location.origin}/supplier-registration`
 
@@ -169,7 +172,7 @@ export default function Suppliers() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50">
-                  {suppliers.map((s) => (
+                  {paged.rows.map((s) => (
                     <tr key={s.id} className="hover:bg-gray-50 transition-colors">
                       <td className="px-4 py-3">
                         <p className="font-medium text-gray-900 truncate max-w-[180px]">{s.entity_name}</p>
@@ -199,6 +202,7 @@ export default function Suppliers() {
               </table>
             </div>
           )}
+          {!isLoading && <Pagination {...paged.pagination} />}
         </div>
       </div>
 

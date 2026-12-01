@@ -5,6 +5,8 @@ import { ChevronDownIcon, ChevronUpIcon, ArrowDownTrayIcon, MagnifyingGlassIcon 
 import { TicketListSkeleton } from '../shared/LoadingSkeleton'
 import { useScrapWriteoffs, useScrapWriteoffItems } from '../../hooks/useScrap'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../shared/table/DataTable'
 
 const REASON_LABEL = {
     lost:                   'Lost',
@@ -102,6 +104,7 @@ export default function WriteoffHistoryTab() {
     const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '' })
     const search = useDebouncedValue(filters.search)
     const { data: writeoffs = [], isLoading } = useScrapWriteoffs({ ...filters, search })
+    const paged = usePagedRows(writeoffs, { resetKey: filters })   // MAIN-183
 
     function exportToExcel() {
         const rows = writeoffs.map(w => ({
@@ -185,12 +188,10 @@ export default function WriteoffHistoryTab() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100">
-                            {writeoffs.map(w => <WriteoffRow key={w.id} writeoff={w} />)}
+                            {paged.rows.map(w => <WriteoffRow key={w.id} writeoff={w} />)}
                         </tbody>
                     </table>
-                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {writeoffs.length} record{writeoffs.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
         </div>

@@ -5,6 +5,8 @@ import { ChevronDownIcon, ChevronUpIcon, ArrowDownTrayIcon, MagnifyingGlassIcon 
 import { TicketListSkeleton } from '../shared/LoadingSkeleton'
 import { useScrapDisposals, useScrapDisposalItems } from '../../hooks/useScrap'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../shared/table/DataTable'
 
 const PAYMENT_LABEL = {
     cash:          'Cash',
@@ -114,6 +116,7 @@ export default function SaleHistoryTab() {
     const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '' })
     const search = useDebouncedValue(filters.search)
     const { data: disposals = [], isLoading } = useScrapDisposals({ ...filters, search })
+    const paged = usePagedRows(disposals, { resetKey: filters })   // MAIN-183
 
     function exportToExcel() {
         const rows = disposals.map(d => ({
@@ -201,12 +204,10 @@ export default function SaleHistoryTab() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100">
-                            {disposals.map(d => <DisposalRow key={d.id} disposal={d} />)}
+                            {paged.rows.map(d => <DisposalRow key={d.id} disposal={d} />)}
                         </tbody>
                     </table>
-                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {disposals.length} record{disposals.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
         </div>

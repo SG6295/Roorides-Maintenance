@@ -21,6 +21,8 @@ import {
 import { STOCK_COMPANIES } from '../constants/vehicleCompanies'
 import { formatBatchNumber } from '../utils/batchNumber'
 import { formatPurchaseNumber } from '../utils/purchaseInvoice'
+import { DEFAULT_PAGE_SIZE, pageSlice, parsePageSize } from '../utils/listQuery'
+import { Pagination } from '../components/shared/table/DataTable'
 
 // The summary tiles, each a shortcut to its Finance Status filter. Resubmitted invoices
 // wait for review with New (MAIN-120); Reject lists everything waiting to be fixed.
@@ -61,6 +63,7 @@ export default function OutsourceInvoices() {
     const dateFrom = searchParams.get('from') || ''
     const dateTo   = searchParams.get('to')   || ''
     const page     = Math.max(0, parseInt(searchParams.get('p') ?? '0', 10) || 0)
+    const pageSize = parsePageSize(searchParams.get('rows'))   // MAIN-183
 
     // Local, not UTC: toISOString() would still say yesterday until 05:30 IST, which caps
     // the date pickers a day short.
@@ -82,6 +85,7 @@ export default function OutsourceInvoices() {
     const { data: pageResult, isLoading } = useOutsourceInvoices({
         ...serverFilters,
         page: search ? null : page,
+        pageSize,
     })
     const { invoices: rawInvoices = [], totalCount = null } = pageResult ?? {}
 
@@ -112,11 +116,12 @@ export default function OutsourceInvoices() {
         ? invoices.find(inv => inv.id === openedInvoice.id) ?? openedInvoice
         : null
 
-    // ── Pagination derived values ─────────────────────────────────────────────
-    const PAGE_SIZE   = 50
-    const totalPages  = totalCount !== null ? Math.ceil(totalCount / PAGE_SIZE) : null
-    const showingFrom = totalCount !== null ? page * PAGE_SIZE + 1 : null
-    const showingTo   = totalCount !== null ? Math.min((page + 1) * PAGE_SIZE, totalCount) : null
+    // ── Pagination (MAIN-183) ─────────────────────────────────────────────────
+    // The database pages the list; a search fetches every match and pages it here.
+    const searched    = search ? pageSlice(invoices, page + 1, pageSize) : null
+    const shownRows   = searched ? searched.rows : invoices
+    const shownTotal  = searched ? searched.total : (totalCount ?? 0)
+    const shownPage   = searched ? searched.page : page + 1
 
     // ── Filter helpers ────────────────────────────────────────────────────────
     // All setters reset page to 0 atomically in the same URL update.
@@ -160,6 +165,17 @@ export default function OutsourceInvoices() {
             const next = new URLSearchParams(prev)
             if (newPage === 0) next.delete('p')
             else next.set('p', String(newPage))
+            return next
+        })
+    }
+
+    // Rows per page goes back to the first page (MAIN-183).
+    const setPageSize = (size) => {
+        setSearchParams(prev => {
+            const next = new URLSearchParams(prev)
+            next.delete('p')
+            if (size === DEFAULT_PAGE_SIZE) next.delete('rows')
+            else next.set('rows', String(size))
             return next
         })
     }
@@ -399,7 +415,7 @@ export default function OutsourceInvoices() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100">
-                                {invoices.map(inv => {
+                                {shownRows.map(inv => {
                                     // Nobody changes a cancelled invoice's finance fields.
                                     const rowCanEdit = canEdit && !inv.cancelled
                                     return (
@@ -438,42 +454,17 @@ export default function OutsourceInvoices() {
                     )}
                 </div>
 
-                {/* ── Pagination / count ───────────────────────────────────── */}
-                {!isLoading && (
-                    search ? (
-                        <p className="text-xs text-gray-500 text-right">
-                            {invoices.length} result{invoices.length !== 1 ? 's' : ''} — search active, showing all matches
-                        </p>
-                    ) : totalPages !== null && totalPages > 1 ? (
-                        <div className="flex items-center justify-between">
-                            <p className="text-xs text-gray-500">
-                                Showing {showingFrom}–{showingTo} of {totalCount} invoices
-                            </p>
-                            <div className="flex items-center gap-2">
-                                <button
-                                    onClick={() => setPage(page - 1)}
-                                    disabled={page === 0}
-                                    className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                                >
-                                    ← Prev
-                                </button>
-                                <span className="text-sm text-gray-600 tabular-nums">
-                                    Page {page + 1} of {totalPages}
-                                </span>
-                                <button
-                                    onClick={() => setPage(page + 1)}
-                                    disabled={page >= totalPages - 1}
-                                    className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                                >
-                                    Next →
-                                </button>
-                            </div>
-                        </div>
-                    ) : totalCount !== null ? (
-                        <p className="text-xs text-gray-500 text-right">
-                            {totalCount} invoice{totalCount !== 1 ? 's' : ''}
-                        </p>
-                    ) : null
+                {!isLoading && shownTotal > 0 && (
+                    <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
+                        <Pagination
+                            className="border-t-0"
+                            page={shownPage}
+                            pageSize={pageSize}
+                            total={shownTotal}
+                            onPage={n => setPage(n - 1)}
+                            onPageSize={setPageSize}
+                        />
+                    </div>
                 )}
             </div>
 

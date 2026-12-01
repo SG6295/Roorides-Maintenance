@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
+import { DEFAULT_PAGE_SIZE } from '../utils/listQuery'
 
 /**
  * Fetches the outsource_invoices row for a job card (if any).
@@ -73,8 +74,6 @@ export function useSaveInvoiceGstBreakdown() {
     })
 }
 
-const PAGE_SIZE = 50
-
 /**
  * Fetches paginated closed outsource invoices for the list page.
  *
@@ -86,6 +85,7 @@ const PAGE_SIZE = 50
  *   dateFrom                 — string         ISO date, gte date_of_activity
  *   dateTo                   — string         ISO date, lte date_of_activity
  *   page                     — number | null  0-based page index; null = fetch all (search mode)
+ *   pageSize                 — number         rows a page (MAIN-183; 20 when not given)
  *
  * Returns { invoices: [], totalCount: number | null }.
  * totalCount is null when page=null (search mode — client handles count).
@@ -115,7 +115,7 @@ export function useOutsourceInvoices(filters = {}) {
                     date_from:                  filters.dateFrom || null,
                     date_to:                    filters.dateTo   || null,
                     page:                       isPaginated ? filters.page : null,
-                    page_size:                  PAGE_SIZE,
+                    page_size:                  filters.pageSize || DEFAULT_PAGE_SIZE,
                 },
             })
             if (error) throw error

@@ -9,6 +9,7 @@
  *   q=brake                      the search box
  *   sort=site&dir=asc            sort column and direction
  *   page=3                       page number (1 when absent)
+ *   rows=50                      rows per page (MAIN-183): 20, 50 or 100; 20 when absent
  *   from=2026-11-01&to=2026-11-30   the date range box (IST dates)
  *   f.site=BWIS&f.site=KUNS      a tick-list filter, one entry per ticked value;
  *                                an empty value means "(Blank)"
@@ -26,7 +27,21 @@ import { parseAnalytics, appendAnalytics, analyticsToServer } from './analyticsD
 
 /** A filter on one column: { values: (string|null)[] } or { min, max } or { from, to }. */
 
-export const DEFAULT_PAGE_SIZE = 50
+/** Rows a page on every list, and the choices beside the page controls (MAIN-183). */
+export const DEFAULT_PAGE_SIZE = 20
+export const PAGE_SIZE_OPTIONS = [20, 50, 100]
+
+/** The `rows=` value of an address, or the default when it is missing or not one of the choices. */
+export function parsePageSize(raw) {
+    const n = parseInt(raw ?? '', 10)
+    return PAGE_SIZE_OPTIONS.includes(n) ? n : DEFAULT_PAGE_SIZE
+}
+
+/** A `page=` value: a whole number from 1, else 1. */
+export function parsePage(raw) {
+    const n = parseInt(raw || '1', 10)
+    return Number.isFinite(n) && n > 0 ? n : 1
+}
 
 /**
  * @param {URLSearchParams} params
@@ -51,14 +66,14 @@ export function parseListState(params, defaults) {
     }
 
     const dir = params.get('dir')
-    const page = parseInt(params.get('page') || '1', 10)
     const analytics = parseAnalytics(params)
     return {
         ...(analytics ? { analytics } : {}),
         search: params.get('q') || '',
         sort: params.get('sort') || defaults.sort,
         dir: dir === 'asc' || dir === 'desc' ? dir : defaults.dir,
-        page: Number.isFinite(page) && page > 0 ? page : 1,
+        page: parsePage(params.get('page')),
+        pageSize: parsePageSize(params.get('rows')),
         from: params.has('from') ? params.get('from') : (defaults.from ?? ''),
         to: params.has('to') ? params.get('to') : (defaults.to ?? ''),
         filters,
@@ -79,6 +94,7 @@ export function listStateToParams(state, defaults) {
         p.set('dir', state.dir)
     }
     if (state.page > 1) p.set('page', String(state.page))
+    if (state.pageSize && state.pageSize !== DEFAULT_PAGE_SIZE) p.set('rows', String(state.pageSize))
     if (state.analytics) appendAnalytics(p, state.analytics)
     else {
         p.set('from', state.from || '')
@@ -108,7 +124,7 @@ export function isActiveFilter(spec) {
  * The database's p_query for a page of rows, or — with `facet` — for one column's values.
  * A facet ignores the page and sort; the database also ignores that column's own filter.
  */
-export function toServerQuery(state, { pageSize = DEFAULT_PAGE_SIZE, facet } = {}) {
+export function toServerQuery(state, { pageSize = state.pageSize || DEFAULT_PAGE_SIZE, facet } = {}) {
     const filters = {}
     for (const [key, spec] of Object.entries(state.filters || {})) {
         if (!isActiveFilter(spec)) continue
@@ -170,4 +186,18 @@ export function sortLabels(column) {
 /** The row field a column filters on (a date column filters its IST day, `raised_on`). */
 export function columnFilterKey(column) {
     return column.filterKey || column.key
+}
+
+/**
+ * One page of rows already in the browser (MAIN-183): the small lists load everything and
+ * page it here. A page past the end shows the last page — a filter can shrink the list
+ * under the page someone is on.
+ *
+ * @returns {{ rows: any[], page: number, pages: number, total: number }}
+ */
+export function pageSlice(rows, page, pageSize = DEFAULT_PAGE_SIZE) {
+    const total = rows?.length ?? 0
+    const pages = Math.max(1, Math.ceil(total / pageSize))
+    const p = Math.min(Math.max(1, page), pages)
+    return { rows: (rows || []).slice((p - 1) * pageSize, p * pageSize), page: p, pages, total }
 }

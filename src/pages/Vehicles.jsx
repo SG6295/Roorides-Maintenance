@@ -7,6 +7,8 @@ import { TicketListSkeleton } from '../components/shared/LoadingSkeleton'
 import { useVehicles, useUpdateVehicle } from '../hooks/useVehicles'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { useAuth } from '../hooks/useAuth'
+import { usePagedRows } from '../hooks/usePagedRows'
+import { Pagination } from '../components/shared/table/DataTable'
 import {
     MagnifyingGlassIcon,
     PencilSquareIcon,
@@ -146,6 +148,7 @@ export default function Vehicles() {
     const [filters, setFilters] = useState({ search: '', site: '', active: 'active' })
     const search = useDebouncedValue(filters.search)
     const { data: vehicles = [], isLoading } = useVehicles({ ...filters, search })
+    const paged = usePagedRows(vehicles, { resetKey: filters })   // MAIN-183
 
     const [editingVehicle, setEditingVehicle] = useState(null)
 
@@ -219,7 +222,7 @@ export default function Vehicles() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-50">
-                                {vehicles.map(v => (
+                                {paged.rows.map(v => (
                                     <tr key={v.id} className="hover:bg-gray-50 group">
                                         <td className="px-4 py-3 font-medium">
                                             <Link
@@ -259,9 +262,7 @@ export default function Vehicles() {
                                 ))}
                             </tbody>
                         </table>
-                        <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                            {vehicles.length} vehicle{vehicles.length !== 1 ? 's' : ''}
-                        </div>
+                        <Pagination {...paged.pagination} />
                     </div>
                 )}
             </div>

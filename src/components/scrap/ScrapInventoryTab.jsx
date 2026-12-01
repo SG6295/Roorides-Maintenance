@@ -7,6 +7,8 @@ import { useScrapInventory, scrapSourceLabel } from '../../hooks/useScrap'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { useWorkshopLocations } from '../../hooks/useWorkshopLocations'
 import { STOCK_COMPANIES, companyShortLabel } from '../../constants/vehicleCompanies'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../shared/table/DataTable'
 
 const STATUS_BADGE = {
     in_storage:  'bg-green-100 text-green-700',
@@ -27,6 +29,7 @@ export default function ScrapInventoryTab() {
     const search = useDebouncedValue(filters.search)
     const vehicle = useDebouncedValue(filters.vehicle)
     const { data: items = [], isLoading } = useScrapInventory({ ...filters, search, vehicle })
+    const paged = usePagedRows(items, { resetKey: filters })   // MAIN-183
     const { data: locations = [] } = useWorkshopLocations()
 
     return (
@@ -122,7 +125,7 @@ export default function ScrapInventoryTab() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
-                            {items.map(item => (
+                            {paged.rows.map(item => (
                                 <tr key={item.id} className="hover:bg-gray-50">
                                     <td className="px-4 py-3 font-medium text-gray-900">{item.part_name_snapshot}</td>
                                     <td className="px-4 py-3 text-gray-500 font-mono text-xs">{item.part_number_snapshot || '—'}</td>
@@ -146,9 +149,7 @@ export default function ScrapInventoryTab() {
                             ))}
                         </tbody>
                     </table>
-                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {items.length} item{items.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
         </div>

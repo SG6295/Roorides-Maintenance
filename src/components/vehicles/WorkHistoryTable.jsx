@@ -9,8 +9,9 @@ import { companyShortLabel } from '../../constants/vehicleCompanies'
 import { issueLabourHours, formatHours } from '../../utils/labour'
 import { inr, inrExact, istDayOf, explainSplit } from '../../utils/maintenanceCost'
 import { format, parseISO } from 'date-fns'
+import { usePagedRows } from '../../hooks/usePagedRows'
+import { Pagination } from '../shared/table/DataTable'
 
-const PAGE = 25
 const ACCEPTED = ['Accepted', 'GST reconciled & closed', 'GST not applicable & closed']
 
 const STATUS_BADGE = {
@@ -71,7 +72,6 @@ function mviRow(line, awaiting) {
 export default function WorkHistoryTable({ jobCards, batchLines, period, awaitingMvi, category, onCategoryChange, categoryOptions }) {
     const [search, setSearch] = useState('')
     const [type, setType] = useState('')
-    const [showAll, setShowAll] = useState(false)
 
     const rows = useMemo(() => {
         const all = [
@@ -92,7 +92,7 @@ export default function WorkHistoryTable({ jobCards, batchLines, period, awaitin
         )
     }, [rows, search, type, category])
 
-    const shown = showAll ? filtered : filtered.slice(0, PAGE)
+    const paged = usePagedRows(filtered, { resetKey: [search, type, category, period] })   // MAIN-183
     const listedValue = filtered.reduce((s, r) => s + Number(r.kind === 'mvi' ? r.line.amount : r.jc.value ?? 0), 0)
     const cardCount = filtered.filter(r => r.kind === 'job_card').length
     const mviCount = filtered.length - cardCount
@@ -148,23 +148,17 @@ export default function WorkHistoryTable({ jobCards, batchLines, period, awaitin
                             </tr>
                         </thead>
                         <tbody>
-                            {shown.map(r => (r.kind === 'job_card' ? <JobCardRow key={r.key} row={r} /> : <MviRow key={r.key} row={r} />))}
+                            {paged.rows.map(r => (r.kind === 'job_card' ? <JobCardRow key={r.key} row={r} /> : <MviRow key={r.key} row={r} />))}
                         </tbody>
                     </table>
                 </div>
             )}
 
-            <div className="px-5 py-3 border-t border-gray-200 flex flex-wrap gap-2 justify-between text-sm text-gray-600">
-                <span>
-                    Showing {shown.length} of {filtered.length} · {cardCount} job card{cardCount === 1 ? '' : 's'}
-                    {mviCount > 0 && ` · ${mviCount} multi-vehicle invoice line${mviCount === 1 ? '' : 's'}`} · value of all listed {inr(listedValue)}
-                </span>
-                {filtered.length > PAGE && (
-                    <button type="button" onClick={() => setShowAll(s => !s)} className="text-blue-700 hover:underline">
-                        {showAll ? 'Show fewer' : 'Show all'}
-                    </button>
-                )}
+            <div className="px-5 py-3 border-t border-gray-200 text-sm text-gray-600">
+                {cardCount} job card{cardCount === 1 ? '' : 's'}
+                {mviCount > 0 && ` · ${mviCount} multi-vehicle invoice line${mviCount === 1 ? '' : 's'}`} · value of all listed {inr(listedValue)}
             </div>
+            <Pagination {...paged.pagination} />
         </section>
     )
 }

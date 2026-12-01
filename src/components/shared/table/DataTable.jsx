@@ -1,8 +1,9 @@
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react'
 import { AdjustmentsHorizontalIcon, ChevronLeftIcon, ChevronRightIcon, XMarkIcon, MagnifyingGlassIcon } from '@heroicons/react/20/solid'
 import ColumnMenu from './ColumnMenu'
+import CustomSelect from '../CustomSelect'
 import { describeDrill } from '../../../utils/analyticsDrill'
-import { describeFilter, isActiveFilter, DEFAULT_PAGE_SIZE, columnFilterKey, sortLabels } from '../../../utils/listQuery'
+import { describeFilter, isActiveFilter, DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, columnFilterKey, sortLabels } from '../../../utils/listQuery'
 
 /**
  * A sortable, filterable table (MAIN-151). One look for every list: each header opens
@@ -17,7 +18,7 @@ import { describeFilter, isActiveFilter, DEFAULT_PAGE_SIZE, columnFilterKey, sor
 export default function DataTable({
     list, columns, rows = [], total = 0, loading = false, stale = false,
     rowKey = r => r.id, onRowClick, emptyText = 'Nothing matches these filters.',
-    pageSize = DEFAULT_PAGE_SIZE, rowClassName, footer = null,
+    pageSize = list.state.pageSize || DEFAULT_PAGE_SIZE, rowClassName, footer = null,
 }) {
     return (
         <div className="bg-white rounded-lg shadow border border-gray-200">
@@ -60,44 +61,65 @@ export default function DataTable({
                     {footer && rows.length > 0 && <tfoot className="border-t border-gray-200">{footer}</tfoot>}
                 </table>
             </div>
-            <Pagination page={list.state.page} pageSize={pageSize} total={total} onPage={list.setPage} />
+            <Pagination page={list.state.page} pageSize={pageSize} total={total} onPage={list.setPage} onPageSize={list.setPageSize} />
         </div>
     )
 }
 
-export function Pagination({ page, pageSize, total, onPage }) {
+/**
+ * The page controls under every list (MAIN-183): "Showing 1–20 of 838", Rows per page
+ * (20 / 50 / 100) and the page buttons. `onPageSize` is optional; without it the choice
+ * is not offered. The choice is hidden while the whole list fits in the smallest page.
+ */
+export function Pagination({ page, pageSize = DEFAULT_PAGE_SIZE, total, onPage, onPageSize, className = '' }) {
     const pages = Math.max(1, Math.ceil(total / pageSize))
-    if (total === 0) return null
+    if (!total) return null
     const first = (page - 1) * pageSize + 1
     const last = Math.min(total, page * pageSize)
     const start = Math.max(1, Math.min(page - 2, pages - 4))
     const numbers = Array.from({ length: Math.min(5, pages) }, (_, i) => start + i)
     const btn = 'min-w-[40px] min-h-[40px] px-2 rounded-md border text-sm disabled:opacity-40'
+    const showSize = onPageSize && total > PAGE_SIZE_OPTIONS[0]
 
     return (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-gray-200 text-sm text-gray-600">
+        <div className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 border-t border-gray-200 text-sm text-gray-600 ${className}`}>
             <span>Showing {first.toLocaleString('en-IN')}–{last.toLocaleString('en-IN')} of {total.toLocaleString('en-IN')}</span>
-            {pages > 1 && (
-                <nav className="flex gap-1" aria-label="Pages">
-                    <button type="button" className={`${btn} border-gray-300 bg-white`} disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Previous page">
-                        <ChevronLeftIcon className="w-4 h-4 mx-auto" />
-                    </button>
-                    {numbers.map(n => (
-                        <button
-                            key={n}
-                            type="button"
-                            onClick={() => onPage(n)}
-                            aria-current={n === page ? 'page' : undefined}
-                            className={`${btn} ${n === page ? 'border-blue-600 bg-blue-600 text-white font-semibold' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'}`}
-                        >
-                            {n}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                {showSize && (
+                    <div className="flex items-center gap-2">
+                        <span id="rows-per-page-label" className="whitespace-nowrap">Rows per page</span>
+                        <div className="w-20" aria-labelledby="rows-per-page-label">
+                            <CustomSelect
+                                compact
+                                value={String(pageSize)}
+                                onChange={v => onPageSize(Number(v))}
+                                options={PAGE_SIZE_OPTIONS.map(n => ({ value: String(n), label: String(n) }))}
+                            />
+                        </div>
+                    </div>
+                )}
+                {pages > 1 && (
+                    <nav className="flex gap-1" aria-label="Pages">
+                        <button type="button" className={`${btn} border-gray-300 bg-white`} disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Previous page">
+                            <ChevronLeftIcon className="w-4 h-4 mx-auto" />
                         </button>
-                    ))}
-                    <button type="button" className={`${btn} border-gray-300 bg-white`} disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next page">
-                        <ChevronRightIcon className="w-4 h-4 mx-auto" />
-                    </button>
-                </nav>
-            )}
+                        {numbers.map(n => (
+                            <button
+                                key={n}
+                                type="button"
+                                onClick={() => onPage(n)}
+                                aria-current={n === page ? 'page' : undefined}
+                                className={`${btn} ${n === page ? 'border-blue-600 bg-blue-600 text-white font-semibold' : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'}`}
+                            >
+                                {n}
+                            </button>
+                        ))}
+                        <button type="button" className={`${btn} border-gray-300 bg-white`} disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next page">
+                            <ChevronRightIcon className="w-4 h-4 mx-auto" />
+                        </button>
+                    </nav>
+                )}
+            </div>
         </div>
     )
 }

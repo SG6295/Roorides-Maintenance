@@ -222,7 +222,7 @@ export default function Tickets() {
                         ))}
                     </div>
                     <div className="bg-white rounded-lg border border-gray-200">
-                        <Pagination page={list.state.page} pageSize={50} total={total} onPage={list.setPage} />
+                        <Pagination page={list.state.page} pageSize={list.state.pageSize} total={total} onPage={list.setPage} onPageSize={list.setPageSize} />
                     </div>
                 </div>
             </div>

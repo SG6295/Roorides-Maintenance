@@ -40,6 +40,8 @@ import {
     ArrowsRightLeftIcon,
 } from '@heroicons/react/24/outline'
 import { useToast } from '../hooks/useFeedback'
+import { usePagedRows } from '../hooks/usePagedRows'
+import { Pagination } from '../components/shared/table/DataTable'
 import { STOCK_COMPANIES } from '../constants/vehicleCompanies'
 
 // Sentinel for the all-workshops roll-up card, which is not a real location id.
@@ -149,6 +151,7 @@ function LocationPartsTable({ location, locations, canMove }) {
     const search = useDebouncedValue(filters.search)
     const { data: parts = [], isLoading } = usePartStock(location.id, { ...filters, search })
     const [editingPart, setEditingPart] = useState(null)
+    const paged = usePagedRows(parts, { resetKey: filters })   // MAIN-183
     const [selectedIds, setSelectedIds] = useState(new Set())
     const [showMoveModal, setShowMoveModal] = useState(false)
 
@@ -255,7 +258,7 @@ function LocationPartsTable({ location, locations, canMove }) {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
-                            {parts.map(part => (
+                            {paged.rows.map(part => (
                                 <tr key={part.id} className="hover:bg-gray-50 group">
                                     {canMove && (
                                         <td className="px-4 py-3">
@@ -289,9 +292,7 @@ function LocationPartsTable({ location, locations, canMove }) {
                             ))}
                         </tbody>
                     </table>
-                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {parts.length} part{parts.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
 
@@ -322,6 +323,7 @@ function AllLocationsTable() {
     const search = useDebouncedValue(filters.search)
     const { data: parts = [], isLoading } = useParts({ ...filters, search })
     const [editingPart, setEditingPart] = useState(null)
+    const paged = usePagedRows(parts, { resetKey: filters })   // MAIN-183
 
     return (
         <div className="space-y-4">
@@ -371,7 +373,7 @@ function AllLocationsTable() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
-                            {parts.map(part => (
+                            {paged.rows.map(part => (
                                 <tr key={part.id} className="hover:bg-gray-50 group">
                                     <td className="px-4 py-3 font-medium text-gray-900">{part.name}</td>
                                     <td className="px-4 py-3 text-gray-500 font-mono text-xs">{part.part_number || '—'}</td>
@@ -392,9 +394,7 @@ function AllLocationsTable() {
                             ))}
                         </tbody>
                     </table>
-                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {parts.length} part{parts.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
 
@@ -414,7 +414,17 @@ function AllLocationsTable() {
 function PartsTab() {
     const { userProfile } = useAuth()
     const { data: locations = [], isLoading } = useWorkshopLocations()
-    const [selectedId, setSelectedId] = useState(null)
+    const [selectedId, setSelectedIdState] = useState(null)
+    const [, setSearchParams] = useSearchParams()
+    // Another workshop starts at page 1 (MAIN-183); the table remounts, so it can't tell.
+    const setSelectedId = id => {
+        setSelectedIdState(id)
+        setSearchParams(prev => {
+            const next = new URLSearchParams(prev)
+            next.delete('page')
+            return next
+        }, { replace: true })
+    }
 
     // Finance can see stock everywhere but does not move it.
     const canMove = ['maintenance_exec', 'super_admin'].includes(userProfile?.role)
@@ -574,6 +584,7 @@ function PurchaseHistory() {
     const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '' })
     const search = useDebouncedValue(filters.search)
     const { data: invoices = [], isLoading } = usePurchaseInvoices({ ...filters, search })
+    const paged = usePagedRows(invoices, { resetKey: filters })   // MAIN-183
     const [editingInvoice, setEditingInvoice] = useState(null)
     const [exporting, setExporting] = useState(false)
 
@@ -709,14 +720,12 @@ function PurchaseHistory() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
-                            {invoices.map(inv => (
+                            {paged.rows.map(inv => (
                                 <InvoiceRow key={inv.id} invoice={inv} onEdit={setEditingInvoice} />
                             ))}
                         </tbody>
                     </table>
-                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {invoices.length} invoice{invoices.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
 
@@ -742,6 +751,7 @@ function ConsumptionHistory() {
     const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '', source: '' })
     const search = useDebouncedValue(filters.search)
     const { data: rows = [], isLoading } = usePartConsumption({ ...filters, search })
+    const paged = usePagedRows(rows, { resetKey: filters })   // MAIN-183
 
     function handleExport() {
         if (rows.length === 0) return
@@ -838,7 +848,7 @@ function ConsumptionHistory() {
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
-                            {rows.map(row => (
+                            {paged.rows.map(row => (
                                 <tr key={row.id} className="hover:bg-gray-50">
                                     <td className="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">
                                         {row.added_at
@@ -907,9 +917,7 @@ function ConsumptionHistory() {
                             ))}
                         </tbody>
                     </table>
-                    <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {rows.length} record{rows.length !== 1 ? 's' : ''}
-                    </div>
+                    <Pagination {...paged.pagination} />
                 </div>
             )}
         </div>
