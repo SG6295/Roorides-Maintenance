@@ -19,7 +19,7 @@ export function useListState(defaults) {
     // that copying the address always shares the same period. A list opened from Analytics
     // (MAIN-152) uses the Analytics period instead.
     useEffect(() => {
-        if (!params.has('from') && !state.analytics) {
+        if (!params.has('from') && !state.analytics && !defaults.noDateRange) {
             setParams(prev => listStateToParams(parseListState(prev, defaults), defaults), { replace: true })
         }
     }, [params, setParams, defaults, state.analytics])

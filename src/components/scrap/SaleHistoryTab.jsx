@@ -1,12 +1,11 @@
 import { useState } from 'react'
 import { formatDate } from '../../utils/datetime'
+import { istDayOf } from '../../utils/maintenanceCost'
 import * as XLSX from 'xlsx'
-import { ChevronDownIcon, ChevronUpIcon, ArrowDownTrayIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
-import { TicketListSkeleton } from '../shared/LoadingSkeleton'
+import { ChevronDownIcon, ChevronUpIcon, ArrowDownTrayIcon } from '@heroicons/react/24/outline'
 import { useScrapDisposals, useScrapDisposalItems } from '../../hooks/useScrap'
-import { useDebouncedValue } from '../../hooks/useDebouncedValue'
-import { usePagedRows } from '../../hooks/usePagedRows'
-import { Pagination } from '../shared/table/DataTable'
+import { useLocalList } from '../../hooks/useLocalList'
+import DataTable, { ActiveFilters, ListSearch } from '../shared/table/DataTable'
 
 const PAYMENT_LABEL = {
     cash:          'Cash',
@@ -16,110 +15,139 @@ const PAYMENT_LABEL = {
     other:         'Other',
 }
 
-function DisposalRow({ disposal }) {
-    const [expanded, setExpanded] = useState(false)
-    const { data: items = [], isLoading } = useScrapDisposalItems(expanded ? disposal.id : null)
+const EMPTY = []
+const DEFAULTS = { sort: 'disposal_date', dir: 'desc' }
 
+// MAIN-174. The sale date is the date typed on the form; Recorded is an instant, filtered by its Indian day.
+const OPTIONS = {
+    fields: {
+        total_value: r => (r.total_value === null || r.total_value === undefined ? null : Number(r.total_value)),
+        item_count: r => (r.item_count === null || r.item_count === undefined ? null : Number(r.item_count)),
+        recorded_on: r => istDayOf(r.recorded_at),
+        recorded_by: r => r.recorded_by_user?.name,
+    },
+    search: r => [r.buyer_name, r.buyer_contact, r.payment_reference, r.notes],
+}
+
+/** The parts, receipt photos and payment details of one sale, under its row. */
+function DisposalDetails({ disposal }) {
+    const { data: items = [], isLoading } = useScrapDisposalItems(disposal.id)
     return (
-        <>
-            <tr
-                className="hover:bg-gray-50 cursor-pointer"
-                onClick={() => setExpanded(e => !e)}
-            >
-                <td className="px-4 py-3 text-gray-700 text-sm">
-                    {formatDate(disposal.disposal_date)}
-                </td>
-                <td className="px-4 py-3 font-medium text-gray-900 text-sm">{disposal.buyer_name}</td>
-                <td className="px-4 py-3 text-gray-500 text-sm">
-                    {PAYMENT_LABEL[disposal.payment_mode] || disposal.payment_mode}
-                </td>
-                <td className="px-4 py-3 text-right font-semibold text-gray-900 text-sm">
-                    ₹{Number(disposal.total_value).toFixed(2)}
-                </td>
-                <td className="px-4 py-3 text-center text-gray-500 text-sm">{disposal.item_count}</td>
-                <td className="px-4 py-3 text-gray-400 text-xs">
-                    {formatDate(disposal.recorded_at)}
-                    {disposal.recorded_by_user?.name ? ` · ${disposal.recorded_by_user.name}` : ''}
-                </td>
-                <td className="px-4 py-3 text-gray-400">
-                    {expanded
-                        ? <ChevronUpIcon className="w-4 h-4" />
-                        : <ChevronDownIcon className="w-4 h-4" />
-                    }
-                </td>
-            </tr>
-            {expanded && (
-                <tr>
-                    <td colSpan={7} className="px-6 py-4 bg-blue-50 border-b border-blue-100">
-                        {isLoading ? (
-                            <p className="text-sm text-gray-500">Loading items…</p>
-                        ) : (
-                            <div className="space-y-3">
-                                {(disposal.receipt_photos?.length > 0) && (
-                                    <div className="flex flex-wrap gap-2">
-                                        {disposal.receipt_photos.map((url, i) => (
-                                            <a
-                                                key={i}
-                                                href={url}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="text-xs text-blue-600 hover:underline border border-blue-200 bg-white px-2 py-1 rounded"
-                                            >
-                                                Receipt photo {i + 1}
-                                            </a>
-                                        ))}
-                                    </div>
-                                )}
-                                {disposal.payment_reference && (
-                                    <p className="text-xs text-gray-600">
-                                        Payment ref: <span className="font-mono">{disposal.payment_reference}</span>
-                                    </p>
-                                )}
-                                {disposal.buyer_contact && (
-                                    <p className="text-xs text-gray-600">Contact: {disposal.buyer_contact}</p>
-                                )}
-                                {disposal.notes && (
-                                    <p className="text-xs text-gray-600">Notes: {disposal.notes}</p>
-                                )}
-                                <table className="min-w-full text-xs bg-white rounded border border-gray-200">
-                                    <thead>
-                                        <tr className="bg-gray-50 text-gray-500 uppercase text-xs">
-                                            <th className="px-3 py-2 text-left">Part</th>
-                                            <th className="px-3 py-2 text-right">Qty</th>
-                                            <th className="px-3 py-2 text-left">Unit</th>
-                                            <th className="px-3 py-2 text-right">Value</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-gray-100">
-                                        {items.map(item => (
-                                            <tr key={item.id}>
-                                                <td className="px-3 py-2 text-gray-800">{item.part_name_snapshot}</td>
-                                                <td className="px-3 py-2 text-right text-gray-700">{item.quantity_snapshot}</td>
-                                                <td className="px-3 py-2 text-gray-500">{item.unit_snapshot}</td>
-                                                <td className="px-3 py-2 text-right font-medium text-gray-900">
-                                                    ₹{Number(item.value_allocated).toFixed(2)}
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        )}
-                    </td>
-                </tr>
+        <div className="px-6 py-4 bg-blue-50 border-b border-blue-100">
+            {isLoading ? (
+                <p className="text-sm text-gray-500">Loading items…</p>
+            ) : (
+                <div className="space-y-3">
+                    {(disposal.receipt_photos?.length > 0) && (
+                        <div className="flex flex-wrap gap-2">
+                            {disposal.receipt_photos.map((url, i) => (
+                                <a
+                                    key={i}
+                                    href={url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-xs text-blue-600 hover:underline border border-blue-200 bg-white px-2 py-1 rounded"
+                                >
+                                    Receipt photo {i + 1}
+                                </a>
+                            ))}
+                        </div>
+                    )}
+                    {disposal.payment_reference && (
+                        <p className="text-xs text-gray-600">
+                            Payment ref: <span className="font-mono">{disposal.payment_reference}</span>
+                        </p>
+                    )}
+                    {disposal.buyer_contact && (
+                        <p className="text-xs text-gray-600">Contact: {disposal.buyer_contact}</p>
+                    )}
+                    {disposal.notes && (
+                        <p className="text-xs text-gray-600 whitespace-normal">Notes: {disposal.notes}</p>
+                    )}
+                    <table className="min-w-full text-xs bg-white rounded border border-gray-200">
+                        <thead>
+                            <tr className="bg-gray-50 text-gray-500 uppercase text-xs">
+                                <th className="px-3 py-2 text-left">Part</th>
+                                <th className="px-3 py-2 text-right">Qty</th>
+                                <th className="px-3 py-2 text-left">Unit</th>
+                                <th className="px-3 py-2 text-right">Value</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                            {items.map(item => (
+                                <tr key={item.id}>
+                                    <td className="px-3 py-2 text-gray-800">{item.part_name_snapshot}</td>
+                                    <td className="px-3 py-2 text-right text-gray-700">{item.quantity_snapshot}</td>
+                                    <td className="px-3 py-2 text-gray-500">{item.unit_snapshot}</td>
+                                    <td className="px-3 py-2 text-right font-medium text-gray-900">
+                                        ₹{Number(item.value_allocated).toFixed(2)}
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
             )}
-        </>
+        </div>
     )
 }
 
 export default function SaleHistoryTab() {
-    const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '' })
-    const search = useDebouncedValue(filters.search)
-    const { data: disposals = [], isLoading } = useScrapDisposals({ ...filters, search })
-    const paged = usePagedRows(disposals, { resetKey: filters })   // MAIN-183
+    const { data, isLoading } = useScrapDisposals()
+    const disposals = data ?? EMPTY
+    const local = useLocalList(disposals, DEFAULTS, OPTIONS)
+    const [open, setOpen] = useState(() => new Set())
+    const toggle = id => setOpen(prev => {
+        const next = new Set(prev)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+    })
 
+    const columns = [
+        {
+            key: 'disposal_date', label: 'Date', sortKey: 'disposal_date', filter: 'date',
+            formatValue: v => formatDate(v),
+            render: d => <span className="text-gray-700">{formatDate(d.disposal_date)}</span>,
+        },
+        {
+            key: 'buyer_name', label: 'Buyer', sortKey: 'buyer_name', filter: 'values',
+            render: d => <span className="font-medium text-gray-900">{d.buyer_name}</span>,
+        },
+        {
+            key: 'payment_mode', label: 'Payment', sortKey: 'payment_mode', filter: 'values',
+            formatValue: v => PAYMENT_LABEL[v] || v,
+            render: d => <span className="text-gray-600">{PAYMENT_LABEL[d.payment_mode] || d.payment_mode}</span>,
+        },
+        {
+            key: 'total_value', label: 'Total Value', sortKey: 'total_value', filter: 'number', align: 'right',
+            render: d => <span className="font-semibold text-gray-900">₹{Number(d.total_value).toFixed(2)}</span>,
+        },
+        {
+            key: 'item_count', label: 'Items', sortKey: 'item_count', filter: 'number', align: 'right',
+            render: d => <span className="text-gray-600">{d.item_count}</span>,
+        },
+        {
+            key: 'recorded', label: 'Recorded', sortKey: 'recorded_at', filter: 'date', filterKey: 'recorded_on',
+            formatValue: v => formatDate(v),
+            render: d => (
+                <span className="text-gray-500 text-xs">
+                    {formatDate(d.recorded_at)}
+                    {d.recorded_by_user?.name ? ` · ${d.recorded_by_user.name}` : ''}
+                </span>
+            ),
+        },
+        {
+            key: 'expand', label: '',
+            render: d => (open.has(d.id)
+                ? <ChevronUpIcon className="w-4 h-4 text-gray-400" aria-label="Hide items" />
+                : <ChevronDownIcon className="w-4 h-4 text-gray-400" aria-label="Show items" />),
+        },
+    ]
+
+    // Exports every sale the filters show, in their order — not just this page.
     function exportToExcel() {
-        const rows = disposals.map(d => ({
+        const rows = local.all.map(d => ({
             'Disposal Date':  d.disposal_date,
             'Buyer':          d.buyer_name,
             'Contact':        d.buyer_contact || '',
@@ -139,77 +167,28 @@ export default function SaleHistoryTab() {
 
     return (
         <div className="space-y-4">
-            <div className="bg-white p-4 rounded-lg shadow-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="relative">
-                        <input
-                            type="text"
-                            placeholder="Search buyer or notes…"
-                            className="w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                            value={filters.search}
-                            onChange={e => setFilters(p => ({ ...p, search: e.target.value }))}
-                        />
-                        <MagnifyingGlassIcon className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
-                    </div>
-                    <div className="flex items-center gap-2 text-sm text-gray-600">
-                        <span className="shrink-0 w-8">From</span>
-                        <input
-                            type="date"
-                            className="border rounded-lg px-3 py-1.5 text-sm flex-1 focus:ring-2 focus:ring-blue-500"
-                            value={filters.dateFrom}
-                            onChange={e => setFilters(p => ({ ...p, dateFrom: e.target.value }))}
-                        />
-                    </div>
-                    <div className="flex items-center gap-2 text-sm text-gray-600">
-                        <span className="shrink-0 w-8">To</span>
-                        <input
-                            type="date"
-                            className="border rounded-lg px-3 py-1.5 text-sm flex-1 focus:ring-2 focus:ring-blue-500"
-                            value={filters.dateTo}
-                            onChange={e => setFilters(p => ({ ...p, dateTo: e.target.value }))}
-                        />
-                    </div>
-                </div>
-            </div>
-
-            <div className="flex justify-end">
+            <div className="flex flex-wrap gap-2 items-center">
+                <ListSearch list={local.list} placeholder="Search buyer, contact, payment ref or notes…" />
                 <button
                     onClick={exportToExcel}
-                    disabled={disposals.length === 0}
-                    className="flex items-center gap-2 px-3 py-1.5 text-sm text-gray-600 border rounded-lg bg-white hover:bg-gray-50 shadow-sm disabled:opacity-40"
+                    disabled={local.all.length === 0}
+                    className="sm:ml-auto flex items-center gap-2 px-3.5 min-h-[44px] text-sm text-gray-700 border border-gray-300 rounded-lg bg-white hover:bg-gray-50 disabled:opacity-40"
                 >
                     <ArrowDownTrayIcon className="w-4 h-4" />
                     Export
                 </button>
             </div>
-
-            {isLoading ? (
-                <TicketListSkeleton />
-            ) : disposals.length === 0 ? (
-                <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
-                    No disposal records found.
-                </div>
-            ) : (
-                <div className="bg-white rounded-lg shadow-sm overflow-hidden">
-                    <table className="min-w-full divide-y divide-gray-100">
-                        <thead className="bg-gray-50 text-xs font-medium text-gray-500 uppercase tracking-wide">
-                            <tr>
-                                <th className="px-4 py-3 text-left">Date</th>
-                                <th className="px-4 py-3 text-left">Buyer</th>
-                                <th className="px-4 py-3 text-left">Payment</th>
-                                <th className="px-4 py-3 text-right">Total Value</th>
-                                <th className="px-4 py-3 text-center">Items</th>
-                                <th className="px-4 py-3 text-left">Recorded</th>
-                                <th className="px-4 py-3 w-8"></th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-100">
-                            {paged.rows.map(d => <DisposalRow key={d.id} disposal={d} />)}
-                        </tbody>
-                    </table>
-                    <Pagination {...paged.pagination} />
-                </div>
-            )}
+            <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
+            <DataTable
+                list={local.list}
+                columns={columns}
+                rows={local.rows}
+                total={local.total}
+                loading={isLoading}
+                onRowClick={d => toggle(d.id)}
+                expandedRow={d => (open.has(d.id) ? <DisposalDetails disposal={d} /> : null)}
+                emptyText={disposals.length ? 'No sales match these filters.' : 'No disposal records found.'}
+            />
         </div>
     )
 }

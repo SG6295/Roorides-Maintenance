@@ -22,14 +22,11 @@ export default function Scrap() {
     const { userProfile } = useAuth()
     const [tab, setTabState] = useState('inventory')
     const [, setSearchParams] = useSearchParams()
-    // Each tab is its own list, so another tab starts at page 1 (MAIN-183).
+    // Each tab is its own list, with its own sort, filters, search and page in the address
+    // (MAIN-174), so another tab starts clean rather than inheriting them.
     const setTab = key => {
         setTabState(key)
-        setSearchParams(prev => {
-            const next = new URLSearchParams(prev)
-            next.delete('page')
-            return next
-        }, { replace: true })
+        setSearchParams(new URLSearchParams(), { replace: true })
     }
     const [showSaleModal, setShowSaleModal] = useState(false)
     const [showWriteoffModal, setShowWriteoffModal] = useState(false)
