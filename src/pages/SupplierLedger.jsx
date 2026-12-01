@@ -17,6 +17,10 @@ import { invoicesHref } from '../utils/invoiceList'
 import { useLocalList } from '../hooks/useLocalList'
 import DataTable, { ActiveFilters, ListSearch } from '../components/shared/table/DataTable'
 
+// The statuses get_supplier_balances counts as awaiting acceptance, so the Invoices link
+// lists exactly the invoices the sentence counts.
+const AWAITING_ACCEPTANCE = ['New', 'New (invoice pending)', 'Resubmitted', 'Hold']
+
 const EMPTY = []
 const money = v => (v ? fmtMoney(v) : '—')
 const num = v => (v === null || v === undefined ? null : Number(v))
@@ -224,7 +228,7 @@ function Ledger({ company }) {
                     An invoice is due its submission date plus the supplier's credit days (blank counts as 0) and goes
                     in the first Wednesday run on or after that; it is overdue once that run has passed. The due figures
                     assume payments clear the oldest invoices first — nothing is stored against an invoice.
-                    {totals.awaiting > 0 && <> {totals.awaiting} submitted invoice{totals.awaiting === 1 ? ' is' : 's are'} waiting for finance to accept {totals.awaiting === 1 ? 'it' : 'them'} and {totals.awaiting === 1 ? 'is' : 'are'} not counted — see <Link to={invoicesHref({ financeStatuses: ['New', 'Hold'], company })} className="text-blue-600 hover:underline">Invoices</Link>.</>}
+                    {totals.awaiting > 0 && <> {totals.awaiting} submitted invoice{totals.awaiting === 1 ? ' is' : 's are'} waiting for finance to accept {totals.awaiting === 1 ? 'it' : 'them'} and {totals.awaiting === 1 ? 'is' : 'are'} not counted — see <Link to={invoicesHref({ financeStatuses: AWAITING_ACCEPTANCE, company })} className="text-blue-600 hover:underline">Invoices</Link>.</>}
                 </p>
             </div>
         </div>
