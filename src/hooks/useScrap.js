@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
+import { fetchAllRows } from '../utils/fetchAllRows'
 import { auditRef } from './useStockAudits'
 
 export class ScrapRPCError extends Error {
@@ -116,7 +117,9 @@ export function useScrapInventory(filters = {}) {
         queryKey: ['scrap_inventory', filters],
         // Keep the current rows visible while a new search term loads — see useSuppliers.
         placeholderData: keepPreviousData,
-        queryFn: async () => {
+        queryFn: () => fetchAllRows(() => {
+            // Fetched in batches: there are more scrap items than the API's 1,000-row
+            // cap, and a single request silently stopped at 1,000 (MAIN-188).
             let query = supabase
                 .from('scrap_inventory')
                 .select(`
@@ -136,6 +139,7 @@ export function useScrapInventory(filters = {}) {
                     ${AUDIT_SOURCE_EMBED}${filters.withTransferCost ? ',\n                    transfer_unit_cost' : ''}
                 `)
                 .order('created_at', { ascending: false })
+                .order('id', { ascending: true })
 
             if (filters.status) {
                 query = query.eq('status', filters.status)
@@ -158,11 +162,8 @@ export function useScrapInventory(filters = {}) {
             if (filters.dateTo) {
                 query = query.lte('created_at', filters.dateTo + 'T23:59:59')
             }
-
-            const { data, error } = await query
-            if (error) throw error
-            return data || []
-        },
+            return query
+        }),
     })
 }
 

@@ -322,37 +322,40 @@ export function usePartConsumption(filters = {}) {
         queryKey: ['part_consumption', filters],
         placeholderData: keepPreviousData,
         queryFn: async () => {
-            let query = supabase
-                .from('issue_parts')
-                .select(`
-                    id,
-                    quantity_used,
-                    added_at,
-                    part:parts(id, name, part_number, unit),
-                    issue:issues(
+            // Fetched in batches: there are more spares used than the API's 1,000-row
+            // cap, and a single request silently stopped at 1,000 (MAIN-188).
+            const data = await fetchAllRows(() => {
+                let query = supabase
+                    .from('issue_parts')
+                    .select(`
                         id,
-                        issue_labour(technician:technician_id(id, name, employee_id)),
-                        job_card:job_cards(
+                        quantity_used,
+                        added_at,
+                        part:parts(id, name, part_number, unit),
+                        issue:issues(
                             id,
-                            job_card_number,
-                            vehicle_number,
-                            status,
-                            location:workshop_locations!location_id(id, name)
+                            issue_labour(technician:technician_id(id, name, employee_id)),
+                            job_card:job_cards(
+                                id,
+                                job_card_number,
+                                vehicle_number,
+                                status,
+                                location:workshop_locations!location_id(id, name)
+                            )
                         )
-                    )
-                `)
-                .order('added_at', { ascending: false })
+                    `)
+                    .order('added_at', { ascending: false })
+                    .order('id', { ascending: true })
 
-            if (filters.dateFrom) {
-                query = query.gte('added_at', filters.dateFrom)
-            }
-            if (filters.dateTo) {
-                // Include the full day
-                query = query.lte('added_at', filters.dateTo + 'T23:59:59')
-            }
-
-            const { data, error } = await query
-            if (error) throw error
+                if (filters.dateFrom) {
+                    query = query.gte('added_at', filters.dateFrom)
+                }
+                if (filters.dateTo) {
+                    // Include the full day
+                    query = query.lte('added_at', filters.dateTo + 'T23:59:59')
+                }
+                return query
+            })
 
             let rows = (data || []).map(row => {
                 // The technicians who logged labour on the work item the part went into
