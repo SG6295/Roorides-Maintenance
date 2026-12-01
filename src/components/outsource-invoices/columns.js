@@ -22,7 +22,7 @@ export const COLUMNS = [
     // A multi-vehicle invoice has many vehicles, so no tick list: the search box finds any of them.
     { key: 'vehicle',            label: 'Vehicle',            default: true, sortKey: 'vehicle' },
     { key: 'supplier',           label: 'Supplier',           default: true, sortKey: 'supplier', filter: 'values' },
-    { key: 'invoice_no',         label: 'Invoice No',         default: true, sortKey: 'invoice_no' },
+    { key: 'invoice_no',         label: 'Invoice No',         default: true, sortKey: 'invoice_no_key', sortLabels: ['Sort A → Z', 'Sort Z → A'] },
     { key: 'invoice_link',       label: 'Invoice Link',       default: false },
     { key: 'activity_date',      label: 'Activity Date',      default: true, sortKey: 'date_of_activity', filter: 'date', filterKey: 'date_of_activity', formatValue: fmtDate },
     { key: 'completed',          label: 'Completed',          default: false, sortKey: 'completed_on', filter: 'date', filterKey: 'completed_on', formatValue: fmtDate },

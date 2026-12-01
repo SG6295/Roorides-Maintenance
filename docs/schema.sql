@@ -4960,7 +4960,7 @@ ALTER FUNCTION public.has_labour_on_job_card(p_job_card_id uuid) OWNER TO postgr
 CREATE FUNCTION public.invoice_list_rows(p_from date, p_to date) RETURNS SETOF jsonb
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
-    AS $$
+    AS $_$
     SELECT to_jsonb(oi) || jsonb_build_object(
         -- Sort and filter fields.
         'type',           t.invoice_type,
@@ -4968,6 +4968,10 @@ CREATE FUNCTION public.invoice_list_rows(p_from date, p_to date) RETURNS SETOF j
         'cancelled',      coalesce(bs.status = 'Cancelled', false),
         'supplier',       s.entity_name,
         'vehicle',        CASE WHEN jc.id IS NOT NULL THEN jc.vehicle_number ELSE bv.names END,
+        -- Invoice numbers in natural order: each run of digits padded, so "187" < "1234".
+        'invoice_no_key', (SELECT string_agg(CASE WHEN x.t ~ '^[0-9]+$' THEN lpad(x.t, 20, '0') ELSE x.t END, '' ORDER BY m.ord)
+                           FROM regexp_matches(lower(oi.invoice_no), '([0-9]+|[^0-9]+)', 'g') WITH ORDINALITY AS m(parts, ord)
+                           CROSS JOIN LATERAL (SELECT m.parts[1] AS t) x),
         'reference_key',  CASE WHEN jc.id IS NOT NULL THEN 'JC '  || lpad(jc.job_card_number::text, 10, '0')
                                WHEN bs.id IS NOT NULL THEN 'MVI ' || lpad(bs.batch_number::text, 10, '0')
                                ELSE 'PI ' || lpad(pi.purchase_number::text, 10, '0') END,
@@ -5032,7 +5036,7 @@ CREATE FUNCTION public.invoice_list_rows(p_from date, p_to date) RETURNS SETOF j
       AND public.can_read_outsource_invoice(oi.job_card_id, oi.batch_service_id)
       AND (p_from IS NULL OR oi.date_of_activity >= p_from)
       AND (p_to   IS NULL OR oi.date_of_activity <= p_to);
-$$;
+$_$;
 
 
 ALTER FUNCTION public.invoice_list_rows(p_from date, p_to date) OWNER TO postgres;
@@ -5657,8 +5661,9 @@ BEGIN
         SELECT r, row_number() OVER () AS ord
         FROM (
             SELECT r FROM hit
-            ORDER  BY CASE WHEN NOT v_desc THEN r -> v_sort END ASC  NULLS LAST,
-                      CASE WHEN v_desc     THEN r -> v_sort END DESC NULLS LAST,
+            -- A JSON null is a blank too: last both ways, like a missing key (MAIN-172).
+            ORDER  BY CASE WHEN NOT v_desc THEN nullif(r -> v_sort, 'null'::jsonb) END ASC  NULLS LAST,
+                      CASE WHEN v_desc     THEN nullif(r -> v_sort, 'null'::jsonb) END DESC NULLS LAST,
                       r -> 'created_at' DESC,
                       r ->> 'id'
             LIMIT  v_size OFFSET (v_page - 1) * v_size

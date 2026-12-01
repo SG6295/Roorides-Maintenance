@@ -151,8 +151,8 @@ function Ledger({ company }) {
                 {total} entr{total === 1 ? 'y' : 'ies'}{narrowed ? ' matching the filters' : ''}{to ? `, to end of ${fmtDate(to)}` : ''}
                 <span className="block text-xs font-normal text-gray-500">Amount and GST totals: spending only, with its adjustments — every matching entry, not just this page</span>
             </td>
-            <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">{fmtMoney(shown.spent)}</td>
-            <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">{fmtMoney(shown.spendGst)}</td>
+            <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">{signedTotal(shown.spent)}</td>
+            <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">{signedTotal(shown.spendGst)}</td>
             <td />
             {narrowed || !lastShown ? (
                 <td colSpan={2} className="px-4 py-3 text-right text-xs font-normal text-gray-500">No closing figure while entries are filtered out</td>
@@ -186,7 +186,7 @@ function Ledger({ company }) {
                             ))}
                         </div>
                     </div>
-                    <div className="flex flex-col items-end gap-1">
+                    <div className="flex flex-col items-start sm:items-end gap-1">
                         <div className="flex flex-wrap gap-2">
                             {canWrite && (
                                 <button
@@ -207,7 +207,7 @@ function Ledger({ company }) {
                                 Export statement
                             </button>
                         </div>
-                        <p className="text-xs text-gray-500 max-w-xs text-right">
+                        <p className="text-xs text-gray-500 max-w-xs sm:text-right">
                             The export is a statement for the date range — opening balance, every entry oldest first, closing balance.
                             Column filters and search are not applied to it.
                         </p>
@@ -234,6 +234,7 @@ function Ledger({ company }) {
                         <div className="flex flex-wrap gap-2 items-center">
                             <div className="flex flex-wrap items-center gap-2 text-sm">
                                 <span className="text-gray-600">Entered from</span>
+                                <span className="inline-flex items-center gap-2">
                                 <input type="date" aria-label="From date" value={from} max={to || today}
                                     onChange={e => list.setDateRange({ start: e.target.value, end: to })}
                                     className="min-h-[44px] border border-gray-300 rounded-lg px-2 focus:outline-none focus:ring-2 focus:ring-blue-500" />
@@ -241,6 +242,7 @@ function Ledger({ company }) {
                                 <input type="date" aria-label="To date" value={to} min={from || undefined} max={today}
                                     onChange={e => list.setDateRange({ start: from, end: e.target.value })}
                                     className="min-h-[44px] border border-gray-300 rounded-lg px-2 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                                </span>
                             </div>
                             <ListSearch list={list} placeholder="Search invoice no, supplier, vehicle, PI-, MVI-, job card…" />
                         </div>
@@ -328,6 +330,8 @@ function Ledger({ company }) {
 }
 
 const signedMoney = v => (v === 0 ? fmtMoney(0) : `${v < 0 ? '−' : '+'} ${fmtMoney(Math.abs(v))}`)
+// A total is shown plain, with a minus only when it is below zero.
+const signedTotal = v => (v < 0 ? signedMoney(v) : fmtMoney(v))
 
 function GstBreakdown({ totals }) {
     const parts = Object.entries(GST_STATUSES).filter(([k]) => totals.gstByStatus[k] !== 0)
