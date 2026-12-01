@@ -202,7 +202,7 @@ function invalidateAudit(queryClient) {
     queryClient.invalidateQueries({ queryKey: ['stock_audit_movements'] })
     queryClient.invalidateQueries({ queryKey: ['part_stock'] })
     queryClient.invalidateQueries({ queryKey: ['parts'] })
-    queryClient.invalidateQueries({ queryKey: ['part_consumption'] })
+    queryClient.invalidateQueries({ queryKey: ['consumption_list'] })
     queryClient.invalidateQueries({ queryKey: ['scrap_inventory'] })
 }
 

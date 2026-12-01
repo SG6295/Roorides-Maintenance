@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import { format, startOfMonth, endOfMonth } from 'date-fns'
 import { formatDate, formatDateTime } from '../utils/datetime'
 import { formatPurchaseNumber, parsePurchaseNumber } from '../utils/purchaseInvoice'
 import { mechanicPath } from '../utils/employeeId'
+import { withOtherParams } from '../utils/listQuery'
+import { fetchAllRows } from '../utils/fetchAllRows'
 import { Link, useSearchParams } from 'react-router-dom'
 import * as XLSX from 'xlsx'
 import Navigation from '../components/shared/Navigation'
-import FilterSelect from '../components/shared/FilterSelect'
 import { TicketListSkeleton } from '../components/shared/LoadingSkeleton'
 import PurchaseModal from '../components/inventory/PurchaseModal'
 import EditPartModal from '../components/inventory/EditPartModal'
@@ -13,22 +15,23 @@ import ScrapDefaultCell from '../components/inventory/ScrapDefaultCell'
 import PurchaseInvoiceEditor from '../components/inventory/PurchaseInvoiceEditor'
 import MoveStockModal from '../components/inventory/MoveStockModal'
 import StockAuditTab from '../components/inventory/audit/StockAuditTab'
+import DateRangeFilter from '../components/tickets/DateRangeFilter'
+import DataTable, { ActiveFilters, ListSearch } from '../components/shared/table/DataTable'
 import {
     useParts,
     usePurchaseInvoices,
     usePurchaseInvoiceByNumber,
     usePurchaseInvoiceItems,
-    usePartConsumption,
     usePartStock,
     useLocationStockSummary,
 } from '../hooks/useInventory'
-import { useDebouncedValue } from '../hooks/useDebouncedValue'
+import { useLocalList } from '../hooks/useLocalList'
+import { useListState, useServerList, fetchAllListRows } from '../hooks/useServerList'
 import { useWorkshopLocations } from '../hooks/useWorkshopLocations'
 import { AUDIT_REASON_LABELS } from '../hooks/useStockAudits'
 import { useAuth } from '../hooks/useAuth'
 import { supabase } from '../lib/supabase'
 import {
-    MagnifyingGlassIcon,
     PlusIcon,
     ArrowDownTrayIcon,
     ChevronDownIcon,
@@ -40,32 +43,15 @@ import {
     ArrowsRightLeftIcon,
 } from '@heroicons/react/24/outline'
 import { useToast } from '../hooks/useFeedback'
-import { usePagedRows } from '../hooks/usePagedRows'
-import { Pagination } from '../components/shared/table/DataTable'
 import { STOCK_COMPANIES } from '../constants/vehicleCompanies'
+import { exclusionReasonLabel } from '../constants/scrapExclusion'
+
+const EMPTY_ROWS = []
 
 // Sentinel for the all-workshops roll-up card, which is not a real location id.
 const ALL_LOCATIONS = '__all__'
 
 // ── Parts Tab ─────────────────────────────────────────────────────────────────
-
-// Each company's share of a stock figure (MAIN-157): stock belongs to whoever paid for it.
-function CompanyStockHeaders() {
-    return STOCK_COMPANIES.map(c => (
-        <th key={c.value} className="px-4 py-3 text-right whitespace-nowrap" title={c.label}>{c.short}</th>
-    ))
-}
-
-function CompanyStockCells({ byCompany }) {
-    return STOCK_COMPANIES.map(c => {
-        const qty = byCompany?.[c.value] ?? 0
-        return (
-            <td key={c.value} className={`px-4 py-3 text-right ${qty > 0 ? 'text-gray-900' : 'text-gray-300'}`}>
-                {qty > 0 ? qty : '—'}
-            </td>
-        )
-    })
-}
 
 function stockBadge(qty) {
     if (qty <= 0) return <span className="px-2 py-0.5 text-xs rounded-full bg-red-100 text-red-700">Out of stock</span>
@@ -143,20 +129,81 @@ function LocationPicker({ locations, onSelect }) {
     )
 }
 
+// MAIN-173: both stock tables sort and filter in the browser, on the shared column menus.
+const PARTS_DEFAULTS = { sort: 'name', dir: 'asc' }
+const NOT_EXCLUDED = 'no'
+
+const scrapDefaultValue = p => (p.default_exclude_from_scrap ? (p.default_exclusion_reason || NOT_EXCLUDED) : NOT_EXCLUDED)
+const companyKey = c => `co_${c.value}`
+
+const PARTS_OPTIONS = {
+    fields: {
+        ...Object.fromEntries(STOCK_COMPANIES.map(c => [companyKey(c), p => Number(p.by_company?.[c.value] ?? 0)])),
+        quantity_in_stock: p => Number(p.quantity_in_stock ?? 0),
+        scrap_default: scrapDefaultValue,
+    },
+    search: p => [p.name, p.part_number],
+}
+
+/** The columns both stock tables share; `stockColumns` go between the companies and the scrap default. */
+function partColumns({ stockColumns, onEdit, selectColumn }) {
+    return [
+        ...(selectColumn ? [selectColumn] : []),
+        {
+            key: 'name', label: 'Part Name', sortKey: 'name',
+            render: p => <span className="font-medium text-gray-900">{p.name}</span>,
+        },
+        {
+            key: 'part_number', label: 'Part Number', sortKey: 'part_number',
+            render: p => <span className="text-gray-500 font-mono text-xs">{p.part_number || '—'}</span>,
+        },
+        {
+            key: 'unit', label: 'Unit', sortKey: 'unit', filter: 'values',
+            render: p => <span className="text-gray-500">{p.unit}</span>,
+        },
+        // Each company's share of the stock (MAIN-157): stock belongs to whoever paid for it.
+        ...STOCK_COMPANIES.map(c => ({
+            key: companyKey(c), label: c.short, sortKey: companyKey(c), filter: 'number', align: 'right',
+            render: p => {
+                const qty = Number(p.by_company?.[c.value] ?? 0)
+                return <span className={qty > 0 ? 'text-gray-900' : 'text-gray-300'}>{qty > 0 ? qty : '—'}</span>
+            },
+        })),
+        ...stockColumns,
+        {
+            key: 'scrap_default', label: 'Exclude from scrap by default', sortKey: 'scrap_default', filter: 'values',
+            formatValue: v => (v === NOT_EXCLUDED ? 'Not excluded' : exclusionReasonLabel(v)),
+            cellClassName: '',
+            render: p => <ScrapDefaultCell part={p} />,
+        },
+        {
+            key: 'edit', label: '',
+            render: p => (
+                <button
+                    onClick={() => onEdit(p)}
+                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-gray-400 hover:text-blue-600 transition-opacity"
+                    title="Edit part"
+                >
+                    <PencilSquareIcon className="w-4 h-4" />
+                </button>
+            ),
+        },
+    ]
+}
+
 /**
  * Level 2: one workshop's stock, with the checkbox selection that drives a move.
  */
 function LocationPartsTable({ location, locations, canMove }) {
-    const [filters, setFilters] = useState({ search: '', stockStatus: '' })
-    const search = useDebouncedValue(filters.search)
-    const { data: parts = [], isLoading } = usePartStock(location.id, { ...filters, search })
+    const { data, isLoading } = usePartStock(location.id)
+    const parts = data ?? EMPTY_ROWS
+    const local = useLocalList(parts, PARTS_DEFAULTS, PARTS_OPTIONS)
     const [editingPart, setEditingPart] = useState(null)
-    const paged = usePagedRows(parts, { resetKey: filters })   // MAIN-183
     const [selectedIds, setSelectedIds] = useState(new Set())
     const [showMoveModal, setShowMoveModal] = useState(false)
 
-    // Only parts actually held here can be moved.
-    const movableParts = parts.filter(p => p.quantity_here > 0)
+    // Only parts actually held here can be moved; "select all" takes those the filters show.
+    const movableParts = local.all.filter(p => p.quantity_here > 0)
     const allMovableSelected = movableParts.length > 0 && movableParts.every(p => selectedIds.has(p.id))
     const selectedParts = parts.filter(p => selectedIds.has(p.id))
 
@@ -173,31 +220,52 @@ function LocationPartsTable({ location, locations, canMove }) {
         setSelectedIds(allMovableSelected ? new Set() : new Set(movableParts.map(p => p.id)))
     }
 
+    const selectColumn = canMove ? {
+        key: 'select',
+        label: (
+            <input
+                type="checkbox"
+                checked={allMovableSelected}
+                onChange={toggleAll}
+                disabled={movableParts.length === 0}
+                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                title="Select all parts held here that the filters show"
+                aria-label="Select all parts held here"
+            />
+        ),
+        headerClassName: 'w-10',
+        render: p => (
+            <input
+                type="checkbox"
+                checked={selectedIds.has(p.id)}
+                onChange={() => toggleOne(p.id)}
+                disabled={p.quantity_here <= 0}
+                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:opacity-30"
+                title={p.quantity_here <= 0 ? 'None held at this workshop' : undefined}
+                aria-label={`Select ${p.name}`}
+            />
+        ),
+    } : null
+
+    const columns = partColumns({
+        selectColumn,
+        onEdit: setEditingPart,
+        stockColumns: [
+            {
+                key: 'quantity_here', label: `At ${location.name}`, sortKey: 'quantity_here', filter: 'number', align: 'right',
+                render: p => stockBadge(p.quantity_here),
+            },
+            {
+                key: 'quantity_total', label: 'All Locations', sortKey: 'quantity_total', filter: 'number', align: 'right',
+                render: p => <span className="text-gray-400">{p.quantity_total}</span>,
+            },
+        ],
+    })
+
     return (
         <div className="space-y-4">
-            {/* Filters */}
-            <div className="bg-white p-4 rounded-lg shadow-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="relative sm:col-span-2">
-                        <input
-                            type="text"
-                            placeholder="Search by part name or part number…"
-                            className="w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                            value={filters.search}
-                            onChange={e => setFilters(p => ({ ...p, search: e.target.value }))}
-                        />
-                        <MagnifyingGlassIcon className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
-                    </div>
-                    <FilterSelect
-                        value={filters.stockStatus}
-                        onChange={v => setFilters(p => ({ ...p, stockStatus: v }))}
-                        placeholder="All Stock Levels"
-                        options={[
-                            { value: 'low', label: 'Low / Out (≤ 5)' },
-                            { value: 'out', label: 'Out of Stock (0)' },
-                        ]}
-                    />
-                </div>
+            <div className="flex flex-wrap gap-2 items-center">
+                <ListSearch list={local.list} placeholder="Search by part name or part number…" />
             </div>
 
             {/* Selection action bar */}
@@ -224,77 +292,16 @@ function LocationPartsTable({ location, locations, canMove }) {
                 </div>
             )}
 
-            {isLoading ? (
-                <TicketListSkeleton />
-            ) : parts.length === 0 ? (
-                <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
-                    No parts found. Record a purchase to add inventory.
-                </div>
-            ) : (
-                <div className="bg-white rounded-lg shadow-sm overflow-hidden">
-                    <table className="min-w-full divide-y divide-gray-100 text-sm">
-                        <thead className="bg-gray-50 text-xs font-medium text-gray-500 uppercase tracking-wide">
-                            <tr>
-                                {canMove && (
-                                    <th className="px-4 py-3 w-10">
-                                        <input
-                                            type="checkbox"
-                                            checked={allMovableSelected}
-                                            onChange={toggleAll}
-                                            disabled={movableParts.length === 0}
-                                            className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                                            title="Select all parts held here"
-                                        />
-                                    </th>
-                                )}
-                                <th className="px-4 py-3 text-left">Part Name</th>
-                                <th className="px-4 py-3 text-left">Part Number</th>
-                                <th className="px-4 py-3 text-left">Unit</th>
-                                <CompanyStockHeaders />
-                                <th className="px-4 py-3 text-right">At {location.name}</th>
-                                <th className="px-4 py-3 text-right">All Locations</th>
-                                <th className="px-4 py-3 text-left">Exclude from scrap by default</th>
-                                <th className="px-4 py-3 w-10"></th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-50">
-                            {paged.rows.map(part => (
-                                <tr key={part.id} className="hover:bg-gray-50 group">
-                                    {canMove && (
-                                        <td className="px-4 py-3">
-                                            <input
-                                                type="checkbox"
-                                                checked={selectedIds.has(part.id)}
-                                                onChange={() => toggleOne(part.id)}
-                                                disabled={part.quantity_here <= 0}
-                                                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:opacity-30"
-                                                title={part.quantity_here <= 0 ? 'None held at this workshop' : undefined}
-                                            />
-                                        </td>
-                                    )}
-                                    <td className="px-4 py-3 font-medium text-gray-900">{part.name}</td>
-                                    <td className="px-4 py-3 text-gray-500 font-mono text-xs">{part.part_number || '—'}</td>
-                                    <td className="px-4 py-3 text-gray-500">{part.unit}</td>
-                                    <CompanyStockCells byCompany={part.by_company} />
-                                    <td className="px-4 py-3 text-right">{stockBadge(part.quantity_here)}</td>
-                                    <td className="px-4 py-3 text-right text-gray-400">{part.quantity_total}</td>
-                                    <td className="px-4 py-3"><ScrapDefaultCell part={part} /></td>
-                                    <td className="px-4 py-3 text-center">
-                                        <button
-                                            onClick={() => setEditingPart(part)}
-                                            className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-blue-600 transition-opacity"
-                                            title="Edit part"
-                                        >
-                                            <PencilSquareIcon className="w-4 h-4" />
-                                        </button>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                    <Pagination {...paged.pagination} />
-                </div>
-            )}
+            <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
+            <DataTable
+                list={local.list}
+                columns={columns}
+                rows={local.rows}
+                total={local.total}
+                loading={isLoading}
+                rowClassName={() => 'group'}
+                emptyText={parts.length ? 'No parts match these filters.' : 'No parts found. Record a purchase to add inventory.'}
+            />
 
             {editingPart && (
                 <EditPartModal part={editingPart} onClose={() => setEditingPart(null)} />
@@ -319,84 +326,34 @@ function LocationPartsTable({ location, locations, canMove }) {
  * The all-workshops roll-up, split by company like each workshop's table.
  */
 function AllLocationsTable() {
-    const [filters, setFilters] = useState({ search: '', stockStatus: '' })
-    const search = useDebouncedValue(filters.search)
-    const { data: parts = [], isLoading } = useParts({ ...filters, search })
+    const { data, isLoading } = useParts()
+    const parts = data ?? EMPTY_ROWS
+    const local = useLocalList(parts, PARTS_DEFAULTS, PARTS_OPTIONS)
     const [editingPart, setEditingPart] = useState(null)
-    const paged = usePagedRows(parts, { resetKey: filters })   // MAIN-183
+
+    const columns = partColumns({
+        onEdit: setEditingPart,
+        stockColumns: [{
+            key: 'quantity_in_stock', label: 'In Stock', sortKey: 'quantity_in_stock', filter: 'number', align: 'right',
+            render: p => stockBadge(Number(p.quantity_in_stock ?? 0)),
+        }],
+    })
 
     return (
         <div className="space-y-4">
-            {/* Filters */}
-            <div className="bg-white p-4 rounded-lg shadow-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="relative sm:col-span-2">
-                        <input
-                            type="text"
-                            placeholder="Search by part name or part number…"
-                            className="w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                            value={filters.search}
-                            onChange={e => setFilters(p => ({ ...p, search: e.target.value }))}
-                        />
-                        <MagnifyingGlassIcon className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
-                    </div>
-                    <FilterSelect
-                        value={filters.stockStatus}
-                        onChange={v => setFilters(p => ({ ...p, stockStatus: v }))}
-                        placeholder="All Stock Levels"
-                        options={[
-                            { value: 'low', label: 'Low / Out (≤ 5)' },
-                            { value: 'out', label: 'Out of Stock (0)' },
-                        ]}
-                    />
-                </div>
+            <div className="flex flex-wrap gap-2 items-center">
+                <ListSearch list={local.list} placeholder="Search by part name or part number…" />
             </div>
-
-            {isLoading ? (
-                <TicketListSkeleton />
-            ) : parts.length === 0 ? (
-                <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
-                    No parts found. Record a purchase to add inventory.
-                </div>
-            ) : (
-                <div className="bg-white rounded-lg shadow-sm overflow-hidden">
-                    <table className="min-w-full divide-y divide-gray-100 text-sm">
-                        <thead className="bg-gray-50 text-xs font-medium text-gray-500 uppercase tracking-wide">
-                            <tr>
-                                <th className="px-4 py-3 text-left">Part Name</th>
-                                <th className="px-4 py-3 text-left">Part Number</th>
-                                <th className="px-4 py-3 text-left">Unit</th>
-                                <CompanyStockHeaders />
-                                <th className="px-4 py-3 text-right">In Stock</th>
-                                <th className="px-4 py-3 text-left">Exclude from scrap by default</th>
-                                <th className="px-4 py-3 w-10"></th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-50">
-                            {paged.rows.map(part => (
-                                <tr key={part.id} className="hover:bg-gray-50 group">
-                                    <td className="px-4 py-3 font-medium text-gray-900">{part.name}</td>
-                                    <td className="px-4 py-3 text-gray-500 font-mono text-xs">{part.part_number || '—'}</td>
-                                    <td className="px-4 py-3 text-gray-500">{part.unit}</td>
-                                    <CompanyStockCells byCompany={part.by_company} />
-                                    <td className="px-4 py-3 text-right">{stockBadge(part.quantity_in_stock)}</td>
-                                    <td className="px-4 py-3"><ScrapDefaultCell part={part} /></td>
-                                    <td className="px-4 py-3 text-center">
-                                        <button
-                                            onClick={() => setEditingPart(part)}
-                                            className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-blue-600 transition-opacity"
-                                            title="Edit part"
-                                        >
-                                            <PencilSquareIcon className="w-4 h-4" />
-                                        </button>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                    <Pagination {...paged.pagination} />
-                </div>
-            )}
+            <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
+            <DataTable
+                list={local.list}
+                columns={columns}
+                rows={local.rows}
+                total={local.total}
+                loading={isLoading}
+                rowClassName={() => 'group'}
+                emptyText={parts.length ? 'No parts match these filters.' : 'No parts found. Record a purchase to add inventory.'}
+            />
 
             {editingPart && (
                 <EditPartModal
@@ -416,14 +373,10 @@ function PartsTab() {
     const { data: locations = [], isLoading } = useWorkshopLocations()
     const [selectedId, setSelectedIdState] = useState(null)
     const [, setSearchParams] = useSearchParams()
-    // Another workshop starts at page 1 (MAIN-183); the table remounts, so it can't tell.
+    // Another workshop starts afresh: page 1, no filters (MAIN-173); the table remounts, so it can't tell.
     const setSelectedId = id => {
         setSelectedIdState(id)
-        setSearchParams(prev => {
-            const next = new URLSearchParams(prev)
-            next.delete('page')
-            return next
-        }, { replace: true })
+        setSearchParams(prev => withOtherParams(prev, new URLSearchParams()), { replace: true })
     }
 
     // Finance can see stock everywhere but does not move it.
@@ -472,121 +425,94 @@ function PartsTab() {
     )
 }
 
-// ── Invoice row (expandable) ───────────────────────────────────────────────────
-function InvoiceRow({ invoice, onEdit }) {
-    const [expanded, setExpanded] = useState(false)
-    const { data: items, isLoading } = usePurchaseInvoiceItems(expanded ? invoice.id : null)
+// ── Purchase History Tab ───────────────────────────────────────────────────────
 
-    const invoiceTotal = typeof invoice.total_amount === 'number'
-        ? invoice.total_amount.toFixed(2)
-        : '—'
-
+/** The lines, notes and file of one invoice, under its row. */
+function InvoiceDetails({ invoice }) {
+    const { data: items, isLoading } = usePurchaseInvoiceItems(invoice.id)
     return (
-        <>
-            <tr
-                className="hover:bg-gray-50 cursor-pointer group"
-                onClick={() => setExpanded(p => !p)}
-            >
-                <td className="px-4 py-3 font-medium text-gray-900 whitespace-nowrap">{formatPurchaseNumber(invoice.purchase_number)}</td>
-                <td className="px-4 py-3 font-mono text-xs text-gray-700">{invoice.invoice_number}</td>
-                <td className="px-4 py-3 text-gray-700">
-                    {invoice.invoice_date
-                        ? formatDate(invoice.invoice_date)
-                        : '—'}
-                </td>
-                <td className="px-4 py-3 text-gray-700">{invoice.supplier_name}</td>
-                <td className="px-4 py-3 text-gray-700">{invoice.location?.name || '—'}</td>
-                <td className="px-4 py-3 text-right text-gray-900 font-medium">{invoiceTotal}</td>
-                <td className="px-4 py-3 text-center text-gray-500">{invoice.item_count}</td>
-                <td className="px-4 py-3 text-gray-400 text-xs">
-                    {invoice.created_by_user?.name || '—'}
-                </td>
-                <td className="px-4 py-3 text-center">
-                    <div className="flex items-center justify-center gap-2">
-                        <button
-                            onClick={e => { e.stopPropagation(); onEdit(invoice) }}
-                            className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-blue-600 transition-opacity"
-                            title="Edit invoice"
-                        >
-                            <PencilSquareIcon className="w-4 h-4" />
-                        </button>
-                        <span className="text-gray-400">
-                            {expanded
-                                ? <ChevronUpIcon className="w-4 h-4" />
-                                : <ChevronDownIcon className="w-4 h-4" />}
-                        </span>
-                    </div>
-                </td>
-            </tr>
-            {expanded && (
-                <tr>
-                    <td colSpan={9} className="bg-gray-50 px-6 py-3">
-                        {isLoading ? (
-                            <p className="text-xs text-gray-400">Loading…</p>
-                        ) : (
-                            <table className="w-full text-xs">
-                                <thead>
-                                    <tr className="text-gray-500">
-                                        <th className="text-left pb-1 font-medium">Part</th>
-                                        <th className="text-left pb-1 font-medium">Part No.</th>
-                                        <th className="text-right pb-1 font-medium">Qty</th>
-                                        <th className="text-right pb-1 font-medium">Unit</th>
-                                        <th className="text-right pb-1 font-medium">Unit Price</th>
-                                        <th className="text-right pb-1 font-medium">Discount</th>
-                                        <th className="text-right pb-1 font-medium">GST</th>
-                                        <th className="text-right pb-1 font-medium">Line Total</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-200">
-                                    {items?.map(item => (
-                                        <tr key={item.id}>
-                                            <td className="py-1.5 pr-4 text-gray-700">{item.part?.name}</td>
-                                            <td className="py-1.5 pr-4 text-gray-400 font-mono">{item.part?.part_number || '—'}</td>
-                                            <td className="py-1.5 text-right text-gray-700">{item.quantity}</td>
-                                            <td className="py-1.5 text-right text-gray-500">{item.part?.unit}</td>
-                                            <td className="py-1.5 text-right text-gray-700">{Number(item.unit_price).toFixed(2)}</td>
-                                            <td className="py-1.5 text-right text-gray-500">
-                                                {Number(item.discount_amount) > 0 ? Number(item.discount_amount).toFixed(2) : '—'}
-                                            </td>
-                                            <td className="py-1.5 text-right text-gray-500">
-                                                {item.gst_rate > 0 ? `${item.gst_rate}%` : '—'}
-                                            </td>
-                                            <td className="py-1.5 text-right font-medium text-gray-900">{Number(item.line_total).toFixed(2)}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        )}
-                        {invoice.notes && (
-                            <p className="text-xs text-gray-500 mt-2 italic">Note: {invoice.notes}</p>
-                        )}
-                        {invoice.invoice_file_url && (
-                            <a
-                                href={invoice.invoice_file_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1.5 mt-2 text-xs text-blue-600 hover:underline"
-                            >
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
-                                View Invoice Document
-                            </a>
-                        )}
-                    </td>
-                </tr>
+        <div className="bg-gray-50 px-6 py-3">
+            {isLoading ? (
+                <p className="text-xs text-gray-400">Loading…</p>
+            ) : (
+                <table className="w-full text-xs">
+                    <thead>
+                        <tr className="text-gray-500">
+                            <th className="text-left pb-1 font-medium">Part</th>
+                            <th className="text-left pb-1 font-medium">Part No.</th>
+                            <th className="text-right pb-1 font-medium">Qty</th>
+                            <th className="text-right pb-1 font-medium">Unit</th>
+                            <th className="text-right pb-1 font-medium">Unit Price</th>
+                            <th className="text-right pb-1 font-medium">Discount</th>
+                            <th className="text-right pb-1 font-medium">GST</th>
+                            <th className="text-right pb-1 font-medium">Line Total</th>
+                        </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200">
+                        {items?.map(item => (
+                            <tr key={item.id}>
+                                <td className="py-1.5 pr-4 text-gray-700">{item.part?.name}</td>
+                                <td className="py-1.5 pr-4 text-gray-400 font-mono">{item.part?.part_number || '—'}</td>
+                                <td className="py-1.5 text-right text-gray-700">{item.quantity}</td>
+                                <td className="py-1.5 text-right text-gray-500">{item.part?.unit}</td>
+                                <td className="py-1.5 text-right text-gray-700">{Number(item.unit_price).toFixed(2)}</td>
+                                <td className="py-1.5 text-right text-gray-500">
+                                    {Number(item.discount_amount) > 0 ? Number(item.discount_amount).toFixed(2) : '—'}
+                                </td>
+                                <td className="py-1.5 text-right text-gray-500">
+                                    {item.gst_rate > 0 ? `${item.gst_rate}%` : '—'}
+                                </td>
+                                <td className="py-1.5 text-right font-medium text-gray-900">{Number(item.line_total).toFixed(2)}</td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
             )}
-        </>
+            {invoice.notes && (
+                <p className="text-xs text-gray-500 mt-2 italic whitespace-normal">Note: {invoice.notes}</p>
+            )}
+            {invoice.invoice_file_url && (
+                <a
+                    href={invoice.invoice_file_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 mt-2 text-xs text-blue-600 hover:underline"
+                >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" /></svg>
+                    View Invoice Document
+                </a>
+            )}
+        </div>
     )
 }
 
-// ── Purchase History Tab ───────────────────────────────────────────────────────
+// MAIN-173: sorted and filtered in the browser. The invoice date is the date on the bill,
+// already a plain day, so it filters as it is.
+const PURCHASE_DEFAULTS = { sort: 'invoice_date', dir: 'desc' }
+const PURCHASE_OPTIONS = {
+    fields: {
+        supplier: inv => inv.supplier_name,
+        workshop: inv => inv.location?.name,
+        total_amount: inv => (inv.total_amount === null || inv.total_amount === undefined ? null : Number(inv.total_amount)),
+        recorded_by: inv => inv.created_by_user?.name,
+    },
+    search: inv => [formatPurchaseNumber(inv.purchase_number), inv.invoice_number, inv.supplier_name],
+}
+
 function PurchaseHistory() {
     const toast = useToast()
-    const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '' })
-    const search = useDebouncedValue(filters.search)
-    const { data: invoices = [], isLoading } = usePurchaseInvoices({ ...filters, search })
-    const paged = usePagedRows(invoices, { resetKey: filters })   // MAIN-183
+    const { data, isLoading } = usePurchaseInvoices()
+    const invoices = data ?? EMPTY_ROWS
+    const local = useLocalList(invoices, PURCHASE_DEFAULTS, PURCHASE_OPTIONS)
     const [editingInvoice, setEditingInvoice] = useState(null)
     const [exporting, setExporting] = useState(false)
+    const [open, setOpen] = useState(() => new Set())
+    const toggle = id => setOpen(prev => {
+        const next = new Set(prev)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+    })
 
     // ?invoice=PI-257 opens that invoice — Invoices and the supplier ledger link
     // to a purchase or refurbishment this way (MAIN-123, MAIN-130, MAIN-143).
@@ -606,30 +532,95 @@ function PurchaseHistory() {
         }
     }
 
+    const columns = [
+        {
+            key: 'purchase_number', label: 'PI No.', sortKey: 'purchase_number',
+            render: inv => <span className="font-medium text-gray-900">{formatPurchaseNumber(inv.purchase_number)}</span>,
+        },
+        {
+            key: 'invoice_number', label: 'Invoice #', sortKey: 'invoice_number',
+            render: inv => <span className="font-mono text-xs text-gray-700">{inv.invoice_number}</span>,
+        },
+        {
+            key: 'invoice_date', label: 'Date', sortKey: 'invoice_date', filter: 'date',
+            formatValue: v => formatDate(v),
+            render: inv => <span className="text-gray-700">{inv.invoice_date ? formatDate(inv.invoice_date) : '—'}</span>,
+        },
+        {
+            key: 'supplier', label: 'Supplier', sortKey: 'supplier', filter: 'values',
+            render: inv => <span className="text-gray-700">{inv.supplier_name}</span>,
+        },
+        {
+            key: 'workshop', label: 'Workshop', sortKey: 'workshop', filter: 'values',
+            render: inv => <span className="text-gray-700">{inv.location?.name || '—'}</span>,
+        },
+        {
+            key: 'total_amount', label: 'Total', sortKey: 'total_amount', filter: 'number', align: 'right',
+            render: inv => (
+                <span className="text-gray-900 font-medium">
+                    {inv.total_amount === null || inv.total_amount === undefined ? '—' : Number(inv.total_amount).toFixed(2)}
+                </span>
+            ),
+        },
+        {
+            key: 'item_count', label: 'Items', sortKey: 'item_count', filter: 'number', align: 'right',
+            render: inv => <span className="text-gray-500">{inv.item_count}</span>,
+        },
+        {
+            key: 'recorded_by', label: 'Recorded by', sortKey: 'recorded_by', filter: 'values',
+            render: inv => <span className="text-gray-400 text-xs">{inv.created_by_user?.name || '—'}</span>,
+        },
+        {
+            key: 'actions', label: '',
+            render: inv => (
+                <div className="flex items-center justify-center gap-2">
+                    <button
+                        onClick={e => { e.stopPropagation(); setEditingInvoice(inv) }}
+                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-gray-400 hover:text-blue-600 transition-opacity"
+                        title="Edit invoice"
+                    >
+                        <PencilSquareIcon className="w-4 h-4" />
+                    </button>
+                    <span className="text-gray-400">
+                        {open.has(inv.id)
+                            ? <ChevronUpIcon className="w-4 h-4" aria-label="Hide lines" />
+                            : <ChevronDownIcon className="w-4 h-4" aria-label="Show lines" />}
+                    </span>
+                </div>
+            ),
+        },
+    ]
+
+    // Every invoice the filters show, in their order — not just this page — one row per line.
     async function handleExport() {
-        if (invoices.length === 0) return
+        const shown = local.all
+        if (shown.length === 0) return
         setExporting(true)
         try {
-            const invoiceIds = invoices.map(inv => inv.id)
-            const { data: items, error } = await supabase
+            // Every line, fetched in batches past the 1,000-row cap (MAIN-188), then kept
+            // to the invoices shown.
+            const invoiceMap = new Map(shown.map(inv => [inv.id, inv]))
+            const allItems = await fetchAllRows(() => supabase
                 .from('purchase_invoice_items')
-                .select('invoice_id, quantity, unit_price, gst_rate, discount_amount, line_total, part:parts(name, part_number, unit)')
-                .in('invoice_id', invoiceIds)
-            if (error) throw error
+                .select('id, invoice_id, quantity, unit_price, gst_rate, discount_amount, line_total, part:parts(name, part_number, unit)')
+                .order('id'))
+            const order = new Map(shown.map((inv, i) => [inv.id, i]))
+            const items = allItems
+                .filter(item => invoiceMap.has(item.invoice_id))
+                .sort((a, b) => order.get(a.invoice_id) - order.get(b.invoice_id))
 
-            const invoiceMap = Object.fromEntries(invoices.map(inv => [inv.id, inv]))
-            const exportRows = (items || []).map(item => {
+            const exportRows = items.map(item => {
                 const subtotal = Number(item.quantity) * Number(item.unit_price)
                 const discount = Number(item.discount_amount) || 0
                 const taxable = subtotal - discount
                 const gstAmount = taxable * (Number(item.gst_rate) / 100)
-                const inv = invoiceMap[item.invoice_id]
+                const inv = invoiceMap.get(item.invoice_id)
                 return {
-                    'PI No.': inv ? formatPurchaseNumber(inv.purchase_number) : '',
-                    'Invoice #': inv?.invoice_number ?? '',
-                    'Date': inv?.invoice_date ? formatDate(inv.invoice_date) : '',
-                    'Supplier': inv?.supplier_name ?? '',
-                    'Workshop': inv?.location?.name ?? '',
+                    'PI No.': formatPurchaseNumber(inv.purchase_number),
+                    'Invoice #': inv.invoice_number ?? '',
+                    'Date': inv.invoice_date ? formatDate(inv.invoice_date) : '',
+                    'Supplier': inv.supplier_name ?? '',
+                    'Workshop': inv.location?.name ?? '',
                     'Part Name': item.part?.name ?? '',
                     'Part Number': item.part?.part_number ?? '',
                     'Unit': item.part?.unit ?? '',
@@ -641,8 +632,8 @@ function PurchaseHistory() {
                     'GST Rate (%)': item.gst_rate ?? 0,
                     'GST Amount': Number(gstAmount.toFixed(2)),
                     'Line Total (incl. GST)': item.line_total,
-                    'Notes': inv?.notes ?? '',
-                    'Recorded By': inv?.created_by_user?.name ?? '',
+                    'Notes': inv.notes ?? '',
+                    'Recorded By': inv.created_by_user?.name ?? '',
                 }
             })
 
@@ -660,74 +651,29 @@ function PurchaseHistory() {
 
     return (
         <div className="space-y-4">
-            <div className="bg-white p-4 rounded-lg shadow-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-                    <div className="relative sm:col-span-2">
-                        <input
-                            type="text"
-                            placeholder="Search PI no., invoice # or supplier…"
-                            className="w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                            value={filters.search}
-                            onChange={e => setFilters(p => ({ ...p, search: e.target.value }))}
-                        />
-                        <MagnifyingGlassIcon className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
-                    </div>
-                    <input
-                        type="date"
-                        className="border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
-                        value={filters.dateFrom}
-                        onChange={e => setFilters(p => ({ ...p, dateFrom: e.target.value }))}
-                    />
-                    <input
-                        type="date"
-                        className="border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
-                        value={filters.dateTo}
-                        onChange={e => setFilters(p => ({ ...p, dateTo: e.target.value }))}
-                    />
-                </div>
-                <div className="flex justify-end mt-3">
-                    <button
-                        onClick={handleExport}
-                        disabled={exporting || invoices.length === 0}
-                        className="flex items-center gap-2 px-3 py-1.5 text-sm border rounded-lg bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-40 shadow-sm"
-                    >
-                        <ArrowDownTrayIcon className="w-4 h-4" />
-                        {exporting ? 'Exporting…' : 'Export to Excel'}
-                    </button>
-                </div>
+            <div className="flex flex-wrap gap-2 items-center">
+                <ListSearch list={local.list} placeholder="Search PI no., invoice # or supplier…" />
+                <button
+                    onClick={handleExport}
+                    disabled={exporting || local.all.length === 0}
+                    className="sm:ml-auto flex items-center gap-2 px-3.5 min-h-[44px] text-sm text-gray-700 border border-gray-300 rounded-lg bg-white hover:bg-gray-50 disabled:opacity-40"
+                >
+                    <ArrowDownTrayIcon className="w-4 h-4" />
+                    {exporting ? 'Exporting…' : 'Export to Excel'}
+                </button>
             </div>
-
-            {isLoading ? (
-                <TicketListSkeleton />
-            ) : invoices.length === 0 ? (
-                <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
-                    No purchase records found.
-                </div>
-            ) : (
-                <div className="bg-white rounded-lg shadow-sm overflow-hidden">
-                    <table className="min-w-full divide-y divide-gray-100 text-sm">
-                        <thead className="bg-gray-50 text-xs font-medium text-gray-500 uppercase tracking-wide">
-                            <tr>
-                                <th className="px-4 py-3 text-left">PI No.</th>
-                                <th className="px-4 py-3 text-left">Invoice #</th>
-                                <th className="px-4 py-3 text-left">Date</th>
-                                <th className="px-4 py-3 text-left">Supplier</th>
-                                <th className="px-4 py-3 text-left">Workshop</th>
-                                <th className="px-4 py-3 text-right">Total</th>
-                                <th className="px-4 py-3 text-center">Items</th>
-                                <th className="px-4 py-3 text-left">Recorded by</th>
-                                <th className="px-4 py-3 w-16"></th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-50">
-                            {paged.rows.map(inv => (
-                                <InvoiceRow key={inv.id} invoice={inv} onEdit={setEditingInvoice} />
-                            ))}
-                        </tbody>
-                    </table>
-                    <Pagination {...paged.pagination} />
-                </div>
-            )}
+            <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
+            <DataTable
+                list={local.list}
+                columns={columns}
+                rows={local.rows}
+                total={local.total}
+                loading={isLoading}
+                onRowClick={inv => toggle(inv.id)}
+                rowClassName={() => 'group'}
+                expandedRow={inv => (open.has(inv.id) ? <InvoiceDetails invoice={inv} /> : null)}
+                emptyText={invoices.length ? 'No purchases match these filters.' : 'No purchase records found.'}
+            />
 
             {openInvoice && (
                 <PurchaseInvoiceEditor
@@ -741,184 +687,176 @@ function PurchaseHistory() {
 }
 
 // ── Consumption History Tab ────────────────────────────────────────────────────
+// MAIN-173: sorted, filtered and paged by the database (get_consumption_list), opening on
+// the current month like Tickets, Issues and Job Cards. Dates are Indian days.
 const JC_STATUS_BADGE = {
     Completed: 'bg-green-100 text-green-700',
     Open: 'bg-blue-100 text-blue-700',
     'In Progress': 'bg-yellow-100 text-yellow-700',
 }
+const SOURCE_LABELS = { job_card: 'Job card usage', audit: 'Stock audit' }
+const CONSUMPTION_RPC = 'get_consumption_list'
+const CONSUMPTION_KEY = 'consumption_list'
+
+const CONSUMPTION_COLUMNS = [
+    {
+        key: 'created_at', label: 'Date Used', sortKey: 'created_at', filter: 'date', filterKey: 'used_on',
+        formatValue: v => formatDate(v),
+        render: r => <span className="text-gray-500 text-xs">{r.created_at ? formatDateTime(r.created_at) : '—'}</span>,
+    },
+    {
+        key: 'part_name', label: 'Part', sortKey: 'part_name', filter: 'values',
+        render: r => <span className="font-medium text-gray-900">{r.part_name}</span>,
+    },
+    {
+        key: 'part_number', label: 'Part No.', sortKey: 'part_number',
+        render: r => <span className="text-gray-400 font-mono text-xs">{r.part_number || '—'}</span>,
+    },
+    {
+        key: 'quantity_used', label: 'Qty Used', sortKey: 'quantity_used', filter: 'number', align: 'right',
+        render: r => (
+            <span className={Number(r.quantity_used) < 0 ? 'text-green-700' : 'text-gray-700'}>
+                {Number(r.quantity_used)} <span className="text-gray-400 text-xs">{r.unit}</span>
+            </span>
+        ),
+    },
+    {
+        key: 'source', label: 'Source', sortKey: 'source', filter: 'values',
+        formatValue: v => SOURCE_LABELS[v] || v,
+        render: r => <span className="text-gray-600">{SOURCE_LABELS[r.source] || r.source}</span>,
+    },
+    {
+        key: 'reference', label: 'Reference', sortKey: 'job_card_number',
+        render: r => (r.source === 'audit' ? (
+            <Link
+                to={`/inventory?tab=audit&audit=${r.audit_id}`}
+                className="font-mono text-xs text-purple-700 hover:text-purple-900 hover:underline"
+                title="Open this stock audit"
+            >
+                AUD-{r.audit_number}
+            </Link>
+        ) : r.job_card_number ? (
+            <Link to={`/job-cards/${r.job_card_number}`} className="font-mono text-xs text-blue-600 hover:text-blue-800 hover:underline">
+                JC-{r.job_card_number}
+            </Link>
+        ) : '—'),
+    },
+    {
+        key: 'vehicle_number', label: 'Vehicle', sortKey: 'vehicle_number', filter: 'values',
+        render: r => (r.vehicle_number ? (
+            <Link
+                to={`/vehicles/${encodeURIComponent(r.vehicle_number)}`}
+                className="text-blue-600 hover:text-blue-800 hover:underline text-sm"
+            >
+                {r.vehicle_number}
+            </Link>
+        ) : '—'),
+    },
+    {
+        key: 'workshop', label: 'Workshop', sortKey: 'workshop', filter: 'values',
+        render: r => <span className="text-gray-700">{r.workshop || '—'}</span>,
+    },
+    {
+        key: 'mechanic', label: 'Mechanic', sortKey: 'mechanic', filter: 'values',
+        render: r => (r.mechanic_employee_id ? (
+            <Link to={mechanicPath(r.mechanic_employee_id)} className="text-blue-600 hover:text-blue-800 hover:underline text-sm">
+                {r.mechanic}
+            </Link>
+        ) : <span className="text-gray-700">{r.mechanic || '—'}</span>),
+    },
+    {
+        // A job card's status, or the reason a stock audit gave.
+        key: 'status', label: 'Status', sortKey: 'status', filter: 'values',
+        formatValue: v => AUDIT_REASON_LABELS[v] ?? v,
+        render: r => (r.source === 'audit' ? (
+            <span
+                className="px-2 py-0.5 text-xs rounded-full bg-purple-50 text-purple-700 whitespace-nowrap"
+                title={r.audit_reason_notes || undefined}
+            >
+                {AUDIT_REASON_LABELS[r.status] ?? r.status ?? 'Adjustment'}
+            </span>
+        ) : r.status ? (
+            <span className={`px-2 py-0.5 text-xs rounded-full ${JC_STATUS_BADGE[r.status] || 'bg-gray-100 text-gray-600'}`}>
+                {r.status}
+            </span>
+        ) : '—'),
+    },
+]
 
 function ConsumptionHistory() {
-    const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '', source: '' })
-    const search = useDebouncedValue(filters.search)
-    const { data: rows = [], isLoading } = usePartConsumption({ ...filters, search })
-    const paged = usePagedRows(rows, { resetKey: filters })   // MAIN-183
+    const toast = useToast()
+    const defaults = useMemo(() => ({
+        sort: 'created_at',
+        dir: 'desc',
+        from: format(startOfMonth(new Date()), 'yyyy-MM-dd'),
+        to: format(endOfMonth(new Date()), 'yyyy-MM-dd'),
+    }), [])
+    const list = { ...useListState(defaults), rpc: CONSUMPTION_RPC, keyBase: CONSUMPTION_KEY }
+    const { data, isLoading, isPlaceholderData, error } = useServerList(CONSUMPTION_RPC, CONSUMPTION_KEY, list.state)
+    const rows = data?.rows ?? EMPTY_ROWS
+    const total = data?.total ?? 0
+    const [exporting, setExporting] = useState(false)
 
-    function handleExport() {
-        if (rows.length === 0) return
-        const exportRows = rows.map(row => ({
-            'Date Used': row.added_at ? formatDateTime(row.added_at) : '',
-            'Source': row.source === 'audit' ? 'Stock audit' : 'Job card',
-            'Part Name': row.part_name ?? '',
-            'Part Number': row.part_number ?? '',
-            'Unit': row.unit ?? '',
-            'Qty Used': row.quantity_used,
-            'Job Card #': row.job_card_number ? `JC-${row.job_card_number}` : '',
-            'Audit #': row.audit_number ? `AUD-${row.audit_number}` : '',
-            'Vehicle': row.vehicle_number ?? '',
-            'Workshop': row.location_name ?? '',
-            'Mechanic': row.mechanic_name ?? '',
-            'JC Status': row.job_card_status ?? '',
-            'Audit Reason': row.audit_reason ? AUDIT_REASON_LABELS[row.audit_reason] ?? row.audit_reason : '',
-        }))
-        const ws = XLSX.utils.json_to_sheet(exportRows)
-        const wb = XLSX.utils.book_new()
-        XLSX.utils.book_append_sheet(wb, ws, 'Consumption History')
-        const dateSuffix = new Date().toISOString().slice(0, 10)
-        XLSX.writeFile(wb, `consumption_history_${dateSuffix}.xlsx`)
+    // Every row the view matches, not only the page on screen.
+    async function handleExport() {
+        setExporting(true)
+        try {
+            const all = await fetchAllListRows(CONSUMPTION_RPC, list.state)
+            const exportRows = all.map(row => ({
+                'Date Used': row.created_at ? formatDateTime(row.created_at) : '',
+                'Source': SOURCE_LABELS[row.source] ?? row.source,
+                'Part Name': row.part_name ?? '',
+                'Part Number': row.part_number ?? '',
+                'Unit': row.unit ?? '',
+                'Qty Used': Number(row.quantity_used),
+                'Job Card #': row.job_card_number ? `JC-${row.job_card_number}` : '',
+                'Audit #': row.audit_number ? `AUD-${row.audit_number}` : '',
+                'Vehicle': row.vehicle_number ?? '',
+                'Workshop': row.workshop ?? '',
+                'Mechanic': row.mechanic ?? '',
+                'JC Status': row.source === 'job_card' ? (row.status ?? '') : '',
+                'Audit Reason': row.source === 'audit' ? (AUDIT_REASON_LABELS[row.status] ?? row.status ?? '') : '',
+            }))
+            const ws = XLSX.utils.json_to_sheet(exportRows)
+            const wb = XLSX.utils.book_new()
+            XLSX.utils.book_append_sheet(wb, ws, 'Consumption History')
+            XLSX.writeFile(wb, `consumption_history_${list.state.from || 'all'}_to_${list.state.to || 'all'}.xlsx`)
+        } catch (err) {
+            toast.error('Export failed: ' + err.message)
+        } finally {
+            setExporting(false)
+        }
     }
 
     return (
         <div className="space-y-4">
-            <div className="bg-white p-4 rounded-lg shadow-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-5 gap-4">
-                    <div className="relative sm:col-span-2">
-                        <input
-                            type="text"
-                            placeholder="Search part, vehicle or mechanic…"
-                            className="w-full pl-10 pr-4 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500"
-                            value={filters.search}
-                            onChange={e => setFilters(p => ({ ...p, search: e.target.value }))}
-                        />
-                        <MagnifyingGlassIcon className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
-                    </div>
-                    <FilterSelect
-                        value={filters.source}
-                        onChange={v => setFilters(p => ({ ...p, source: v }))}
-                        placeholder="All sources"
-                        options={[
-                            { value: 'job_card', label: 'Job card usage' },
-                            { value: 'audit', label: 'Stock audit' },
-                        ]}
-                    />
-                    <input
-                        type="date"
-                        className="border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
-                        value={filters.dateFrom}
-                        onChange={e => setFilters(p => ({ ...p, dateFrom: e.target.value }))}
-                    />
-                    <input
-                        type="date"
-                        className="border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
-                        value={filters.dateTo}
-                        onChange={e => setFilters(p => ({ ...p, dateTo: e.target.value }))}
-                    />
-                </div>
-                <div className="flex justify-end mt-3">
-                    <button
-                        onClick={handleExport}
-                        disabled={rows.length === 0}
-                        className="flex items-center gap-2 px-3 py-1.5 text-sm border rounded-lg bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-40 shadow-sm"
-                    >
-                        <ArrowDownTrayIcon className="w-4 h-4" />
-                        Export to Excel
-                    </button>
-                </div>
+            <div className="flex flex-wrap gap-2 items-center">
+                <DateRangeFilter dateRange={{ start: list.state.from, end: list.state.to }} onDateRangeChange={list.setDateRange} />
+                <ListSearch list={list} placeholder="Search part, vehicle, mechanic, JC or AUD number…" />
+                <button
+                    onClick={handleExport}
+                    disabled={exporting || total === 0}
+                    className="sm:ml-auto flex items-center gap-2 px-3.5 min-h-[44px] text-sm text-gray-700 border border-gray-300 rounded-lg bg-white hover:bg-gray-50 disabled:opacity-40"
+                >
+                    <ArrowDownTrayIcon className="w-4 h-4" />
+                    {exporting ? 'Exporting…' : 'Export to Excel'}
+                </button>
             </div>
-
-            {isLoading ? (
-                <TicketListSkeleton />
-            ) : rows.length === 0 ? (
-                <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
-                    No consumption records found.
+            <ActiveFilters list={list} columns={CONSUMPTION_COLUMNS} defaults={defaults} />
+            {error ? (
+                <div className="bg-white rounded-xl border border-red-200 p-6 text-sm text-red-700">
+                    Could not load consumption history: {error.message}
                 </div>
             ) : (
-                <div className="bg-white rounded-lg shadow-sm overflow-hidden">
-                    <table className="min-w-full divide-y divide-gray-100 text-sm">
-                        <thead className="bg-gray-50 text-xs font-medium text-gray-500 uppercase tracking-wide">
-                            <tr>
-                                <th className="px-4 py-3 text-left">Date Used</th>
-                                <th className="px-4 py-3 text-left">Part</th>
-                                <th className="px-4 py-3 text-left">Part No.</th>
-                                <th className="px-4 py-3 text-right">Qty Used</th>
-                                <th className="px-4 py-3 text-left">Reference</th>
-                                <th className="px-4 py-3 text-left">Vehicle</th>
-                                <th className="px-4 py-3 text-left">Workshop</th>
-                                <th className="px-4 py-3 text-left">Mechanic</th>
-                                <th className="px-4 py-3 text-left">Status</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-50">
-                            {paged.rows.map(row => (
-                                <tr key={row.id} className="hover:bg-gray-50">
-                                    <td className="px-4 py-3 text-gray-500 text-xs whitespace-nowrap">
-                                        {row.added_at
-                                            ? formatDateTime(row.added_at)
-                                            : '—'}
-                                    </td>
-                                    <td className="px-4 py-3 font-medium text-gray-900">{row.part_name}</td>
-                                    <td className="px-4 py-3 text-gray-400 font-mono text-xs">{row.part_number || '—'}</td>
-                                    <td className={`px-4 py-3 text-right ${row.quantity_used < 0 ? 'text-green-700' : 'text-gray-700'}`}>
-                                        {row.quantity_used} <span className="text-gray-400 text-xs">{row.unit}</span>
-                                    </td>
-                                    <td className="px-4 py-3 font-mono text-xs">
-                                        {row.source === 'audit' ? (
-                                            <Link
-                                                to={`/inventory?tab=audit&audit=${row.audit_id}`}
-                                                className="text-purple-700 hover:text-purple-900 hover:underline"
-                                                title="Open this stock audit"
-                                            >
-                                                AUD-{row.audit_number}
-                                            </Link>
-                                        ) : row.job_card_number ? (
-                                            <Link
-                                                to={`/job-cards/${row.job_card_number}`}
-                                                className="text-blue-600 hover:text-blue-800 hover:underline"
-                                            >
-                                                JC-{row.job_card_number}
-                                            </Link>
-                                        ) : '—'}
-                                    </td>
-                                    <td className="px-4 py-3">
-                                        {row.vehicle_number ? (
-                                            <Link
-                                                to={`/vehicles/${encodeURIComponent(row.vehicle_number)}`}
-                                                className="text-blue-600 hover:text-blue-800 hover:underline text-sm"
-                                            >
-                                                {row.vehicle_number}
-                                            </Link>
-                                        ) : '—'}
-                                    </td>
-                                    <td className="px-4 py-3 text-gray-700">{row.location_name || '—'}</td>
-                                    <td className="px-4 py-3">
-                                        {row.mechanic_employee_id ? (
-                                            <Link
-                                                to={mechanicPath(row.mechanic_employee_id)}
-                                                className="text-blue-600 hover:text-blue-800 hover:underline text-sm"
-                                            >
-                                                {row.mechanic_name}
-                                            </Link>
-                                        ) : (row.mechanic_name || '—')}
-                                    </td>
-                                    <td className="px-4 py-3">
-                                        {row.source === 'audit' ? (
-                                            <span
-                                                className="px-2 py-0.5 text-xs rounded-full bg-purple-50 text-purple-700 whitespace-nowrap"
-                                                title={row.audit_reason_notes || undefined}
-                                            >
-                                                {AUDIT_REASON_LABELS[row.audit_reason] ?? row.audit_reason ?? 'Adjustment'}
-                                            </span>
-                                        ) : row.job_card_status ? (
-                                            <span className={`px-2 py-0.5 text-xs rounded-full ${JC_STATUS_BADGE[row.job_card_status] || 'bg-gray-100 text-gray-600'}`}>
-                                                {row.job_card_status}
-                                            </span>
-                                        ) : '—'}
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                    <Pagination {...paged.pagination} />
-                </div>
+                <DataTable
+                    list={list}
+                    columns={CONSUMPTION_COLUMNS}
+                    rows={rows}
+                    total={total}
+                    loading={isLoading}
+                    stale={isPlaceholderData}
+                    emptyText="No consumption records match these filters."
+                />
             )}
         </div>
     )

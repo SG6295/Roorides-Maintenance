@@ -115,6 +115,25 @@ export function listStateToParams(state, defaults) {
     return p
 }
 
+const LIST_PARAMS = new Set(['q', 'sort', 'dir', 'page', 'rows', 'from', 'to'])
+const LIST_PREFIXES = ['f.', 'min.', 'max.', 'from.', 'to.', 'an.']
+
+/** Whether an address parameter belongs to the list (and so is rewritten with it). */
+export function isListParam(name) {
+    return LIST_PARAMS.has(name) || LIST_PREFIXES.some(p => name.startsWith(p))
+}
+
+/**
+ * The list's parameters plus every other one already in the address — a page's tab, or an
+ * open record such as `invoice=PI-257` (MAIN-173) — so changing a filter never drops them.
+ */
+export function withOtherParams(prev, listParams) {
+    const out = new URLSearchParams()
+    for (const [name, value] of prev.entries()) if (!isListParam(name)) out.append(name, value)
+    for (const [name, value] of listParams.entries()) out.append(name, value)
+    return out
+}
+
 /** Whether a column filter narrows anything. An empty tick list is still a filter (nothing passes). */
 export function isActiveFilter(spec) {
     if (!spec) return false

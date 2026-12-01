@@ -3058,6 +3058,93 @@ $$;
 ALTER FUNCTION public.complete_stock_audit(p_audit_id uuid) OWNER TO postgres;
 
 --
+-- Name: consumption_list_rows(date, date); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.consumption_list_rows(p_from date, p_to date) RETURNS SETOF jsonb
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    -- Spares used on a job card.
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+        'id',                   ip.id,
+        'source',               'job_card',
+        'created_at',           ip.added_at,
+        'used_on',              ((ip.added_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date,
+        'part_name',            p.name,
+        'part_number',          p.part_number,
+        'unit',                 p.unit,
+        'quantity_used',        ip.quantity_used,
+        'job_card_number',      jc.job_card_number,
+        'vehicle_number',       jc.vehicle_number,
+        'workshop',             wl.name,
+        -- Everyone who logged labour on the work item the part went into (MAIN-116).
+        'mechanic',             lab.names,
+        -- A mechanic page link needs exactly one of them.
+        'mechanic_employee_id', CASE WHEN lab.n = 1 THEN lab.employee_id END,
+        'status',               jc.status,
+        '_q', lower(concat_ws(' ', p.name, p.part_number, jc.vehicle_number, lab.names, wl.name,
+                              'jc-' || jc.job_card_number, jc.job_card_number))
+    ))
+    FROM      public.issue_parts ip
+    LEFT JOIN public.parts p               ON p.id  = ip.part_id
+    LEFT JOIN public.issues i              ON i.id  = ip.issue_id
+    LEFT JOIN public.job_cards jc          ON jc.id = i.job_card_id
+    LEFT JOIN public.workshop_locations wl ON wl.id = jc.location_id
+    LEFT JOIN LATERAL (
+        SELECT string_agg(u.name, ', ' ORDER BY u.name) AS names,
+               count(*)                                 AS n,
+               min(u.employee_id)                       AS employee_id
+        FROM   public.issue_labour il
+        JOIN   public.users u ON u.id = il.technician_id
+        WHERE  il.issue_id = ip.issue_id
+    ) lab ON true
+    WHERE (p_from IS NULL OR ip.added_at >= public.list_ist_day_start_utc(p_from))
+      AND (p_to   IS NULL OR ip.added_at <  public.list_ist_day_start_utc(p_to + 1))
+
+    UNION ALL
+
+    -- Completed stock-audit differences, one row per reason line (MAIN-123). A shortfall
+    -- reads as units gone; a surplus as a negative — stock that came back.
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+        'id',                   r.id,
+        'source',               'audit',
+        'created_at',           a.completed_at,
+        'used_on',              ((a.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date,
+        'part_name',            it.part_name_snapshot,
+        'part_number',          it.part_number_snapshot,
+        'unit',                 it.unit_snapshot,
+        'quantity_used',        CASE WHEN it.variance < 0 THEN r.quantity ELSE -r.quantity END,
+        'audit_id',             a.id,
+        'audit_number',         a.audit_number,
+        'workshop',             wl.name,
+        'status',               r.reason,
+        'audit_reason_notes',   r.notes,
+        '_q', lower(concat_ws(' ', it.part_name_snapshot, it.part_number_snapshot, wl.name,
+                              'aud-' || a.audit_number, r.notes))
+    ))
+    FROM      public.stock_audit_item_reasons r
+    JOIN      public.stock_audit_items it     ON it.id = r.audit_item_id
+    JOIN      public.stock_audits a           ON a.id  = it.audit_id
+    LEFT JOIN public.workshop_locations wl    ON wl.id = a.location_id
+    WHERE a.status = 'completed'
+      AND a.completed_at IS NOT NULL
+      AND it.variance <> 0
+      AND (p_from IS NULL OR a.completed_at >= public.list_ist_day_start_utc(p_from))
+      AND (p_to   IS NULL OR a.completed_at <  public.list_ist_day_start_utc(p_to + 1));
+$$;
+
+
+ALTER FUNCTION public.consumption_list_rows(p_from date, p_to date) OWNER TO postgres;
+
+--
+-- Name: FUNCTION consumption_list_rows(p_from date, p_to date); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.consumption_list_rows(p_from date, p_to date) IS 'MAIN-173: one jsonb per Consumption History row — each spare used (issue_parts) and each reason line of a completed stock-audit difference — in the IST date window. Read through list_query.';
+
+
+--
 -- Name: deduct_part_from_inventory(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -3603,6 +3690,25 @@ ALTER FUNCTION public.get_company_ledger(p_company text) OWNER TO postgres;
 --
 
 COMMENT ON FUNCTION public.get_company_ledger(p_company text) IS 'MAIN-156: one company''s ledger for exec, super_admin and finance — spent to date and owed between the companies as two running columns.';
+
+
+--
+-- Name: get_consumption_list(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_consumption_list(p_query jsonb DEFAULT '{}'::jsonb) RETURNS jsonb
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$ SELECT public.list_query('consumption', p_query); $$;
+
+
+ALTER FUNCTION public.get_consumption_list(p_query jsonb) OWNER TO postgres;
+
+--
+-- Name: FUNCTION get_consumption_list(p_query jsonb); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.get_consumption_list(p_query jsonb) IS 'MAIN-173: the Consumption History list (see list_query). p_query is jsonb — do not add a parameter.';
 
 
 --
@@ -5459,13 +5565,15 @@ CREATE FUNCTION public.list_base_rows(p_list text, p_from date, p_to date) RETUR
     LANGUAGE sql STABLE
     SET search_path TO 'public'
     AS $$
-    SELECT r FROM public.ticket_list_rows(p_from, p_to) r   WHERE p_list = 'tickets'
+    SELECT r FROM public.ticket_list_rows(p_from, p_to) r      WHERE p_list = 'tickets'
     UNION ALL
-    SELECT r FROM public.issue_list_rows(p_from, p_to) r    WHERE p_list = 'issues'
+    SELECT r FROM public.issue_list_rows(p_from, p_to) r       WHERE p_list = 'issues'
     UNION ALL
-    SELECT r FROM public.job_card_list_rows(p_from, p_to) r WHERE p_list = 'job_cards'
+    SELECT r FROM public.job_card_list_rows(p_from, p_to) r    WHERE p_list = 'job_cards'
     UNION ALL
-    SELECT r FROM public.labour_list_rows(p_from, p_to) r   WHERE p_list = 'labour';
+    SELECT r FROM public.labour_list_rows(p_from, p_to) r      WHERE p_list = 'labour'
+    UNION ALL
+    SELECT r FROM public.consumption_list_rows(p_from, p_to) r WHERE p_list = 'consumption';
 $$;
 
 
@@ -5523,7 +5631,7 @@ DECLARE
     v_ids     uuid[];
     v_result  jsonb;
 BEGIN
-    IF p_list NOT IN ('tickets', 'issues', 'job_cards', 'labour') THEN
+    IF p_list NOT IN ('tickets', 'issues', 'job_cards', 'labour', 'consumption') THEN
         RAISE EXCEPTION 'Unknown list %', p_list;
     END IF;
 
@@ -23269,6 +23377,16 @@ GRANT ALL ON FUNCTION public.complete_stock_audit(p_audit_id uuid) TO service_ro
 
 
 --
+-- Name: FUNCTION consumption_list_rows(p_from date, p_to date); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.consumption_list_rows(p_from date, p_to date) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.consumption_list_rows(p_from date, p_to date) TO anon;
+GRANT ALL ON FUNCTION public.consumption_list_rows(p_from date, p_to date) TO authenticated;
+GRANT ALL ON FUNCTION public.consumption_list_rows(p_from date, p_to date) TO service_role;
+
+
+--
 -- Name: FUNCTION deduct_part_from_inventory(); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -23383,6 +23501,16 @@ GRANT ALL ON FUNCTION public.get_blocking_scrap_for_issue_part(p_issue_part_id u
 REVOKE ALL ON FUNCTION public.get_company_ledger(p_company text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.get_company_ledger(p_company text) TO authenticated;
 GRANT ALL ON FUNCTION public.get_company_ledger(p_company text) TO service_role;
+
+
+--
+-- Name: FUNCTION get_consumption_list(p_query jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.get_consumption_list(p_query jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_consumption_list(p_query jsonb) TO anon;
+GRANT ALL ON FUNCTION public.get_consumption_list(p_query jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.get_consumption_list(p_query jsonb) TO service_role;
 
 
 --

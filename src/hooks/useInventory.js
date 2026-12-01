@@ -2,7 +2,6 @@ import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tansta
 import { supabase } from '../lib/supabase'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { toDate } from '../utils/datetime'
-import { parsePurchaseNumber } from '../utils/purchaseInvoice'
 import { employeeKey } from '../utils/employeeId'
 import { stockByCompany } from '../constants/vehicleCompanies'
 
@@ -16,25 +15,22 @@ export function useParts(filters = {}) {
         // Keep the current rows visible while a new search term loads — see useSuppliers.
         placeholderData: keepPreviousData,
         queryFn: async () => {
-            let query = supabase
-                .from('parts')
-                .select('id, name, part_number, unit, quantity_in_stock, default_exclude_from_scrap, default_exclusion_reason, part_stock(company, quantity)')
-                .order('name')
+            // In batches past the API's 1,000-row cap (MAIN-188, MAIN-173).
+            const data = await fetchAllRows(() => {
+                let query = supabase
+                    .from('parts')
+                    .select('id, name, part_number, unit, quantity_in_stock, default_exclude_from_scrap, default_exclusion_reason, part_stock(company, quantity)')
+                    .order('name')
+                    .order('id')
 
-            if (filters.search) {
-                query = query.or(
-                    `name.ilike.%${filters.search}%,part_number.ilike.%${filters.search}%`
-                )
-            }
-            if (filters.stockStatus === 'low') {
-                query = query.lte('quantity_in_stock', 5)
-            } else if (filters.stockStatus === 'out') {
-                query = query.lte('quantity_in_stock', 0)
-            }
-
-            const { data, error } = await query
-            if (error) throw error
-            return (data || []).map(({ part_stock, ...part }) => ({
+                if (filters.search) {
+                    query = query.or(
+                        `name.ilike.%${filters.search}%,part_number.ilike.%${filters.search}%`
+                    )
+                }
+                return query
+            })
+            return data.map(({ part_stock, ...part }) => ({
                 ...part,
                 by_company: stockByCompany(part_stock),
             }))
@@ -68,35 +64,20 @@ const PURCHASE_INVOICE_COLUMNS = `
 /**
  * All purchase invoices with item counts and created_by name.
  */
-export function usePurchaseInvoices(filters = {}) {
+export function usePurchaseInvoices() {
     return useQuery({
-        queryKey: ['purchase_invoices', filters],
+        queryKey: ['purchase_invoices', 'all'],
         placeholderData: keepPreviousData,
         queryFn: async () => {
-            let query = supabase
+            // Every invoice, in batches past the API's 1,000-row cap; Purchase History sorts
+            // and filters them in the browser (MAIN-173).
+            const data = await fetchAllRows(() => supabase
                 .from('purchase_invoices')
                 .select(PURCHASE_INVOICE_COLUMNS)
                 .order('invoice_date', { ascending: false })
                 .order('created_at', { ascending: false })
-
-            if (filters.search) {
-                // "PI-257" (or "257") also finds our running number (MAIN-143).
-                const number = parsePurchaseNumber(filters.search)
-                query = query.or(
-                    `invoice_number.ilike.%${filters.search}%,supplier_name.ilike.%${filters.search}%`
-                    + (number != null ? `,purchase_number.eq.${number}` : '')
-                )
-            }
-            if (filters.dateFrom) {
-                query = query.gte('invoice_date', filters.dateFrom)
-            }
-            if (filters.dateTo) {
-                query = query.lte('invoice_date', filters.dateTo)
-            }
-
-            const { data, error } = await query
-            if (error) throw error
-            return (data || []).map(inv => ({
+                .order('id'))
+            return data.map(inv => ({
                 ...inv,
                 item_count: inv.purchase_invoice_items?.length ?? 0,
             }))
@@ -315,157 +296,6 @@ export function useSetPartScrapDefault() {
 }
 
 /**
- * Part consumption history: issue_parts joined with part, issue, job card, mechanic.
- */
-export function usePartConsumption(filters = {}) {
-    return useQuery({
-        queryKey: ['part_consumption', filters],
-        placeholderData: keepPreviousData,
-        queryFn: async () => {
-            // Fetched in batches: there are more spares used than the API's 1,000-row
-            // cap, and a single request silently stopped at 1,000 (MAIN-188).
-            const data = await fetchAllRows(() => {
-                let query = supabase
-                    .from('issue_parts')
-                    .select(`
-                        id,
-                        quantity_used,
-                        added_at,
-                        part:parts(id, name, part_number, unit),
-                        issue:issues(
-                            id,
-                            issue_labour(technician:technician_id(id, name, employee_id)),
-                            job_card:job_cards(
-                                id,
-                                job_card_number,
-                                vehicle_number,
-                                status,
-                                location:workshop_locations!location_id(id, name)
-                            )
-                        )
-                    `)
-                    .order('added_at', { ascending: false })
-                    .order('id', { ascending: true })
-
-                if (filters.dateFrom) {
-                    query = query.gte('added_at', filters.dateFrom)
-                }
-                if (filters.dateTo) {
-                    // Include the full day
-                    query = query.lte('added_at', filters.dateTo + 'T23:59:59')
-                }
-                return query
-            })
-
-            let rows = (data || []).map(row => {
-                // The technicians who logged labour on the work item the part went into
-                // (MAIN-116). The link to a mechanic page needs exactly one of them.
-                const techs = (row.issue?.issue_labour || []).map(l => l.technician).filter(Boolean)
-                return {
-                    id: row.id,
-                    source: 'job_card',
-                    quantity_used: row.quantity_used,
-                    added_at: row.added_at,
-                    part_name: row.part?.name,
-                    part_number: row.part?.part_number,
-                    unit: row.part?.unit,
-                    job_card_id: row.issue?.job_card?.id,
-                    job_card_number: row.issue?.job_card?.job_card_number,
-                    vehicle_number: row.issue?.job_card?.vehicle_number,
-                    job_card_status: row.issue?.job_card?.status,
-                    location_id: row.issue?.job_card?.location?.id,
-                    location_name: row.issue?.job_card?.location?.name,
-                    mechanic_employee_id: techs.length === 1 ? techs[0].employee_id : null,
-                    mechanic_name: techs.map(t => t.name).join(', ') || null,
-                }
-            })
-
-            // Stock audits remove (or return) stock without a job card, so they belong in
-            // this history too — otherwise a part's quantity drops with nothing here to
-            // explain it. They carry source: 'audit' so per-mechanic and per-vehicle
-            // reporting can filter them back out.
-            const auditRows = await fetchAuditConsumption(filters)
-            rows = [...rows, ...auditRows]
-
-            if (filters.source) {
-                rows = rows.filter(r => r.source === filters.source)
-            }
-
-            // Client-side filters
-            if (filters.search) {
-                const term = filters.search.toLowerCase()
-                rows = rows.filter(r =>
-                    r.part_name?.toLowerCase().includes(term) ||
-                    r.part_number?.toLowerCase().includes(term) ||
-                    r.vehicle_number?.toLowerCase().includes(term) ||
-                    r.mechanic_name?.toLowerCase().includes(term)
-                )
-            }
-
-            return rows.sort((a, b) => String(b.added_at ?? '').localeCompare(String(a.added_at ?? '')))
-        },
-    })
-}
-
-/**
- * Completed stock-audit differences, shaped like consumption rows — one row per reason
- * line, since a difference can be split across several (MAIN-123).
- *
- * quantity_used follows the variance's direction: a shortfall reads as units gone, and a
- * surplus as a negative — stock that came back. Matched parts are skipped entirely.
- */
-async function fetchAuditConsumption(filters = {}) {
-    let query = supabase
-        .from('stock_audit_items')
-        .select(`
-            id, part_id, part_name_snapshot, part_number_snapshot, unit_snapshot,
-            variance,
-            reason_lines:stock_audit_item_reasons(id, quantity, reason, notes),
-            audit:stock_audits!audit_id(
-                id, audit_number, status, completed_at, completed_by_name,
-                location:workshop_locations!location_id(id, name)
-            )
-        `)
-        .neq('variance', 0)
-
-    const { data, error } = await query
-    if (error) throw error
-
-    const from = filters.dateFrom ? filters.dateFrom : null
-    const to = filters.dateTo ? filters.dateTo + 'T23:59:59' : null
-
-    return (data || [])
-        .filter(row => row.audit?.status === 'completed' && row.audit?.completed_at)
-        .filter(row => {
-            const at = row.audit.completed_at
-            if (from && at < from) return false
-            if (to && at > to) return false
-            return true
-        })
-        .flatMap(row => (row.reason_lines ?? []).map(line => ({
-            id: `audit:${line.id}`,
-            source: 'audit',
-            quantity_used: Number(row.variance) < 0 ? Number(line.quantity) : -Number(line.quantity),
-            added_at: row.audit.completed_at,
-            part_name: row.part_name_snapshot,
-            part_number: row.part_number_snapshot,
-            unit: row.unit_snapshot,
-            job_card_id: null,
-            job_card_number: null,
-            vehicle_number: null,
-            job_card_status: null,
-            location_id: row.audit.location?.id,
-            location_name: row.audit.location?.name,
-            mechanic_employee_id: null,
-            mechanic_name: null,
-            audit_id: row.audit.id,
-            audit_number: row.audit.audit_number,
-            audit_reason: line.reason,
-            audit_reason_notes: line.notes,
-        })))
-}
-
-/**
  * Full maintenance history for a specific vehicle number.
  */
 export function useVehicleHistory(vehicleNumber) {
@@ -662,28 +492,21 @@ export function useDeletePartUnit() {
  * part would silently vanish from the list until its first purchase, which reads as
  * a bug rather than as "none here yet".
  */
-export function usePartStock(locationId, filters = {}) {
+export function usePartStock(locationId) {
     return useQuery({
-        queryKey: ['part_stock', locationId, filters],
+        queryKey: ['part_stock', locationId],
         placeholderData: keepPreviousData,
         enabled: !!locationId,
         queryFn: async () => {
-            let query = supabase
+            // In batches past the API's 1,000-row cap (MAIN-188, MAIN-173).
+            const data = await fetchAllRows(() => supabase
                 .from('parts')
                 .select('id, name, part_number, unit, quantity_in_stock, default_exclude_from_scrap, default_exclusion_reason, part_stock(location_id, company, quantity)')
                 .eq('part_stock.location_id', locationId)
                 .order('name')
+                .order('id'))
 
-            if (filters.search) {
-                query = query.or(
-                    `name.ilike.%${filters.search}%,part_number.ilike.%${filters.search}%`
-                )
-            }
-
-            const { data, error } = await query
-            if (error) throw error
-
-            const rows = (data || []).map(part => {
+            return data.map(part => {
                 const by_company = stockByCompany(part.part_stock)
                 return {
                     ...part,
@@ -692,11 +515,6 @@ export function usePartStock(locationId, filters = {}) {
                     quantity_total: Number(part.quantity_in_stock ?? 0),
                 }
             })
-
-            // Stock level filters apply to this location's total, not every workshop's.
-            if (filters.stockStatus === 'low') return rows.filter(r => r.quantity_here <= 5)
-            if (filters.stockStatus === 'out') return rows.filter(r => r.quantity_here <= 0)
-            return rows
         },
     })
 }

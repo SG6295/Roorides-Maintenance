@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
     parseListState, listStateToParams, toServerQuery, tickListFilter, describeFilter, isActiveFilter,
-    parsePageSize, pageSlice, DEFAULT_PAGE_SIZE,
+    parsePageSize, pageSlice, DEFAULT_PAGE_SIZE, withOtherParams, isListParam,
 } from '../listQuery'
 
 const defaults = { sort: 'created_at', dir: 'desc', from: '2026-11-01', to: '2026-11-30' }
@@ -149,5 +149,24 @@ describe('pageSlice', () => {
     it('copes with an empty list', () => {
         expect(pageSlice([], 2, 20)).toEqual({ rows: [], page: 1, pages: 1, total: 0 })
         expect(pageSlice(undefined, 1, 20).total).toBe(0)
+    })
+})
+
+describe('withOtherParams (MAIN-173)', () => {
+    it('keeps a page tab and an open record when the list rewrites its own parameters', () => {
+        const prev = new URLSearchParams('tab=history&invoice=PI-257&f.supplier=Old&page=3&q=x')
+        const list = new URLSearchParams('f.supplier=New&min.total_amount=100')
+        expect(withOtherParams(prev, list).toString())
+            .toBe('tab=history&invoice=PI-257&f.supplier=New&min.total_amount=100')
+    })
+
+    it('clears every list parameter but nothing else when given no list parameters', () => {
+        const prev = new URLSearchParams('tab=consumption&from=2026-11-01&to=2026-11-30&from.used_on=2026-11-02&an.from=x&rows=50&sort=part_name&dir=asc')
+        expect(withOtherParams(prev, new URLSearchParams()).toString()).toBe('tab=consumption')
+    })
+
+    it('knows which parameters are the list’s', () => {
+        expect(['q', 'sort', 'dir', 'page', 'rows', 'from', 'to', 'f.site', 'min.v', 'max.v', 'from.d', 'to.d', 'an.site'].every(isListParam)).toBe(true)
+        expect(['tab', 'invoice', 'audit', 'hpage', 'filter'].some(isListParam)).toBe(false)
     })
 })
