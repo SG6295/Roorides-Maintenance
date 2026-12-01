@@ -1,7 +1,10 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { useLocalList } from '../useLocalList'
+
+// useServerList imports the client; CI has no Supabase environment.
+vi.mock('../../lib/supabase', () => ({ supabase: {} }))
 
 const ROWS = [
     { id: 1, reg: 'KA01', status: 'Active' },
