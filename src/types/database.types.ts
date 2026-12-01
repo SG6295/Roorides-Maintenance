@@ -3437,6 +3437,10 @@ export type Database = {
         Returns: undefined
       }
       complete_stock_audit: { Args: { p_audit_id: string }; Returns: string }
+      consumption_list_rows: {
+        Args: { p_from: string; p_to: string }
+        Returns: Json[]
+      }
       delete_issue_part_with_scrap_check: {
         Args: { p_issue_part_id: string }
         Returns: Json
@@ -3514,6 +3518,7 @@ export type Database = {
           spent_to_date: number
         }[]
       }
+      get_consumption_list: { Args: { p_query?: Json }; Returns: Json }
       get_issue_list: { Args: { p_query?: Json }; Returns: Json }
       get_job_card_list: { Args: { p_query?: Json }; Returns: Json }
       get_labour_list: { Args: { p_query?: Json }; Returns: Json }

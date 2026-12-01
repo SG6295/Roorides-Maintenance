@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, keepPreviousData } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
-import { parseListState, listStateToParams, toServerQuery } from '../utils/listQuery'
+import { parseListState, listStateToParams, toServerQuery, withOtherParams } from '../utils/listQuery'
 
 /**
  * A list's sort, filters, search, page, rows per page and date range, kept in the address (MAIN-151).
@@ -20,7 +20,7 @@ export function useListState(defaults) {
     // (MAIN-152) uses the Analytics period instead.
     useEffect(() => {
         if (!params.has('from') && !state.analytics && !defaults.noDateRange) {
-            setParams(prev => listStateToParams(parseListState(prev, defaults), defaults), { replace: true })
+            setParams(prev => withOtherParams(prev, listStateToParams(parseListState(prev, defaults), defaults)), { replace: true })
         }
     }, [params, setParams, defaults, state.analytics])
 
@@ -29,7 +29,7 @@ export function useListState(defaults) {
             const cur = parseListState(prev, defaults)
             const next = { ...cur, ...patchFn(cur) }
             if (!keepPage) next.page = 1
-            return listStateToParams(next, defaults)
+            return withOtherParams(prev, listStateToParams(next, defaults))
         }, { replace })
     }, [setParams, defaults])
 

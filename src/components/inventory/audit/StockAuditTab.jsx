@@ -27,8 +27,10 @@ import UploadCountSheetModal from './UploadCountSheetModal'
 import AuditReviewTable from './AuditReviewTable'
 import AuditSummary from './AuditSummary'
 import { useConfirm } from '../../../hooks/useFeedback'
-import { usePagedRows } from '../../../hooks/usePagedRows'
-import { Pagination } from '../../shared/table/DataTable'
+import { useLocalList } from '../../../hooks/useLocalList'
+import { istDayOf } from '../../../utils/maintenanceCost'
+import { withOtherParams } from '../../../utils/listQuery'
+import DataTable, { ActiveFilters, ListSearch } from '../../shared/table/DataTable'
 
 function StatusBadge({ status }) {
     return (
@@ -235,6 +237,86 @@ function CountingCard({ audit, items, parts, canAudit }) {
     )
 }
 
+// ── Past audits (MAIN-173: sorted and filtered in the browser) ────────────────
+
+const PAST_DEFAULTS = { sort: 'audit_at', dir: 'desc' }
+const completedOnly = (a, v) => (a.status === 'completed' && v !== null && v !== undefined ? Number(v) : null)
+const auditWhen = a => a.completed_at || a.cancelled_at || a.started_at
+const auditBy = a => a.completed_by_name || a.cancelled_by_name || a.started_by_name || null
+
+// Date is an instant, filtered by its Indian day. Counts exist only for completed audits.
+const PAST_OPTIONS = {
+    fields: {
+        audit_at: auditWhen,
+        audit_on: a => istDayOf(auditWhen(a)),
+        total_parts: a => completedOnly(a, a.total_parts),
+        variance_parts: a => completedOnly(a, a.variance_parts),
+        net_units: a => completedOnly(a, a.net_units),
+        by: auditBy,
+    },
+    search: a => [auditRef(a), auditBy(a)],
+}
+
+const PAST_COLUMNS = [
+    {
+        key: 'ref', label: 'Ref', sortKey: 'audit_number', filter: 'number', filterKey: 'audit_number',
+        render: a => <span className="font-mono text-xs text-gray-900">{auditRef(a)}</span>,
+    },
+    {
+        key: 'date', label: 'Date', sortKey: 'audit_at', filter: 'date', filterKey: 'audit_on',
+        formatValue: v => formatDate(v),
+        render: a => <span className="text-gray-900">{formatDate(auditWhen(a))}</span>,
+    },
+    {
+        key: 'status', label: 'Status', sortKey: 'status', filter: 'values',
+        formatValue: v => AUDIT_STATUS_LABELS[v] ?? v,
+        render: a => <StatusBadge status={a.status} />,
+    },
+    {
+        key: 'total_parts', label: 'Counted', sortKey: 'total_parts', filter: 'number', align: 'right',
+        render: a => <span className="text-gray-600">{a.status === 'completed' ? a.total_parts : '—'}</span>,
+    },
+    {
+        key: 'variance_parts', label: 'Mismatches', sortKey: 'variance_parts', filter: 'number', align: 'right',
+        render: a => <span className="text-gray-600">{a.status === 'completed' ? a.variance_parts : '—'}</span>,
+    },
+    {
+        key: 'net_units', label: 'Net units', sortKey: 'net_units', filter: 'number', align: 'right',
+        render: a => (
+            <span className={`font-medium ${
+                Number(a.net_units) < 0 ? 'text-red-600' : Number(a.net_units) > 0 ? 'text-green-700' : 'text-gray-400'
+            }`}>
+                {a.status === 'completed' ? (Number(a.net_units) > 0 ? `+${a.net_units}` : a.net_units) : '—'}
+            </span>
+        ),
+    },
+    {
+        key: 'by', label: 'By', sortKey: 'by', filter: 'values',
+        render: a => <span className="text-gray-600">{auditBy(a) || '—'}</span>,
+    },
+]
+
+function PastAudits({ audits, onViewAudit }) {
+    const local = useLocalList(audits, PAST_DEFAULTS, PAST_OPTIONS)
+    return (
+        <div className="space-y-3">
+            <div className="flex flex-wrap gap-2 items-center">
+                <h3 className="text-sm font-semibold text-gray-700 mr-2">Past audits</h3>
+                <ListSearch list={local.list} placeholder="Search AUD number or person…" />
+            </div>
+            <ActiveFilters list={local.list} columns={PAST_COLUMNS} defaults={local.defaults} />
+            <DataTable
+                list={local.list}
+                columns={PAST_COLUMNS}
+                rows={local.rows}
+                total={local.total}
+                onRowClick={a => a.status === 'completed' && onViewAudit(a.id)}
+                emptyText="No past audits match these filters."
+            />
+        </div>
+    )
+}
+
 // ── Level 2: one workshop ─────────────────────────────────────────────────────
 
 function LocationAudit({ location, canAudit, onViewAudit }) {
@@ -243,7 +325,6 @@ function LocationAudit({ location, canAudit, onViewAudit }) {
     const { data: parts = [] } = useParts()
     const { data: history = [] } = useStockAudits({ locationId: location.id })
     const past = useMemo(() => history.filter(a => a.status === 'completed' || a.status === 'cancelled'), [history])
-    const paged = usePagedRows(past)   // MAIN-183
 
     if (loadingOpen) return <TicketListSkeleton />
 
@@ -278,60 +359,7 @@ function LocationAudit({ location, canAudit, onViewAudit }) {
                 </div>
             )}
 
-            {past.length > 0 && (
-                <div>
-                    <h3 className="text-sm font-semibold text-gray-700 mb-3">Past audits</h3>
-                    <div className="bg-white rounded-lg shadow-sm overflow-hidden">
-                        <table className="min-w-full divide-y divide-gray-100 text-sm">
-                            <thead className="bg-gray-50 text-xs font-medium text-gray-500 uppercase tracking-wide">
-                                <tr>
-                                    <th className="px-4 py-3 text-left">Ref</th>
-                                    <th className="px-4 py-3 text-left">Date</th>
-                                    <th className="px-4 py-3 text-left">Status</th>
-                                    <th className="px-4 py-3 text-right">Counted</th>
-                                    <th className="px-4 py-3 text-right">Mismatches</th>
-                                    <th className="px-4 py-3 text-right">Net units</th>
-                                    <th className="px-4 py-3 text-left">By</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-gray-50">
-                                {paged.rows.map(a => (
-                                    <tr
-                                        key={a.id}
-                                        onClick={() => a.status === 'completed' && onViewAudit(a.id)}
-                                        className={`hover:bg-gray-50 ${a.status === 'completed' ? 'cursor-pointer' : ''}`}
-                                    >
-                                        <td className="px-4 py-3 font-mono text-xs text-gray-900">
-                                            {auditRef(a)}
-                                        </td>
-                                        <td className="px-4 py-3 text-gray-900">
-                                            {formatDate(a.completed_at || a.cancelled_at || a.started_at)}
-                                        </td>
-                                        <td className="px-4 py-3"><StatusBadge status={a.status} /></td>
-                                        <td className="px-4 py-3 text-right text-gray-600">
-                                            {a.status === 'completed' ? a.total_parts : '—'}
-                                        </td>
-                                        <td className="px-4 py-3 text-right text-gray-600">
-                                            {a.status === 'completed' ? a.variance_parts : '—'}
-                                        </td>
-                                        <td className={`px-4 py-3 text-right font-medium ${
-                                            Number(a.net_units) < 0 ? 'text-red-600' : Number(a.net_units) > 0 ? 'text-green-700' : 'text-gray-400'
-                                        }`}>
-                                            {a.status === 'completed'
-                                                ? (Number(a.net_units) > 0 ? `+${a.net_units}` : a.net_units)
-                                                : '—'}
-                                        </td>
-                                        <td className="px-4 py-3 text-gray-600">
-                                            {a.completed_by_name || a.cancelled_by_name || a.started_by_name || '—'}
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                        <Pagination {...paged.pagination} />
-                    </div>
-                </div>
-            )}
+            {past.length > 0 && <PastAudits audits={past} onViewAudit={onViewAudit} />}
         </div>
     )
 }
@@ -357,14 +385,10 @@ export default function StockAuditTab({ canAudit }) {
     const setViewingAuditId = id =>
         setSearchParams(id ? { tab: 'audit', audit: id } : { tab: 'audit' })
     const { data: viewingAudit } = useStockAudit(viewingAuditId)
-    // Another workshop's past audits start at page 1 (MAIN-183).
+    // Another workshop's past audits start afresh: page 1, no filters (MAIN-173).
     const setSelectedId = id => {
         setSelectedIdState(id)
-        setSearchParams(prev => {
-            const next = new URLSearchParams(prev)
-            next.delete('page')
-            return next
-        }, { replace: true })
+        setSearchParams(prev => withOtherParams(prev, new URLSearchParams()), { replace: true })
     }
 
     if (isLoading) return <TicketListSkeleton />
