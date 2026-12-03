@@ -7,6 +7,7 @@ import { todayLocal } from '../../utils/datetime'
 import { invoiceOwner } from '../../utils/supplierLedger'
 import { computePayment, advanceDefault, invoiceDefault, paymentPayload, emptyPaymentForm, rupees } from '../../utils/paymentChoices'
 import { fmtMoney, fmtDate } from '../outsource-invoices/format'
+import { supplierLabel } from '../../utils/codeLabels'
 
 /**
  * Records money going out (MAIN-119, MAIN-178): a Bill accounted payment to a supplier
@@ -309,7 +310,7 @@ function InvoiceTitle({ row }) {
 function invoiceSub(row, withTds) {
     const paid = toPaise(row.paid)
     const paidNote = paid > 0 ? ` · ${rupees(paid)} already ${withTds ? 'paid' : 'repaid'}` : ''
-    if (!withTds) return `${row.supplier ?? ''} · advance ${fmtMoney(row.payable)}${paidNote}`
+    if (!withTds) return `${supplierLabel(row.supplier, row.supplier_number) ?? ''} · advance ${fmtMoney(row.payable)}${paidNote}`
     const advance = Number(row.advance ?? 0)
     return `Approved ${fmtMoney(row.approved)}${advance > 0 ? ` − advance ${fmtMoney(advance)} (${row.paid_by})` : ''}${paidNote} · due ${fmtDate(row.due_date)}`
 }

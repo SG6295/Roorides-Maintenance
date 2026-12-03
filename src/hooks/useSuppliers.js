@@ -26,7 +26,7 @@ export function useApprovedSuppliers() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('suppliers')
-        .select('id, entity_name, nature_of_work, owner_contact, created_via')
+        .select('id, supplier_number, entity_name, nature_of_work, owner_contact, created_via')
         .eq('status', 'approved')
         .order('entity_name')
       if (error) throw error
@@ -138,7 +138,7 @@ export function useQuickAddSupplier() {
           created_by,
           submitted_by,
         }])
-        .select('id, entity_name, nature_of_work, owner_contact, created_via')
+        .select('id, supplier_number, entity_name, nature_of_work, owner_contact, created_via')
         .single()
       if (error) throw error
       return data

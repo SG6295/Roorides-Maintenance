@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx'
 import { companyLabel } from '../constants/vehicleCompanies'
 import { categoryOf, hubOf, isCostLine } from './maintenanceCost'
+import { formatPartCode } from './codeLabels'
 
 const KIND_LABEL = { spare: 'Spare (in-house)', outsourced: 'Outsourced invoice', mvi: 'Multi-vehicle invoice line' }
 
@@ -18,6 +19,7 @@ export function exportMaintenanceCost(lines, fileName) {
         'Category': categoryOf(l),
         'Record': l.batch_number ? `MVI-${l.batch_number}` : l.job_card_number ? `JC-${l.job_card_number}` : '',
         'Line': KIND_LABEL[l.kind] || l.kind,
+        'Part Code': formatPartCode(l.part_code) ?? '',
         'Part': l.part_name || '',
         'Quantity': l.kind === 'spare' ? l.quantity : '',
         'Unit': l.unit || '',

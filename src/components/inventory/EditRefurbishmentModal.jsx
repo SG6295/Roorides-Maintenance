@@ -7,6 +7,7 @@ import { companyLabel } from '../../constants/vehicleCompanies'
 import { invoiceTotal as calcInvoiceTotal } from '../../lib/invoiceDiscount'
 import { PurchaseInvoiceModal, PurchaseInvoiceFields, InvoiceTotal } from './PurchaseInvoiceShared'
 import BilledToField from './BilledToField'
+import { PartName } from '../shared/CodeName'
 
 const SOURCE_BADGE = {
     job_card: 'bg-blue-50 text-blue-700',
@@ -105,12 +106,12 @@ export default function EditRefurbishmentModal({ invoice, onClose }) {
                                     <tr key={line.id} className="align-top">
                                         <td className="px-3 py-2">
                                             <div className="text-gray-500 text-xs">
-                                                {refurb?.original?.name ?? '—'}
+                                                {refurb?.original ? <PartName name={refurb.original.name} code={refurb.original.part_code} /> : '—'}
                                                 {refurb?.original?.part_number && (
                                                     <span className="font-mono ml-1">({refurb.original.part_number})</span>
                                                 )}
                                             </div>
-                                            <div className="text-gray-900">→ {line.part?.name}</div>
+                                            <div className="text-gray-900">→ <PartName name={line.part?.name} code={line.part?.part_code} /></div>
                                         </td>
                                         <td className="px-3 py-2">
                                             <span className={`px-2 py-0.5 rounded-full text-xs whitespace-nowrap ${SOURCE_BADGE[source.kind]}`}>

@@ -21,6 +21,7 @@ import {
     inr, inrExact, plural, explainTotal, explainCompare, explainLabour,
 } from '../utils/maintenanceCost'
 import { exportMaintenanceCost } from '../utils/maintenanceCostExport'
+import { partLabel } from '../utils/codeLabels'
 
 /** 1 → "highest", 2 → "2nd highest", 13 → "13th highest". */
 const rankText = n => {
@@ -48,7 +49,7 @@ function biggestSpares(lines, count = 3) {
     const parts = new Map()
     for (const l of lines) {
         if (l.kind !== 'spare' || l.price_missing) continue
-        const p = parts.get(l.part_name) ?? { name: l.part_name, paise: 0, quantity: 0, unit: l.unit, jobCards: new Set() }
+        const p = parts.get(l.part_name) ?? { name: partLabel(l.part_name, l.part_code), paise: 0, quantity: 0, unit: l.unit, jobCards: new Set() }
         p.paise += Math.round(l.amount * 100)
         p.quantity += Number(l.quantity || 0)
         p.jobCards.add(l.job_card_number)

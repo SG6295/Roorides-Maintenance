@@ -26,6 +26,9 @@ import {
     useLocationStockSummary,
 } from '../hooks/useInventory'
 import { useLocalList } from '../hooks/useLocalList'
+import { PartCode, SupplierCode } from '../components/shared/CodeName'
+import { formatPartCode, partLabel, supplierCode, NO_SUPPLIER_CODE } from '../utils/codeLabels'
+import { formatSupplierNumber } from '../utils/supplierNumber'
 import { useListState, useServerList, fetchAllListRows } from '../hooks/useServerList'
 import { useWorkshopLocations } from '../hooks/useWorkshopLocations'
 import { AUDIT_REASON_LABELS } from '../hooks/useStockAudits'
@@ -142,13 +145,18 @@ const PARTS_OPTIONS = {
         quantity_in_stock: p => Number(p.quantity_in_stock ?? 0),
         scrap_default: scrapDefaultValue,
     },
-    search: p => [p.name, p.part_number],
+    search: p => [formatPartCode(p.part_code), p.name, p.part_number],
 }
 
 /** The columns both stock tables share; `stockColumns` go between the companies and the scrap default. */
 function partColumns({ stockColumns, onEdit, selectColumn }) {
     return [
         ...(selectColumn ? [selectColumn] : []),
+        // The part's own code (MAIN-196); Part Number is the maker's.
+        {
+            key: 'part_code', label: 'Code', sortKey: 'part_code', filter: 'values', formatValue: formatPartCode,
+            render: p => <PartCode code={p.part_code} />,
+        },
         {
             key: 'name', label: 'Part Name', sortKey: 'name',
             render: p => <span className="font-medium text-gray-900">{p.name}</span>,
@@ -242,7 +250,7 @@ function LocationPartsTable({ location, locations, canMove }) {
                 disabled={p.quantity_here <= 0}
                 className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:opacity-30"
                 title={p.quantity_here <= 0 ? 'None held at this workshop' : undefined}
-                aria-label={`Select ${p.name}`}
+                aria-label={`Select ${partLabel(p.name, p.part_code)}`}
             />
         ),
     } : null
@@ -265,7 +273,7 @@ function LocationPartsTable({ location, locations, canMove }) {
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap gap-2 items-center">
-                <ListSearch list={local.list} placeholder="Search by part name or part number…" />
+                <ListSearch list={local.list} placeholder="Search by PRT code, part name or part number…" />
             </div>
 
             {/* Selection action bar */}
@@ -342,7 +350,7 @@ function AllLocationsTable() {
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap gap-2 items-center">
-                <ListSearch list={local.list} placeholder="Search by part name or part number…" />
+                <ListSearch list={local.list} placeholder="Search by PRT code, part name or part number…" />
             </div>
             <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
             <DataTable
@@ -438,6 +446,7 @@ function InvoiceDetails({ invoice }) {
                 <table className="w-full text-xs">
                     <thead>
                         <tr className="text-gray-500">
+                            <th className="text-left pb-1 font-medium">Code</th>
                             <th className="text-left pb-1 font-medium">Part</th>
                             <th className="text-left pb-1 font-medium">Part No.</th>
                             <th className="text-right pb-1 font-medium">Qty</th>
@@ -451,6 +460,7 @@ function InvoiceDetails({ invoice }) {
                     <tbody className="divide-y divide-gray-200">
                         {items?.map(item => (
                             <tr key={item.id}>
+                                <td className="py-1.5 pr-4"><PartCode code={item.part?.part_code} /></td>
                                 <td className="py-1.5 pr-4 text-gray-700">{item.part?.name}</td>
                                 <td className="py-1.5 pr-4 text-gray-400 font-mono">{item.part?.part_number || '—'}</td>
                                 <td className="py-1.5 text-right text-gray-700">{item.quantity}</td>
@@ -492,11 +502,13 @@ const PURCHASE_DEFAULTS = { sort: 'invoice_date', dir: 'desc' }
 const PURCHASE_OPTIONS = {
     fields: {
         supplier: inv => inv.supplier_name,
+        // No supplier record (typed before MAIN-128) → NA (MAIN-196).
+        supplier_code: inv => (inv.supplier_id ? inv.supplier?.supplier_number ?? null : null),
         workshop: inv => inv.location?.name,
         total_amount: inv => (inv.total_amount === null || inv.total_amount === undefined ? null : Number(inv.total_amount)),
         recorded_by: inv => inv.created_by_user?.name,
     },
-    search: inv => [formatPurchaseNumber(inv.purchase_number), inv.invoice_number, inv.supplier_name],
+    search: inv => [formatPurchaseNumber(inv.purchase_number), inv.invoice_number, supplierCode(inv.supplier?.supplier_number), inv.supplier_name],
 }
 
 function PurchaseHistory() {
@@ -545,6 +557,11 @@ function PurchaseHistory() {
             key: 'invoice_date', label: 'Date', sortKey: 'invoice_date', filter: 'date',
             formatValue: v => formatDate(v),
             render: inv => <span className="text-gray-700">{inv.invoice_date ? formatDate(inv.invoice_date) : '—'}</span>,
+        },
+        {
+            key: 'supplier_code', label: 'Code', sortKey: 'supplier_code', filter: 'values',
+            formatValue: formatSupplierNumber, blankLabel: NO_SUPPLIER_CODE,
+            render: inv => <SupplierCode name={inv.supplier_name} number={inv.supplier?.supplier_number} />,
         },
         {
             key: 'supplier', label: 'Supplier', sortKey: 'supplier', filter: 'values',
@@ -602,7 +619,7 @@ function PurchaseHistory() {
             const invoiceMap = new Map(shown.map(inv => [inv.id, inv]))
             const allItems = await fetchAllRows(() => supabase
                 .from('purchase_invoice_items')
-                .select('id, invoice_id, quantity, unit_price, gst_rate, discount_amount, line_total, part:parts(name, part_number, unit)')
+                .select('id, invoice_id, quantity, unit_price, gst_rate, discount_amount, line_total, part:parts(part_code, name, part_number, unit)')
                 .order('id'))
             const order = new Map(shown.map((inv, i) => [inv.id, i]))
             const items = allItems
@@ -619,8 +636,10 @@ function PurchaseHistory() {
                     'PI No.': formatPurchaseNumber(inv.purchase_number),
                     'Invoice #': inv.invoice_number ?? '',
                     'Date': inv.invoice_date ? formatDate(inv.invoice_date) : '',
+                    'Supplier Code': supplierCode(inv.supplier?.supplier_number),
                     'Supplier': inv.supplier_name ?? '',
                     'Workshop': inv.location?.name ?? '',
+                    'Part Code': formatPartCode(item.part?.part_code) ?? '',
                     'Part Name': item.part?.name ?? '',
                     'Part Number': item.part?.part_number ?? '',
                     'Unit': item.part?.unit ?? '',
@@ -652,7 +671,7 @@ function PurchaseHistory() {
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap gap-2 items-center">
-                <ListSearch list={local.list} placeholder="Search PI no., invoice # or supplier…" />
+                <ListSearch list={local.list} placeholder="Search PI no., invoice #, supplier or SUP code…" />
                 <button
                     onClick={handleExport}
                     disabled={exporting || local.all.length === 0}
@@ -703,6 +722,11 @@ const CONSUMPTION_COLUMNS = [
         key: 'created_at', label: 'Date Used', sortKey: 'created_at', filter: 'date', filterKey: 'used_on',
         formatValue: v => formatDate(v),
         render: r => <span className="text-gray-500 text-xs">{r.created_at ? formatDateTime(r.created_at) : '—'}</span>,
+    },
+    // The part's code (MAIN-196); the search box finds it too ("PRT-57").
+    {
+        key: 'part_code', label: 'Code', sortKey: 'part_code', filter: 'values', formatValue: formatPartCode,
+        render: r => <PartCode code={r.part_code} />,
     },
     {
         key: 'part_name', label: 'Part', sortKey: 'part_name', filter: 'values',
@@ -805,6 +829,7 @@ function ConsumptionHistory() {
             const exportRows = all.map(row => ({
                 'Date Used': row.created_at ? formatDateTime(row.created_at) : '',
                 'Source': SOURCE_LABELS[row.source] ?? row.source,
+                'Part Code': formatPartCode(row.part_code) ?? '',
                 'Part Name': row.part_name ?? '',
                 'Part Number': row.part_number ?? '',
                 'Unit': row.unit ?? '',
@@ -832,7 +857,7 @@ function ConsumptionHistory() {
         <div className="space-y-4">
             <div className="flex flex-wrap gap-2 items-center">
                 <DateRangeFilter dateRange={{ start: list.state.from, end: list.state.to }} onDateRangeChange={list.setDateRange} />
-                <ListSearch list={list} placeholder="Search part, vehicle, mechanic, JC or AUD number…" />
+                <ListSearch list={list} placeholder="Search part, PRT code, vehicle, mechanic, JC or AUD number…" />
                 <button
                     onClick={handleExport}
                     disabled={exporting || total === 0}

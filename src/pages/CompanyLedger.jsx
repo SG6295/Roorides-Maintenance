@@ -19,6 +19,9 @@ import { exportCompanyLedger } from '../utils/companyLedgerExport'
 import { isActiveFilter } from '../utils/listQuery'
 import { todayLocal } from '../utils/datetime'
 import { fmtMoney, fmtDate, fmtDateTime } from '../components/outsource-invoices/format'
+import { SupplierCode } from '../components/shared/CodeName'
+import { NO_SUPPLIER_CODE } from '../utils/codeLabels'
+import { formatSupplierNumber } from '../utils/supplierNumber'
 
 // Oldest first, as recorded; no date range until one is chosen (MAIN-186).
 const LEDGER_DEFAULTS = Object.freeze({ sort: 'order', dir: 'asc', from: '', to: '' })
@@ -32,6 +35,10 @@ const LIST_OPTIONS = {
         gst_status: l => (isAdjustment(l) ? null : l.gst_status),
         amount: l => lineAmount(l),
         gst: l => (isAdjustment(l) || l.gst == null ? null : Number(l.gst)),
+        // MAIN-196: the supplier's code; NA for a purchase with only a typed supplier,
+        // blank for a line with no supplier (sales, transfers, adjustments).
+        supplier_code: l => (l.detail?.supplier_number != null ? Number(l.detail.supplier_number)
+            : l.detail?.supplier ? NO_SUPPLIER_CODE : null),
     },
     dateField: entryIstDay,
 }
@@ -102,6 +109,14 @@ function Ledger({ company }) {
                     onReverse={canWrite && l.kind === 'adjustment' ? () => setDialog({ type: 'reverse', line: l }) : null}
                 />
             ),
+        },
+        {
+            key: 'supplier_code', label: 'Supplier code', filter: 'values', blankLabel: '—',
+            formatValue: v => (v === NO_SUPPLIER_CODE ? v : formatSupplierNumber(v)),
+            cellClassName: 'whitespace-nowrap align-top',
+            render: l => (l.detail?.supplier
+                ? <SupplierCode name={l.detail.supplier} number={l.detail.supplier_number} />
+                : <span className="text-gray-300">—</span>),
         },
         {
             key: 'amount', label: 'Amount', filter: 'number', align: 'right', formatValue: v => fmtMoney(v),
@@ -244,7 +259,7 @@ function Ledger({ company }) {
                                     className="min-h-[44px] border border-gray-300 rounded-lg px-2 focus:outline-none focus:ring-2 focus:ring-blue-500" />
                                 </span>
                             </div>
-                            <ListSearch list={list} placeholder="Search invoice no, supplier, vehicle, PI-, MVI-, job card…" />
+                            <ListSearch list={list} placeholder="Search invoice no, supplier, SUP or PRT code, vehicle, PI-, MVI-, job card…" />
                         </div>
 
                         <ActiveFilters

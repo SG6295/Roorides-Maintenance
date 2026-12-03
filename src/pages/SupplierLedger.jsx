@@ -17,6 +17,7 @@ import { companyLabel } from '../constants/vehicleCompanies'
 import { invoicesHref } from '../utils/invoiceList'
 import { useLocalList } from '../hooks/useLocalList'
 import DataTable, { ActiveFilters, ListSearch } from '../components/shared/table/DataTable'
+import { Code } from '../components/shared/CodeName'
 
 // The statuses get_supplier_balances counts as awaiting acceptance, so the Invoices link
 // lists exactly the invoices the sentence counts.
@@ -104,6 +105,11 @@ function Ledger({ company }) {
     }
 
     const columns = [
+        // The supplier's code in a column of its own (MAIN-196).
+        {
+            key: 'supplier_number', label: 'Code', sortKey: 'supplier_number', filter: 'values', formatValue: formatSupplierNumber,
+            render: r => <Code>{formatSupplierNumber(r.supplier_number)}</Code>,
+        },
         {
             key: 'entity', label: 'Supplier', sortKey: 'entity',
             render: r => (
@@ -111,7 +117,6 @@ function Ledger({ company }) {
                     <Link to={supplierLedgerPath(r.supplier_number, company)} className="font-semibold text-blue-600 hover:underline">
                         {r.entity_name}
                     </Link>
-                    <span className="ml-1.5 text-xs text-gray-500">{formatSupplierNumber(r.supplier_number)}</span>
                     {r.awaiting_acceptance > 0 && (
                         <span className="block text-xs text-gray-500">
                             {r.awaiting_acceptance} invoice{r.awaiting_acceptance === 1 ? '' : 's'} awaiting acceptance
@@ -190,7 +195,7 @@ function Ledger({ company }) {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
-                    <ListSearch list={list} placeholder="Search supplier or SUP no.…" />
+                    <ListSearch list={list} placeholder="Search supplier or SUP code…" />
                     <div className="flex gap-1.5">
                         {SHORTCUTS.map(sc => (
                             <button

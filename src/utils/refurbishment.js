@@ -1,5 +1,6 @@
 import { invoiceTotal } from '../lib/invoiceDiscount'
 import { toPaise } from './settlement'
+import { partLabel } from './codeLabels'
 
 /**
  * Line rules for recording a refurbishment (MAIN-123). The database enforces these too;
@@ -59,7 +60,7 @@ export function scrapTransfers(lines, scrapById, billedTo) {
         .map(l => {
             const scrap = scrapById[l.scrap_id]
             return {
-                part: scrap.part_name_snapshot,
+                part: partLabel(scrap.part_name_snapshot, scrap.part_code),
                 quantity: Number(l.quantity),
                 unit: scrap.unit_snapshot,
                 from: scrap.company,
@@ -93,14 +94,14 @@ export function refurbishmentLinesError(lines, scrapById, billedTo) {
         const scrap = line.notFound ? null : scrapById[line.scrap_id]
         if (!line.notFound && !scrap) return 'One of those scrap items is no longer in storage. Choose it again.'
         if (scrap && quantity > Number(scrap.quantity_snapshot)) {
-            return `Only ${Number(scrap.quantity_snapshot)} ${scrap.unit_snapshot} of "${scrap.part_name_snapshot}" is in scrap.`
+            return `Only ${Number(scrap.quantity_snapshot)} ${scrap.unit_snapshot} of "${partLabel(scrap.part_name_snapshot, scrap.part_code)}" is in scrap.`
         }
 
         if (line.unit_price === '' || !(Number(line.unit_price) >= 0)) return 'Enter a unit price for every line.'
 
         if (isScrapTransfer(scrap, billedTo)) {
             const problem = transferValueError(line, scrap)
-            if (problem) return `"${scrap.part_name_snapshot}": ${problem}`
+            if (problem) return `"${partLabel(scrap.part_name_snapshot, scrap.part_code)}": ${problem}`
         }
     }
 

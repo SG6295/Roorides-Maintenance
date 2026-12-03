@@ -6,6 +6,7 @@ import { ChevronDownIcon, ChevronUpIcon, ArrowDownTrayIcon } from '@heroicons/re
 import { useScrapWriteoffs, useScrapWriteoffItems } from '../../hooks/useScrap'
 import { useLocalList } from '../../hooks/useLocalList'
 import DataTable, { ActiveFilters, ListSearch } from '../shared/table/DataTable'
+import { PartName } from '../shared/CodeName'
 
 const REASON_LABEL = {
     lost:                   'Lost',
@@ -66,7 +67,7 @@ function WriteoffDetails({ writeoff }) {
                         <tbody className="divide-y divide-gray-100">
                             {items.map(item => (
                                 <tr key={item.id}>
-                                    <td className="px-3 py-2 text-gray-800">{item.part_name_snapshot}</td>
+                                    <td className="px-3 py-2 text-gray-800"><PartName name={item.part_name_snapshot} code={item.scrap?.part_code} /></td>
                                     <td className="px-3 py-2 text-right text-gray-700">{item.quantity_snapshot}</td>
                                     <td className="px-3 py-2 text-gray-500">{item.unit_snapshot}</td>
                                 </tr>

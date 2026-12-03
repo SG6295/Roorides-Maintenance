@@ -23,6 +23,7 @@ import {
     distributeTotalDiscount,
 } from '../../lib/invoiceDiscount'
 import { gstRateOptions } from '../../constants/gstRates'
+import { partLabel } from '../../utils/codeLabels'
 
 const NEW_PART_SENTINEL = '__NEW__'
 // Line-item columns. Qty needs more than a 12th of the row so 2-decimal
@@ -307,9 +308,9 @@ export default function PurchaseModal({ onClose }) {
                                                         onChange={val => handlePartSelect(i, val)}
                                                         options={parts.map(p => ({
                                                             value: p.id,
-                                                            label: `${p.name}${p.part_number ? ` (${p.part_number})` : ''} · ${p.unit}`,
+                                                            label: `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''} · ${p.unit}`,
                                                         }))}
-                                                        placeholder="Select part…"
+                                                        placeholder="Select part or type its PRT code…"
                                                         showAllOnFocus={true}
                                                         pinnedOption={{ value: NEW_PART_SENTINEL, label: '+ Create new part…' }}
                                                     />

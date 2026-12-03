@@ -52,6 +52,7 @@ describe('isDuplicatePartNameError', () => {
 describe('duplicatePartMessage', () => {
     it('names the existing part', () => {
         expect(duplicatePartMessage({ name: 'Terminal spray ' })).toBe("Already in the catalog as 'Terminal spray' — use that one")
+        expect(duplicatePartMessage({ name: 'Terminal spray', part_code: 57 })).toBe("Already in the catalog as 'PRT-57 · Terminal spray' — use that one")
         expect(duplicatePartMessage(null)).toBe('Already in the catalog — use that one')
     })
 })

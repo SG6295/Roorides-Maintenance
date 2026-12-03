@@ -36,6 +36,8 @@ import { lineAmount, linesSummary } from '../utils/batchSplit'
 import { BATCH_WORK_TYPES, OTHER_WORK_TYPE, workTypeLabel } from '../constants/batchWorkTypes'
 import { isLockedByFinance, isRejectedInvoice } from '../constants/outsourceInvoices'
 import { useToast } from '../hooks/useFeedback'
+import { supplierLabel } from '../utils/codeLabels'
+import { SupplierName } from '../components/shared/CodeName'
 
 const EXEC_ROLES = ['maintenance_exec', 'super_admin']
 
@@ -294,9 +296,9 @@ function BatchForm({ batch }) {
                 <SearchableSelect
                     value={supplierId}
                     onChange={setSupplierId}
-                    options={suppliers.map(s => ({ value: s.id, label: s.entity_name }))}
+                    options={suppliers.map(s => ({ value: s.id, label: supplierLabel(s.entity_name, s.supplier_number) }))}
                     showAllOnFocus
-                    placeholder="Search suppliers..."
+                    placeholder="Search supplier or SUP code…"
                     error={showErrors && errors.supplier}
                 />
                 {showErrors && errors.supplier && <p className="text-xs text-red-600 mt-0.5">{errors.supplier}</p>}
@@ -787,7 +789,7 @@ function BatchReadOnly({ batch, lockedByFinance, canRestore }) {
                 <div className="flex flex-wrap gap-x-10 gap-y-3">
                     <div>
                         <p className="text-xs text-gray-500 mb-0.5">Vendor</p>
-                        <p className="text-sm font-medium text-gray-900">{batch.supplier?.entity_name || '—'}</p>
+                        <p className="text-sm font-medium text-gray-900">{batch.supplier ? <SupplierName name={batch.supplier.entity_name} number={batch.supplier.supplier_number} /> : '—'}</p>
                     </div>
                     <div>
                         <p className="text-xs text-gray-500 mb-0.5">Billed to</p>

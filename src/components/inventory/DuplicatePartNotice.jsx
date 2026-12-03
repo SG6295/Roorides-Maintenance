@@ -1,4 +1,5 @@
 import { duplicatePartMessage } from '../../utils/partName'
+import { partLabel } from '../../utils/codeLabels'
 
 /**
  * Shown when a typed part name is already in the catalog (MAIN-148). `onUse` picks the
@@ -14,7 +15,7 @@ export default function DuplicatePartNotice({ part, onUse }) {
                     onClick={() => onUse(part)}
                     className="ml-2 font-medium text-blue-700 underline hover:text-blue-800"
                 >
-                    Use '{part.name.trim()}'
+                    Use '{partLabel(part.name.trim(), part.part_code)}'
                 </button>
             )}
         </div>

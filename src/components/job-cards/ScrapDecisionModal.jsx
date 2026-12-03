@@ -15,6 +15,8 @@ import {
     isDefaultEligibleReason,
 } from '../../constants/scrapExclusion'
 import CustomSelect from '../shared/CustomSelect'
+import { partLabel } from '../../utils/codeLabels'
+import { PartName } from '../shared/CodeName'
 
 const OUTSOURCE_DISPOSITION_OPTIONS = [
     { value: 'returned_to_nvs',                  label: 'Returned to NVS' },
@@ -44,11 +46,11 @@ function defaultOfferFor(ip, decision, isPermanent) {
         const alreadyStored = part.default_exclude_from_scrap
             && part.default_exclusion_reason === decision.exclusionReason
         if (alreadyStored) return null
-        return { partId: part.id, partName: part.name, kind: 'set', reason: decision.exclusionReason }
+        return { partId: part.id, partName: partLabel(part.name, part.part_code), kind: 'set', reason: decision.exclusionReason }
     }
 
     if (decision.action === 'scrap' && part.default_exclude_from_scrap) {
-        return { partId: part.id, partName: part.name, kind: 'clear', reason: null }
+        return { partId: part.id, partName: partLabel(part.name, part.part_code), kind: 'clear', reason: null }
     }
 
     return null
@@ -369,7 +371,7 @@ export default function ScrapDecisionModal({ jobCard, invoicePending = false, on
                                         <div key={ip.id} className="rounded-lg bg-gray-50 border border-gray-200 px-3 py-2">
                                             <div className="flex items-center gap-2 flex-wrap">
                                                 <p className="text-sm font-medium text-gray-800">
-                                                    {ip.part?.name ?? 'Unknown part'} &times; {ip.quantity_used} {ip.part?.unit ?? ''}
+                                                    {ip.part ? <PartName name={ip.part.name} code={ip.part.part_code} /> : 'Unknown part'} &times; {ip.quantity_used} {ip.part?.unit ?? ''}
                                                 </p>
                                                 <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-700">
                                                     Excluded — {exclusionReasonLabel(d.exclusionReason)}
@@ -400,7 +402,7 @@ export default function ScrapDecisionModal({ jobCard, invoicePending = false, on
                                         {/* Part label */}
                                         <div className="flex items-center gap-2 flex-wrap">
                                             <p className="text-sm font-medium text-gray-800">
-                                                {ip.part?.name ?? 'Unknown part'} &times; {ip.quantity_used} {ip.part?.unit ?? ''}
+                                                {ip.part ? <PartName name={ip.part.name} code={ip.part.part_code} /> : 'Unknown part'} &times; {ip.quantity_used} {ip.part?.unit ?? ''}
                                             </p>
                                             {isPermanent && (
                                                 <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-700">

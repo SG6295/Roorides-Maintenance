@@ -10,7 +10,7 @@ import {
 const purchase = {
     kind: 'purchase', entry_at: '2026-11-20T06:00:00+00:00', doc_date: '2026-11-18',
     spend: 1180, owed: 0, gst: 180, gst_status: 'claimed',
-    detail: { purchase_number: 257, invoice_no: 'INV-9', supplier: 'Sri Ram Auto', finance_status: 'GST reconciled & closed' },
+    detail: { purchase_number: 257, invoice_no: 'INV-9', supplier: 'Sri Ram Auto', supplier_number: 4, finance_status: 'GST reconciled & closed' },
 }
 const oldPurchase = {
     kind: 'purchase', entry_at: '2026-03-01 10:00:00', doc_date: '2026-03-01',
@@ -20,12 +20,12 @@ const oldPurchase = {
 const jobCard = {
     kind: 'job_card', entry_at: '2026-11-21T06:00:00+00:00', doc_date: '2026-11-19',
     spend: 4500, owed: 0, gst: null, gst_status: 'not_reconciled',
-    detail: { invoice_no: 'A-77', supplier: 'HKGN', job_card_number: 3412, vehicle: 'KA51AL5240' },
+    detail: { invoice_no: 'A-77', supplier: 'HKGN', supplier_number: 7, job_card_number: 3412, vehicle: 'KA51AL5240' },
 }
 const mvi = {
     kind: 'multi_vehicle', entry_at: '2026-11-22T06:00:00+00:00', doc_date: '2026-11-22',
     spend: 300, owed: 0, gst: null, gst_status: 'no_gst',
-    detail: { invoice_no: 'P-3', supplier: 'Puncher shop', batch_number: 3, vehicle_count: 2 },
+    detail: { invoice_no: 'P-3', supplier: 'Puncher shop', supplier_number: 9, batch_number: 3, vehicle_count: 2 },
 }
 const sold = {
     kind: 'vehicle_sold', entry_at: '2026-11-24T22:38:00+00:00', doc_date: '2026-11-25',
@@ -41,7 +41,7 @@ const bought = {
 describe('describeEntry', () => {
     it('links a purchase to its PI page and gives the bill date', () => {
         expect(describeEntry(purchase)).toEqual({
-            title: 'INV-9 · Sri Ram Auto',
+            title: 'INV-9 · SUP-4 · Sri Ram Auto',
             sub: 'Bill dated 18 Nov 2026',
             link: { to: '/inventory?tab=history&invoice=PI-257', label: 'PI-257' },
         })
@@ -49,6 +49,10 @@ describe('describeEntry', () => {
 
     it('says an old purchase never went to finance', () => {
         expect(describeEntry(oldPurchase).sub).toBe('Bill dated 01 Mar 2026 · Recorded before purchases went to finance')
+    })
+
+    it('gives a typed-only supplier the code NA (MAIN-196)', () => {
+        expect(describeEntry(oldPurchase).title).toBe('B-1 · NA · Lakshmi Tyres')
     })
 
     it('links a job card invoice to its job card', () => {
@@ -272,17 +276,17 @@ describe('backfilled and invoice transfers', () => {
             .toBe('KA51AL5680 · GST 18% included · Used before transfers were recorded')
     })
 
-    const detail = { invoice_no: 'B-77', supplier: 'HKGN', job_card_number: 1838, vehicle: 'KA51AJ3479', other_company: 'nvs_travels' }
+    const detail = { invoice_no: 'B-77', supplier: 'HKGN', supplier_number: 7, job_card_number: 1838, vehicle: 'KA51AJ3479', other_company: 'nvs_travels' }
     const invIn = { kind: 'invoice_transfer_in', entry_at: '2026-11-26T06:00:00+00:00', spend: 170, owed: -170, gst: null, gst_status: 'inter_company', detail }
     const invOut = { ...invIn, kind: 'invoice_transfer_out', spend: -170, owed: 170, detail: { ...detail, other_company: 'nvs_travel_solutions' } }
 
     it('reads the invoice, the other company and the job card', () => {
         const e = describeEntry(invIn, 'nvs_travel_solutions')
-        expect(e.title).toBe('Job card invoice B-77 · HKGN from NVS Travels')
+        expect(e.title).toBe('Job card invoice B-77 · SUP-7 · HKGN from NVS Travels')
         expect(e.sub).toBe('KA51AJ3479 · Billed to NVS Travels before go-live')
         expect(e.link).toEqual({ to: '/job-cards/1838', label: 'Job card 1838' })
         const out = describeEntry(invOut, 'nvs_travels')
-        expect(out.title).toBe('Job card invoice B-77 · HKGN to NVS Travel Solutions Pvt Ltd')
+        expect(out.title).toBe('Job card invoice B-77 · SUP-7 · HKGN to NVS Travel Solutions Pvt Ltd')
         expect(out.sub).toBe('KA51AJ3479 · Billed to NVS Travels before go-live')
     })
 

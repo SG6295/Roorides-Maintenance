@@ -70,9 +70,9 @@ describe('describeLine', () => {
 
 describe('describeAdvanceLine', () => {
     it('ties an advance to its invoice and supplier', () => {
-        const line = { kind: 'advance', invoice_no: 'E2E-1', due_date: '2026-11-01', detail: { supplier: 'Nidhi washing centre', approved: 1000, to_supplier: 500 } }
+        const line = { kind: 'advance', invoice_no: 'E2E-1', due_date: '2026-11-01', detail: { supplier: 'Nidhi washing centre', supplier_number: 3, approved: 1000, to_supplier: 500 } }
         expect(describeAdvanceLine(line)).toEqual({
-            title: 'Advance on E2E-1 · Nidhi washing centre',
+            title: 'Advance on E2E-1 · SUP-3 · Nidhi washing centre',
             sub: 'Reached finance 01 Nov 2026 · approved ₹1,000.00, ₹500.00 to the supplier',
         })
     })

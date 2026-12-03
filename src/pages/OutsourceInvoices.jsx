@@ -214,7 +214,7 @@ function InvoiceList() {
                         />
                         </span>
                     </div>
-                    <ListSearch list={list} placeholder="Search invoice no, job card #, MVI-, PI-, vehicle, supplier…" />
+                    <ListSearch list={list} placeholder="Search invoice no, JC #, MVI-, PI-, vehicle, supplier, SUP-…" />
                     <div className="flex items-center gap-2 sm:ml-auto">
                         <ColumnsButton
                             columns={COLUMNS}

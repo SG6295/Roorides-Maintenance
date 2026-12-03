@@ -19,6 +19,7 @@ import { useApprovedSuppliers } from '../../hooks/useSuppliers'
 import { formatBatchNumber, batchPath } from '../../utils/batchNumber'
 import { formatPurchaseNumber, purchaseInvoicePath } from '../../utils/purchaseInvoice'
 import { todayLocal } from '../../utils/datetime'
+import { supplierLabel } from '../../utils/codeLabels'
 
 /**
  * Corrects and resubmits a rejected invoice (MAIN-120), from the Invoices list
@@ -46,9 +47,12 @@ export default function ResubmitInvoiceModal({ invoice, onClose }) {
     const purchase = invoice.purchase_invoice
     const refurbishment = purchase?.kind === 'refurbishment'
     const owner = batch ?? purchase ?? invoice.job_card
-    const currentSupplier = owner?.supplier ? { id: owner.supplier.id, name: owner.supplier.entity_name } : null
-    const supplierName = id => suppliers.find(s => s.id === id)?.entity_name
-        ?? (id === currentSupplier?.id ? currentSupplier.name : '')
+    const currentSupplier = owner?.supplier ? { id: owner.supplier.id, name: owner.supplier.entity_name, number: owner.supplier.supplier_number } : null
+    const supplierName = id => {
+        const s = suppliers.find(sp => sp.id === id)
+        if (s) return supplierLabel(s.entity_name, s.supplier_number)
+        return id === currentSupplier?.id ? supplierLabel(currentSupplier.name, currentSupplier.number) : ''
+    }
 
     const current = { supplierId, fileUrl, form }
     // A purchase's GST is on its lines; a job card or multi-vehicle invoice carries its

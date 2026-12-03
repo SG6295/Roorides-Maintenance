@@ -5,6 +5,9 @@ import { scrapTransferNote } from '../../utils/refurbishment'
 import { companyLabel } from '../../constants/vehicleCompanies'
 import { useLocalList } from '../../hooks/useLocalList'
 import DataTable, { ActiveFilters, ListSearch } from '../shared/table/DataTable'
+import { PartCode, PartName, SupplierCode, SupplierName } from '../shared/CodeName'
+import { formatPartCode, supplierCode, NO_SUPPLIER_CODE } from '../../utils/codeLabels'
+import { formatSupplierNumber } from '../../utils/supplierNumber'
 
 const rupees = n =>
     `₹${Number(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -17,6 +20,9 @@ const MISSING_SOURCE = 'Scrap source details missing'
 const OPTIONS = {
     fields: {
         refurbished_part: r => r.refurbished?.name,
+        part_code: r => r.refurbished?.part_code ?? null,
+        // No supplier record (typed before MAIN-128) → NA (MAIN-196).
+        supplier_code: r => r.line?.invoice?.supplier?.supplier_number ?? null,
         quantity: r => (r.quantity === null || r.quantity === undefined ? null : Number(r.quantity)),
         cost: r => (r.line?.line_total === null || r.line?.line_total === undefined ? null : Number(r.line.line_total)),
         invoice: r => r.line?.invoice?.invoice_number,
@@ -24,17 +30,24 @@ const OPTIONS = {
         source: r => (r.scrap_inventory_id ? scrapSourceLabel(r.scrap) : MISSING_SOURCE),
         recorded_on: r => istDayOf(r.created_at),
     },
-    search: r => [r.original?.name, r.refurbished?.name, r.line?.invoice?.invoice_number, r.line?.invoice?.supplier_name, r.comment],
+    search: r => [formatPartCode(r.original?.part_code), r.original?.name, formatPartCode(r.refurbished?.part_code), r.refurbished?.name,
+        r.line?.invoice?.invoice_number, r.line?.invoice ? supplierCode(r.line.invoice.supplier?.supplier_number) : null, r.line?.invoice?.supplier_name, r.comment],
 }
 
 const COLUMNS = [
+    // The refurbished part's code (MAIN-196); the original's is shown under its name.
+    {
+        key: 'part_code', label: 'Part Code', sortKey: 'part_code', filter: 'values', formatValue: formatPartCode,
+        cellClassName: 'align-top',
+        render: r => <PartCode code={r.refurbished?.part_code} />,
+    },
     {
         key: 'refurbished_part', label: 'Refurbished Part', sortKey: 'refurbished_part',
         cellClassName: 'align-top',
         render: r => (
             <>
                 <div className="font-medium text-gray-900">{r.refurbished?.name}</div>
-                <div className="text-xs text-gray-500">from {r.original?.name}</div>
+                <div className="text-xs text-gray-500">from <PartName name={r.original?.name} code={r.original?.part_code} /></div>
             </>
         ),
     },
@@ -66,11 +79,17 @@ const COLUMNS = [
                         <span className="text-gray-700">{invoice?.invoice_number}</span>
                     )}
                     <div className="text-xs text-gray-500">
-                        {invoice?.supplier_name} · {formatDate(invoice?.invoice_date)}
+                        <SupplierName name={invoice?.supplier_name} number={invoice?.supplier?.supplier_number} /> · {formatDate(invoice?.invoice_date)}
                     </div>
                 </>
             )
         },
+    },
+    {
+        key: 'supplier_code', label: 'Supplier Code', sortKey: 'supplier_code', filter: 'values',
+        formatValue: formatSupplierNumber, blankLabel: NO_SUPPLIER_CODE,
+        cellClassName: 'align-top',
+        render: r => <SupplierCode name={r.line?.invoice?.supplier_name} number={r.line?.invoice?.supplier?.supplier_number} />,
     },
     {
         key: 'workshop', label: 'Workshop', sortKey: 'workshop', filter: 'values',
@@ -115,7 +134,7 @@ export default function RefurbishmentHistoryTab() {
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap gap-2 items-center">
-                <ListSearch list={local.list} placeholder="Search part, invoice, vendor or comment…" />
+                <ListSearch list={local.list} placeholder="Search part, PRT or SUP code, invoice, vendor or comment…" />
             </div>
             <ActiveFilters list={local.list} columns={COLUMNS} defaults={local.defaults} />
             <DataTable

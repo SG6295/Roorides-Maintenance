@@ -9,6 +9,7 @@ import { formatBatchNumber } from './batchNumber'
 import { formatPurchaseNumber } from './purchaseInvoice'
 import { formatAs } from './datetime'
 import { toPaise } from './settlement'
+import { supplierCode } from './codeLabels'
 
 export const INVOICE_LIST_RPC = 'get_invoice_list'
 /** Every mutation that touches an invoice already refreshes ['outsource_invoices']. */
@@ -100,6 +101,7 @@ export function invoiceExportRows(rows) {
             'Company':            inv.company ? companyShortLabel(inv.company) : '',
             'Reference':          invoiceReference(inv),
             'Vehicle':            inv.vehicle ?? '',
+            'Supplier Code':      owner?.supplier ? supplierCode(owner.supplier.supplier_number) : '',
             'Supplier':           owner?.supplier?.entity_name ?? '',
             'Invoice No':         inv.invoice_no ?? '',
             'Invoice Link':       (inv.purchase_invoice ? inv.purchase_invoice.invoice_file_url : owner?.invoice_url) ?? '',

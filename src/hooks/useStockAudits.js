@@ -144,7 +144,7 @@ export function useStockAuditItems(auditId) {
                 .from('stock_audit_items')
                 .select(`
                     *,
-                    part:parts(default_exclude_from_scrap),
+                    part:parts(part_code, default_exclude_from_scrap),
                     reason_lines:stock_audit_item_reasons(
                         id, quantity, reason, notes, sort_order,
                         scrap:scrap_inventory(id)

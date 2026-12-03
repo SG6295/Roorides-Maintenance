@@ -6,7 +6,7 @@ import {
 import { companyLabel } from '../../constants/vehicleCompanies'
 
 const scrapById = {
-    s1: { quantity_snapshot: 4, unit_snapshot: 'pcs', part_name_snapshot: 'Alternator' },
+    s1: { quantity_snapshot: 4, unit_snapshot: 'pcs', part_name_snapshot: 'Alternator', part_code: 12 },
 }
 
 const fromScrap = over => ({
@@ -31,7 +31,7 @@ describe('refurbishmentLinesError', () => {
     })
 
     it('refuses more than is in scrap', () => {
-        expect(refurbishmentLinesError([fromScrap({ quantity: '5' })], scrapById)).toMatch(/Only 4 pcs of "Alternator"/)
+        expect(refurbishmentLinesError([fromScrap({ quantity: '5' })], scrapById)).toMatch(/Only 4 pcs of "PRT-12 · Alternator"/)
     })
 
     it('needs a typed quantity above zero', () => {
@@ -174,7 +174,7 @@ describe('scrap transfers', () => {
             { part: 'Battery Cable', quantity: 2, unit: 'pcs', from: 'nvs_travels', paise: 54002 },
         ])
         expect(scrapTransfers(lines, byId, 'nvs_travels')).toEqual([
-            { part: 'Alternator', quantity: 2, unit: 'pcs', from: 'nvs_travel_solutions', paise: 0 },
+            { part: 'PRT-12 · Alternator', quantity: 2, unit: 'pcs', from: 'nvs_travel_solutions', paise: 0 },
         ])
     })
 

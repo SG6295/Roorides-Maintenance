@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx'
 import { describeLine, describeAdvanceLine, invoiceOwner, LINE_TAGS } from './supplierLedger'
 import { formatAs } from './datetime'
 import { companyShortLabel } from '../constants/vehicleCompanies'
+import { formatSupplierNumber } from './supplierNumber'
 
 /**
  * Supplier ledger exports (MAIN-119), built from what the page already holds so the
@@ -12,6 +13,7 @@ const co = company => safe(companyShortLabel(company))
 
 export function exportSupplierBalances(rows, { company, thisRun, nextRun, today }) {
     const sheet = rows.map(r => ({
+        'Code':                         formatSupplierNumber(r.supplier_number),
         'Supplier':                     r.entity_name,
         'Credit days':                  r.credit_days ?? 0,
         'Outstanding':                  r.outstanding,

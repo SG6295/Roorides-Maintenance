@@ -2,6 +2,7 @@ import { formatBatchNumber } from './batchNumber'
 import { formatPurchaseNumber } from './purchaseInvoice'
 import { formatDate, formatAs } from './datetime'
 import { personName } from '../constants/supplierLedger'
+import { supplierLabel } from './codeLabels'
 
 /**
  * How ledger lines read (MAIN-119). Supplier lines come from get_supplier_statement
@@ -185,7 +186,7 @@ export function describeAdvanceLine(line) {
         case 'advance': {
             const status = paidStatus(d, line.amount, ['Not repaid', 'Part repaid', 'Repaid'])
             return {
-                title: `Advance on ${line.invoice_no || 'invoice'} · ${d.supplier ?? ''}`,
+                title: `Advance on ${line.invoice_no || 'invoice'} · ${supplierLabel(d.supplier, d.supplier_number) ?? ''}`,
                 sub: `Reached finance ${formatDate(line.due_date)} · approved ${rupees(d.approved)}, ${rupees(d.to_supplier)} to the supplier`,
                 ...(status && { status }),
             }

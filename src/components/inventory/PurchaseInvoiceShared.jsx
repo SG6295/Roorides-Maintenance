@@ -5,6 +5,7 @@ import SupplierPicker from '../suppliers/SupplierPicker'
 import InvoiceDetailsFields, { InvoiceDetailsReadOnly } from '../outsource-invoices/InvoiceDetailsFields'
 import { financeStatusColor } from '../outsource-invoices/format'
 import { formatPurchaseNumber } from '../../utils/purchaseInvoice'
+import { SupplierName } from '../shared/CodeName'
 
 /**
  * The pieces the purchase and refurbishment forms share (MAIN-130), driven by
@@ -140,14 +141,14 @@ export function PurchaseInvoiceFields({ form, workshop }) {
                         <SupplierPicker
                             value={header.supplier_id}
                             onChange={id => setHeader(p => ({ ...p, supplier_id: id }))}
-                            current={invoice.supplier_id ? { id: invoice.supplier_id, name: invoice.supplier_name } : null}
+                            current={invoice.supplier_id ? { id: invoice.supplier_id, name: invoice.supplier_name, number: invoice.supplier?.supplier_number } : null}
                             disabled={frozen}
                         />
                         {/* Recorded before suppliers came from the list (MAIN-128): the typed
                             name stays as it is unless a supplier is chosen. */}
                         {!invoice.supplier_id && !header.supplier_id && (
                             <p className="text-xs text-gray-500 mt-1">
-                                Recorded as "{invoice.supplier_name}", not linked to a supplier. You can leave it or choose one.
+                                Recorded as "<SupplierName name={invoice.supplier_name} number={null} />", not linked to a supplier. You can leave it or choose one.
                             </p>
                         )}
                     </div>

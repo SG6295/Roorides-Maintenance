@@ -124,7 +124,7 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
 
                             <div className="text-xs text-gray-500 space-y-1">
                                 <p>Every printed row needs a number in <span className="font-mono">counted_qty</span> — a blank row is rejected rather than treated as zero.</p>
-                                <p>Anything found on the shelf but not listed goes on the blank rows at the foot of the sheet: write the part number and the quantity.</p>
+                                <p>Anything found on the shelf but not listed goes on the blank rows at the foot of the sheet: write the part's code (e.g. PRT-57) or its name, Belongs to and the quantity.</p>
                             </div>
                         </div>
                     )}

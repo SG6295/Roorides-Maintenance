@@ -76,15 +76,15 @@ describe('companyLedgerStatementRows', () => {
     it('opens, lists every entry oldest first, and closes', () => {
         const body = rows.slice(tableAt + 1)
         expect(body[0][1]).toMatch(/^Opening balance/)
-        expect(body[0].slice(7)).toEqual([1000, 0])
+        expect(body[0].slice(8)).toEqual([1000, 0])
         expect(body.slice(1, -1).map(r => r[1])).toEqual(['Job card invoice', 'Vehicle sold', 'Reversed', 'Multi-vehicle invoice'])
         expect(body.at(-1)[1]).toMatch(/^Closing balance/)
-        expect(body.at(-1).slice(7)).toEqual([1800, 20000])
+        expect(body.at(-1).slice(8)).toEqual([1800, 20000])
     })
 
     it('marks a reversed reconciliation as adding nothing', () => {
         const reversed = rows.find(r => r[1] === 'Reversed')
-        expect(reversed[3]).toMatch(/adds nothing$/)
-        expect(reversed.slice(7)).toEqual([1500, 20000])
+        expect(reversed[4]).toMatch(/adds nothing$/)
+        expect(reversed.slice(8)).toEqual([1500, 20000])
     })
 })

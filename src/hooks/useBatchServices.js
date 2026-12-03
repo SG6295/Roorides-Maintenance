@@ -36,7 +36,7 @@ export function useBatchService(batchNumber) {
             const { data, error } = await supabase
                 .from('batch_services')
                 .select(`*,
-                    supplier:suppliers!supplier_id(id, entity_name),
+                    supplier:suppliers!supplier_id(id, supplier_number, entity_name),
                     vehicles:batch_service_vehicles(${LINE_COLUMNS}),
                     invoice:outsource_invoices(*)`)
                 .eq('batch_number', batchNumber)
@@ -144,7 +144,7 @@ export function useVehicleBatchServices(vehicleNumber) {
                 .select(`${LINE_COLUMNS},
                     batch:batch_services!batch_service_id(
                         id, batch_number, status, created_at,
-                        supplier:suppliers!supplier_id(entity_name),
+                        supplier:suppliers!supplier_id(supplier_number, entity_name),
                         invoice:outsource_invoices(invoice_no, date_of_activity)
                     )`)
                 .eq('vehicle_number', vehicleNumber)

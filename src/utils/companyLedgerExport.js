@@ -4,6 +4,7 @@ import {
 } from './companyLedger'
 import { companyLabel, companyShortLabel } from '../constants/vehicleCompanies'
 import { toDate } from './datetime'
+import { supplierCode } from './codeLabels'
 
 const IST = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -19,7 +20,7 @@ const istDateTime = v => {
 const dayLabel = iso => (iso ? IST_DAY.format(new Date(`${iso}T00:00:00Z`)) : '')
 
 export const STATEMENT_COLUMNS = [
-    'Entered (IST)', 'Type', 'Entry', 'Detail', 'Amount (incl. GST)', 'GST', 'GST status',
+    'Entered (IST)', 'Type', 'Entry', 'Supplier code', 'Detail', 'Amount (incl. GST)', 'GST', 'GST status',
     'Spent to date', 'Owed between companies',
 ]
 
@@ -37,7 +38,7 @@ export const STATEMENT_COLUMNS = [
 export function companyLedgerStatementRows(company, lines, { from = '', to = '', producedAt = new Date() } = {}) {
     const { opening, entries, closing } = companyLedgerStatement(lines, from, to)
     const owedNote = `Owed between companies: a positive figure means ${companyShortLabel(otherCompany(company))} owes ${companyShortLabel(company)}; negative, the other way round.`
-    const balanceRow = (label, totals) => ['', label, '', '', '', '', '', totals.spent, totals.owed]
+    const balanceRow = (label, totals) => ['', label, '', '', '', '', '', '', totals.spent, totals.owed]
 
     return [
         [`${companyLabel(company)} — company ledger statement`],
@@ -54,6 +55,7 @@ export function companyLedgerStatementRows(company, lines, { from = '', to = '',
                 istDateTime(l.entry_at),
                 ENTRY_TAGS[l.kind]?.label ?? l.kind,
                 [title, link?.label].filter(Boolean).join(' · '),
+                l.detail?.supplier ? supplierCode(l.detail.supplier_number) : '',  // MAIN-196
                 isVoided(l) ? `${sub} — adds nothing` : sub,
                 lineAmount(l),
                 adj ? '' : l.gst == null ? 'Not recorded' : Number(l.gst),  // a transfer's is signed
