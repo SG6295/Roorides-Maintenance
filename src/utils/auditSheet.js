@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx'
 import { STOCK_COMPANIES, companyLabel } from '../constants/vehicleCompanies'
+import { formatPartCode, parsePartCode, partLabel } from './codeLabels'
 
 /**
  * The stock-audit count sheet (MAIN-30).
@@ -15,11 +16,17 @@ import { STOCK_COMPANIES, companyLabel } from '../constants/vehicleCompanies'
  * Belongs to (MAIN-157): each company's stock at the workshop is counted on its own line,
  * so a part held by both is printed twice. A found row must say whose it is, and only the
  * two company names are accepted.
+ *
+ * Part code (MAIN-196): every printed row carries the part's PRT code, and a found row
+ * is matched on the code when one is written — then part number, then name. A code that
+ * points at a different part than the row's part_id, name or number is refused rather
+ * than guessed at.
  */
 
 export const SHEET_COLUMNS = [
     'audit_id',
     'part_id',
+    'part_code',
     'part_name',
     'part_number',
     'unit',
@@ -28,7 +35,7 @@ export const SHEET_COLUMNS = [
     'counted_qty',
 ]
 
-const COLUMN_WIDTHS = [38, 38, 34, 18, 8, 28, 12, 12]
+const COLUMN_WIDTHS = [38, 38, 10, 34, 18, 8, 28, 12, 12]
 
 /** The same line of an audit: one part, one company. */
 export const auditLineKey = (partId, company) => `${partId}|${company}`
@@ -50,6 +57,7 @@ export function buildCountSheet({ audit, items, locationName }) {
     const printed = items.map(item => [
         audit.id,
         item.part_id,
+        formatPartCode(item.part?.part_code) ?? '',
         item.part_name_snapshot,
         item.part_number_snapshot || '',
         item.unit_snapshot || '',
@@ -59,8 +67,9 @@ export function buildCountSheet({ audit, items, locationName }) {
     ])
 
     // Found rows carry the audit id so an upload can still tell which audit they belong
-    // to, and nothing else — the counter fills in part number, name, Belongs to and quantity.
-    const found = Array.from({ length: FOUND_ROW_COUNT }, () => [audit.id, '', '', '', '', '', '', ''])
+    // to, and nothing else — the counter fills in the code (or part number or name),
+    // Belongs to and quantity.
+    const found = Array.from({ length: FOUND_ROW_COUNT }, () => [audit.id, '', '', '', '', '', '', '', ''])
 
     const ws = XLSX.utils.aoa_to_sheet([header, ...printed, ...found])
     ws['!cols'] = COLUMN_WIDTHS.map(wch => ({ wch }))
@@ -141,6 +150,9 @@ export function validateCountSheet(rows, { audit, items, parts }) {
         parts.filter(p => p.part_number).map(p => [str(p.part_number).toLowerCase(), p])
     )
     const byName = new Map(parts.map(p => [str(p.name).toLowerCase(), p]))
+    const byCode = new Map(parts.filter(p => p.part_code != null).map(p => [Number(p.part_code), p]))
+    const partsById = new Map(parts.map(p => [p.id, p]))
+    const label = p => partLabel(p.name, p.part_code)
 
     // A sheet from a different audit is the one mistake worth stopping on before
     // looking at any row: every quantity on it would be measured against the wrong
@@ -162,12 +174,14 @@ export function validateCountSheet(rows, { audit, items, parts }) {
         const partId = str(rec.part_id)
         const partNumber = str(rec.part_number)
         const partName = str(rec.part_name)
+        const rawCode = str(rec.part_code)
+        const code = rawCode ? parsePartCode(rawCode) : null
         const rawCompany = str(rec.belongs_to)
         const rawCount = rec.counted_qty
 
         const isPrinted = !!partId && printedPartIds.has(partId)
         const untouchedFoundRow =
-            !partId && !partNumber && !partName && !rawCompany && str(rawCount) === ''
+            !partId && !rawCode && !partNumber && !partName && !rawCompany && str(rawCount) === ''
 
         if (untouchedFoundRow) return { ...rec, _skip: true, _errors: [] }
 
@@ -178,8 +192,8 @@ export function validateCountSheet(rows, { audit, items, parts }) {
             errors.push(`Belongs to "${rawCompany}" is not NVS Travels or NVS Travel Solutions Pvt Ltd`)
         }
 
-        // Resolve the part. Printed rows already know it; found rows are matched on part
-        // number first, then name.
+        // Resolve the part. Printed rows already know it; found rows are matched on the
+        // code when one is written (MAIN-196), else on part number, then name.
         let resolved = null
         let item = null
         if (isPrinted) {
@@ -187,15 +201,26 @@ export function validateCountSheet(rows, { audit, items, parts }) {
             if (company && !item) {
                 errors.push(`This line was printed for another company — write ${companyLabel(company)} stock on a blank row instead`)
             }
-            resolved = { id: partId, name: items.find(i => i.part_id === partId).part_name_snapshot }
+            const printedItem = items.find(i => i.part_id === partId)
+            resolved = { id: partId, name: printedItem.part_name_snapshot, part_code: printedItem.part?.part_code ?? partsById.get(partId)?.part_code }
+            if (rawCode && code !== Number(resolved.part_code)) {
+                errors.push(`Code "${rawCode}" is not this row's part (${label(resolved)}) — leave the printed code as it is`)
+            }
         } else if (partId) {
             errors.push('This part is not on this audit’s sheet')
         } else {
-            const match =
-                (partNumber && byNumber.get(partNumber.toLowerCase())) ||
-                (partName && byName.get(partName.toLowerCase())) ||
-                null
-            if (match) {
+            const byCodeMatch = code !== null ? byCode.get(code) ?? null : null
+            const byNumberMatch = partNumber ? byNumber.get(partNumber.toLowerCase()) ?? null : null
+            const byNameMatch = partName ? byName.get(partName.toLowerCase()) ?? null : null
+            const match = rawCode ? byCodeMatch : (byNumberMatch || byNameMatch)
+            const other = rawCode && byCodeMatch
+                ? [byNumberMatch, byNameMatch].find(p => p && p.id !== byCodeMatch.id)
+                : null
+            if (rawCode && !byCodeMatch) {
+                errors.push(`Code "${rawCode}" is not in the parts catalogue — check the code, or add the part under Parts Catalog first`)
+            } else if (other) {
+                errors.push(`Code ${formatPartCode(byCodeMatch.part_code)} is ${label(byCodeMatch)}, but the name or part number on this row is ${label(other)} — correct one of them`)
+            } else if (match) {
                 resolved = match
                 if (company && itemsByKey.has(auditLineKey(match.id, company))) {
                     errors.push('Already listed higher up the sheet for this company — write the count on that row instead')
@@ -236,7 +261,7 @@ export function validateCountSheet(rows, { audit, items, parts }) {
             _isFound: !isPrinted,
             _partId: resolved?.id ?? null,
             _company: company,
-            _partLabel: resolved?.name || partName || partNumber || '—',
+            _partLabel: resolved ? partLabel(resolved.name, resolved.part_code) : (rawCode || partName || partNumber || '—'),
             _systemQty: systemQty,
             _countedQty: Number.isFinite(qty) ? qty : null,
             _variance: Number.isFinite(qty) ? qty - systemQty : null,
@@ -248,7 +273,7 @@ export function validateCountSheet(rows, { audit, items, parts }) {
     // Every printed row has to come back. Anything absent was never counted.
     const missing = items
         .filter(i => !seen.has(auditLineKey(i.part_id, i.company)))
-        .map(i => `${i.part_name_snapshot} (${companyLabel(i.company)})`)
+        .map(i => `${partLabel(i.part_name_snapshot, i.part?.part_code)} (${companyLabel(i.company)})`)
 
     if (missing.length > 0) {
         fatal.push(

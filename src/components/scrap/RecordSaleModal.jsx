@@ -5,6 +5,7 @@ import { useScrapInventory, useRecordScrapDisposal } from '../../hooks/useScrap'
 import { logAuditEvent } from '../../utils/auditLogger'
 import { supabase } from '../../lib/supabase'
 import CustomSelect from '../shared/CustomSelect'
+import { PartName } from '../shared/CodeName'
 
 const PAYMENT_OPTIONS = [
     { value: 'cash',          label: 'Cash' },
@@ -338,7 +339,7 @@ export default function RecordSaleModal({ onClose }) {
                                                             className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                                                         />
                                                     </td>
-                                                    <td className="px-3 py-2 font-medium text-gray-900">{item.part_name_snapshot}</td>
+                                                    <td className="px-3 py-2 font-medium text-gray-900"><PartName name={item.part_name_snapshot} code={item.part_code} /></td>
                                                     <td className="px-3 py-2 text-right text-gray-600">{item.quantity_snapshot}</td>
                                                     <td className="px-3 py-2 text-gray-500">{item.unit_snapshot}</td>
                                                     <td className="px-3 py-2 text-gray-500 text-xs">{item.source_vehicle_number || '—'}</td>

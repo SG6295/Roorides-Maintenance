@@ -11,6 +11,8 @@ import { inr, inrExact, istDayOf, explainSplit } from '../../utils/maintenanceCo
 import { format, parseISO } from 'date-fns'
 import { usePagedRows } from '../../hooks/usePagedRows'
 import { Pagination } from '../shared/table/DataTable'
+import { partLabel, supplierLabel } from '../../utils/codeLabels'
+import { PartName, SupplierName } from '../shared/CodeName'
 
 const ACCEPTED = ['Accepted', 'GST reconciled & closed', 'GST not applicable & closed']
 
@@ -38,9 +40,9 @@ function jobCardRow(jc) {
     const spares = issues.flatMap(i => (i.issue_parts || []).map(p => ({ ...p, issueId: i.id })))
     const searchText = [
         ...issues.map(i => i.description),
-        ...spares.map(p => p.part?.name),
+        ...spares.map(p => p.part && partLabel(p.part.name, p.part.part_code)),
         ...issues.flatMap(i => (i.issue_labour || []).map(l => l.technician?.name)),
-        jc.supplier?.entity_name,
+        jc.supplier && supplierLabel(jc.supplier.entity_name, jc.supplier.supplier_number),
     ].filter(Boolean).join(' ').toLowerCase()
     return {
         kind: 'job_card',
@@ -59,7 +61,7 @@ function mviRow(line, awaiting) {
         key: line.id,
         day: one(b.invoice)?.date_of_activity ?? istDayOf(b.created_at),
         line, batch: b, awaiting,
-        searchText: [workTypeLabel(line), b.supplier?.entity_name].filter(Boolean).join(' ').toLowerCase(),
+        searchText: [workTypeLabel(line), b.supplier && supplierLabel(b.supplier.entity_name, b.supplier.supplier_number)].filter(Boolean).join(' ').toLowerCase(),
         categories: new Set([`Multi-vehicle: ${workTypeLabel(line)}`]),
     }
 }
@@ -114,7 +116,7 @@ export default function WorkHistoryTable({ jobCards, batchLines, period, awaitin
                             type="search"
                             value={search}
                             onChange={e => setSearch(e.target.value)}
-                            placeholder="Issue, part or technician"
+                            placeholder="Issue, part, PRT or SUP code, or technician"
                             className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm w-52"
                         />
                     </label>
@@ -187,7 +189,7 @@ function JobCardRow({ row }) {
             </td>
             <td className="px-2 py-3 leading-relaxed">
                 <div>{outsourced ? 'Outsourced' : 'In-house'}</div>
-                <div className="text-gray-600">{outsourced ? (jc.supplier?.entity_name || 'Vendor not set') : (jc.location?.name || '—')}</div>
+                <div className="text-gray-600">{outsourced ? (jc.supplier ? <SupplierName name={jc.supplier.entity_name} number={jc.supplier.supplier_number} /> : 'Vendor not set') : (jc.location?.name || '—')}</div>
             </td>
             <td className="px-2 py-3 text-xs leading-relaxed whitespace-nowrap">
                 <div>
@@ -249,7 +251,7 @@ function JobCardRow({ row }) {
                         return (
                             <div key={p.id} className="flex justify-between gap-3">
                                 <span>
-                                    {p.part?.name} · {qty.toLocaleString('en-IN')} {p.part?.unit}
+                                    <PartName name={p.part?.name} code={p.part?.part_code} /> · {qty.toLocaleString('en-IN')} {p.part?.unit}
                                     {unitCost != null && ` × ${inrExact(unitCost)}`}
                                     {p.transfer && p.transfer.status !== 'Reversed' && (
                                         <span className="block text-xs text-purple-800">Transferred from {companyShortLabel(p.transfer.from_company)}</span>
@@ -281,7 +283,7 @@ function MviRow({ row }) {
             <td className="px-2 py-3">{awaiting ? <Badge className="bg-amber-100 text-amber-900">Awaiting finance</Badge> : <Badge className="bg-green-100 text-green-800">Accepted</Badge>}</td>
             <td className="px-2 py-3 leading-relaxed">
                 <div>Multi-vehicle invoice</div>
-                <div className="text-gray-600">{batch.supplier?.entity_name || '—'}</div>
+                <div className="text-gray-600">{batch.supplier ? <SupplierName name={batch.supplier.entity_name} number={batch.supplier.supplier_number} /> : '—'}</div>
             </td>
             <td className="px-2 py-3 text-xs text-gray-500">No job card</td>
             <td className="px-2 py-3 leading-relaxed">

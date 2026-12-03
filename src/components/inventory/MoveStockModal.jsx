@@ -3,6 +3,7 @@ import { XMarkIcon, ArrowRightIcon, ExclamationTriangleIcon } from '@heroicons/r
 import CustomSelect from '../shared/CustomSelect'
 import { useTransferStock } from '../../hooks/useInventory'
 import { STOCK_COMPANIES } from '../../constants/vehicleCompanies'
+import { PartName } from '../shared/CodeName'
 
 /**
  * Move selected parts from one workshop to another. One company's stock moves at a time,
@@ -104,7 +105,7 @@ export default function MoveStockModal({ fromLocation, locations, parts, onClose
                             {lines.map(({ part, raw, available, invalid }) => (
                                 <tr key={part.id}>
                                     <td className="py-2 pr-2">
-                                        <div className="font-medium text-gray-900">{part.name}</div>
+                                        <div className="font-medium text-gray-900"><PartName name={part.name} code={part.part_code} /></div>
                                         {part.part_number && (
                                             <div className="text-xs text-gray-400 font-mono">{part.part_number}</div>
                                         )}

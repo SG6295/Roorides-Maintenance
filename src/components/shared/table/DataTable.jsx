@@ -214,7 +214,7 @@ export function ActiveFilters({ list, columns, defaults, extra = null }) {
                 const name = col?.label ?? key
                 return (
                     <button key={key} type="button" className={chip} onClick={() => list.setFilter(key, null)} aria-label={`Remove filter ${name}`}>
-                        {name}: {describeFilter(spec, col?.formatValue)}
+                        {name}: {describeFilter(spec, col?.formatValue, col?.blankLabel)}
                         <XMarkIcon className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                 )

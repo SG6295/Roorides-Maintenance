@@ -56,13 +56,13 @@ export function useVehicleWorkHistory(registration) {
                     id, job_card_number, created_at, completed_at, status, type, site, odometer,
                     value:job_card_value,
                     location:location_id(name),
-                    supplier:supplier_id(entity_name),
+                    supplier:supplier_id(supplier_number, entity_name),
                     invoice:outsource_invoices(invoice_no, approved_amount, finance_payment_status, date_of_activity),
                     issues(
                         id, description, category, status, labour_hours, created_at,
                         ticket:ticket_id(ticket_number),
                         issue_labour(id, hours, technician:technician_id(id, name, employee_id)),
-                        issue_parts(id, quantity_used, added_at, cost:spare_cost, transfer:spare_transfer, part:part_id(name, unit))
+                        issue_parts(id, quantity_used, added_at, cost:spare_cost, transfer:spare_transfer, part:part_id(part_code, name, unit))
                     )
                 `)
                 .eq('vehicle_number', registration)

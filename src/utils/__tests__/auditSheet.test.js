@@ -11,13 +11,13 @@ const items = [
     { part_id: 'p1', company: 'nvs_travel_solutions', part_name_snapshot: 'Alternator', system_qty: 2 },
 ]
 const parts = [
-    { id: 'p1', name: 'Alternator', part_number: 'ALT-1' },
-    { id: 'p2', name: 'Brake Pad', part_number: 'BP-9' },
+    { id: 'p1', part_code: 1, name: 'Alternator', part_number: 'ALT-1' },
+    { id: 'p2', part_code: 2, name: 'Brake Pad', part_number: 'BP-9' },
 ]
 
 // A sheet row in SHEET_COLUMNS order.
-const row = ({ partId = '', name = '', number = '', belongsTo = '', counted = '' }) =>
-    ['audit-1', partId, name, number, 'pcs', belongsTo, '', counted]
+const row = ({ partId = '', code = '', name = '', number = '', belongsTo = '', counted = '' }) =>
+    ['audit-1', partId, code, name, number, 'pcs', belongsTo, '', counted]
 const sheet = (...rows) => [SHEET_COLUMNS, ...rows]
 const printed = (belongsTo, counted) => row({ partId: 'p1', name: 'Alternator', belongsTo, counted })
 const both = [printed('NVS Travels', 5), printed('NVS Travel Solutions Pvt Ltd', 1)]
@@ -88,5 +88,43 @@ describe('validateCountSheet with Belongs to', () => {
             ['audit-1', 'p1', 'Alternator', '', 'pcs', 5, 5]]
         const { fatal } = validateCountSheet(old, { audit, items: [items[0]], parts })
         expect(fatal).toContain('That sheet has no Belongs to column. Download a fresh count sheet for this audit.')
+    })
+})
+
+describe('validateCountSheet with part codes (MAIN-196)', () => {
+    it('prints a Code column', () => {
+        expect(SHEET_COLUMNS.slice(0, 4)).toEqual(['audit_id', 'part_id', 'part_code', 'part_name'])
+    })
+
+    it('matches a found row on its code, whatever case it is written in', () => {
+        const found = row({ code: 'prt-2', belongsTo: 'NVS Travels', counted: 3 })
+        const { counts, records } = validateCountSheet(sheet(...both, found), { audit, items, parts })
+        expect(counts).toContainEqual({ part_id: 'p2', company: 'nvs_travels', counted_qty: 3 })
+        expect(records.at(-1)._partLabel).toBe('PRT-2 · Brake Pad')
+    })
+
+    it('prefers the code to a name for another part, and says so', () => {
+        const found = row({ code: 'PRT-2', name: 'Alternator', belongsTo: 'NVS Travels', counted: 3 })
+        const { counts, records } = validateCountSheet(sheet(...both, found), { audit, items, parts })
+        expect(counts.find(c => c.part_id === 'p2')).toBeUndefined()
+        expect(records.at(-1)._errors[0]).toMatch(/PRT-2 is PRT-2 · Brake Pad, but the name or part number on this row is PRT-1 · Alternator/)
+    })
+
+    it('refuses a code that is not in the catalogue', () => {
+        const found = row({ code: 'PRT-99', belongsTo: 'NVS Travels', counted: 3 })
+        const { records } = validateCountSheet(sheet(...both, found), { audit, items, parts })
+        expect(records.at(-1)._errors[0]).toMatch(/Code "PRT-99" is not in the parts catalogue/)
+    })
+
+    it('still matches a found row on its name when no code is written', () => {
+        const found = row({ name: 'Brake Pad', belongsTo: 'NVS Travels', counted: 1 })
+        const { counts } = validateCountSheet(sheet(...both, found), { audit, items, parts })
+        expect(counts).toContainEqual({ part_id: 'p2', company: 'nvs_travels', counted_qty: 1 })
+    })
+
+    it('refuses a printed row whose code was changed', () => {
+        const changed = row({ partId: 'p1', code: 'PRT-2', name: 'Alternator', belongsTo: 'NVS Travels', counted: 5 })
+        const { records } = validateCountSheet(sheet(changed, printed('NVS Travel Solutions Pvt Ltd', 1)), { audit, items, parts })
+        expect(records[0]._errors[0]).toMatch(/Code "PRT-2" is not this row's part \(PRT-1 · Alternator\)/)
     })
 })

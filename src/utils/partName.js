@@ -1,3 +1,5 @@
+import { partLabel } from './codeLabels'
+
 /**
  * No two catalog parts may share a name, ignoring capitals and extra spaces (MAIN-148):
  * "Piano Switch", "piano switch " and "Piano  Switch" are one part. The key mirrors
@@ -22,6 +24,6 @@ export function isDuplicatePartNameError(err) {
 
 export function duplicatePartMessage(part) {
     return part
-        ? `Already in the catalog as '${part.name.trim()}' — use that one`
+        ? `Already in the catalog as '${partLabel(part.name.trim(), part.part_code)}' — use that one`
         : 'Already in the catalog — use that one'
 }

@@ -11,7 +11,7 @@ export function useParts() {
         queryFn: async () => {
             const { data, error } = await supabase
                 .from('parts')
-                .select('id, name, part_number, unit, quantity_in_stock')
+                .select('id, part_code, name, part_number, unit, quantity_in_stock')
                 .order('name')
 
             if (error) throw error

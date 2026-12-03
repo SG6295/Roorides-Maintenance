@@ -20,6 +20,8 @@ import { canSeeCosts, needsPriceError, transferQuoteError, rupees } from '../../
 import { companyLabel, companyShortLabel } from '../../constants/vehicleCompanies'
 import PartPriceModal from './PartPriceModal'
 import TransferSpareModal from './TransferSpareModal'
+import { partLabel } from '../../utils/codeLabels'
+import { PartName } from '../shared/CodeName'
 
 /**
  * IssueWorkCard - displays a single issue within a Job Card with labour, parts, and status controls
@@ -91,7 +93,7 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
         const t = issuePart.transfer
         if (t && !(await confirm({
             title: 'Remove transferred spare?',
-            message: `${issuePart.part?.name ?? 'This spare'} came partly or wholly from the stock of ${companyLabel(t.from_company)}. `
+            message: `${issuePart.part ? partLabel(issuePart.part.name, issuePart.part.part_code) : 'This spare'} came partly or wholly from the stock of ${companyLabel(t.from_company)}. `
                 + `Removing it returns the stock to the company it came from and reverses the transfer`
                 + `${t.amount != null ? ` of ${rupees(t.amount)}` : ''} in both company ledgers.`,
             confirmLabel: 'Remove and reverse',
@@ -380,7 +382,7 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                             <div className="flex flex-wrap gap-1.5 mb-2">
                                 {issue.issue_parts.map(ip => (
                                     <span key={ip.id} className="inline-flex items-center gap-1.5 text-sm text-gray-700 bg-gray-50 border border-gray-300 rounded-lg px-2 py-1">
-                                        {ip.part?.name} &times; {ip.quantity_used} {ip.part?.unit}
+                                        <PartName name={ip.part?.name} code={ip.part?.part_code} /> &times; {ip.quantity_used} {ip.part?.unit}
                                         {ip.transfer && (
                                             <span
                                                 className="text-[11px] font-medium text-amber-800 bg-amber-100 rounded-full px-1.5 py-0.5"
@@ -429,11 +431,11 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                                 options={parts.map(p => ({
                                     value: p.id,
                                     label: isOutsource
-                                        ? `${p.name}${p.part_number ? ` (${p.part_number})` : ''}`
-                                        : `${p.name}${p.part_number ? ` (${p.part_number})` : ''} — ${p.quantity_here ?? 0} ${p.unit} here`,
+                                        ? `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''}`
+                                        : `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''} — ${p.quantity_here ?? 0} ${p.unit} here`,
                                 }))}
                                 pinnedOption={isOutsource ? { value: CREATE_PART_SENTINEL, label: '+ Create new part' } : null}
-                                placeholder="Select a part..."
+                                placeholder="Select a part or type its PRT code…"
                                 showAllOnFocus={true}
                             />
 

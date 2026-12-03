@@ -207,11 +207,11 @@ export function tickListFilter(ticked, allValues) {
 }
 
 /** Short description of a filter, for the "Filtered by" strip. */
-export function describeFilter(spec, formatValue = v => v) {
+export function describeFilter(spec, formatValue = v => v, blankLabel = '(Blank)') {
     if (!spec) return ''
     if (Array.isArray(spec.values)) {
         if (spec.values.length === 0) return 'none'
-        const labels = spec.values.map(v => (v === null ? '(Blank)' : formatValue(v)))
+        const labels = spec.values.map(v => (v === null ? blankLabel : formatValue(v)))
         return labels.length <= 2 ? labels.join(', ') : `${labels.slice(0, 2).join(', ')} +${labels.length - 2} more`
     }
     const lo = spec.min ?? spec.from

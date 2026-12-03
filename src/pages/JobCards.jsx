@@ -10,6 +10,7 @@ import { formatSiteLabel } from '../utils/siteLabel'
 import Navigation from '../components/shared/Navigation'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import DataTable, { ActiveFilters, ColumnsButton, ListSearch } from '../components/shared/table/DataTable'
+import { SupplierName } from '../components/shared/CodeName'
 
 const RPC = 'get_job_card_list'
 const KEY = 'job_cards'
@@ -66,7 +67,10 @@ export default function JobCards() {
         {
             key: 'assignee', label: 'Assignee', sortKey: 'assignee', filter: 'values',
             cellClassName: 'max-w-[220px] truncate text-gray-600',
-            render: r => <span title={r.assignee}>{r.assignee || (r.type === 'InHouse' ? 'No labour yet' : '—')}</span>,
+            // An outsourced card's assignee is its supplier, shown with its code (MAIN-196).
+            render: r => (r.type !== 'InHouse' && r.assignee
+                ? <SupplierName name={r.assignee} number={r.supplier_number} />
+                : <span title={r.assignee}>{r.assignee || (r.type === 'InHouse' ? 'No labour yet' : '—')}</span>),
         },
         {
             key: 'workshop', label: 'Workshop', sortKey: 'workshop', filter: 'values',
@@ -134,7 +138,7 @@ export default function JobCards() {
 
                 <div className="flex flex-wrap gap-2 items-center">
                     <DateRangeFilter dateRange={{ start: list.state.from, end: list.state.to }} onDateRangeChange={list.setDateRange} />
-                    <ListSearch list={list} placeholder="Search job card, vehicle, site, assignee…" />
+                    <ListSearch list={list} placeholder="Search job card, vehicle, site, assignee, SUP code…" />
                     <div className="sm:ml-auto">
                         <ColumnsButton columns={columns} visibleKeys={visibleKeys ?? defaultKeys} onChange={setVisibleKeys} defaultKeys={defaultKeys} />
                     </div>

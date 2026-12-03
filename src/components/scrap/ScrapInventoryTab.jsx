@@ -4,6 +4,8 @@ import { useScrapInventory, scrapSourceLabel } from '../../hooks/useScrap'
 import { useLocalList } from '../../hooks/useLocalList'
 import { companyShortLabel } from '../../constants/vehicleCompanies'
 import DataTable, { ActiveFilters, ListSearch } from '../shared/table/DataTable'
+import { PartCode } from '../shared/CodeName'
+import { formatPartCode } from '../../utils/codeLabels'
 
 const STATUS_BADGE = {
     in_storage:  'bg-green-100 text-green-700',
@@ -37,10 +39,15 @@ const OPTIONS = {
         workshop: r => r.location?.name,
         added_on: r => istDayOf(r.created_at),
     },
-    search: r => [r.part_name_snapshot, r.part_number_snapshot, r.source_vehicle_number, scrapSourceLabel(r)],
+    search: r => [formatPartCode(r.part_code), r.part_name_snapshot, r.part_number_snapshot, r.source_vehicle_number, scrapSourceLabel(r)],
 }
 
 const COLUMNS = [
+    // The part's code (MAIN-196).
+    {
+        key: 'part_code', label: 'Code', sortKey: 'part_code', filter: 'values', formatValue: formatPartCode,
+        render: r => <PartCode code={r.part_code} />,
+    },
     {
         key: 'part_name', label: 'Part Name', sortKey: 'part_name',
         render: r => <span className="font-medium text-gray-900">{r.part_name_snapshot}</span>,
@@ -98,7 +105,7 @@ export default function ScrapInventoryTab() {
     return (
         <div className="space-y-4">
             <div className="flex flex-wrap gap-2 items-center">
-                <ListSearch list={local.list} placeholder="Search part, part number, vehicle, job card or audit…" />
+                <ListSearch list={local.list} placeholder="Search part, code, vehicle, job card or audit…" />
             </div>
             <ActiveFilters list={local.list} columns={COLUMNS} defaults={local.defaults} />
             <DataTable

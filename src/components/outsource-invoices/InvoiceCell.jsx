@@ -8,6 +8,7 @@ import { formatBatchNumber, batchPath } from '../../utils/batchNumber'
 import { formatPurchaseNumber, purchaseInvoicePath } from '../../utils/purchaseInvoice'
 import { INVOICE_TYPE_LABELS } from '../../constants/outsourceInvoices'
 import { companyShortLabel } from '../../constants/vehicleCompanies'
+import { SupplierCode } from '../shared/CodeName'
 
 /**
  * One cell of the Invoices list (MAIN-98), by column key — the column
@@ -68,6 +69,7 @@ export default function InvoiceCell({ columnKey, invoice: inv, canEdit, canOpen 
                 ? vehicleCountLabel(batch.vehicles)
                 : inv.job_card?.vehicle_number || '—'
         case 'supplier':      return owner?.supplier?.entity_name || '—'
+        case 'supplier_code': return <SupplierCode name={owner?.supplier?.entity_name} number={owner?.supplier?.supplier_number} />
         case 'invoice_no':    return <span className="font-mono">{inv.invoice_no || '—'}</span>
         case 'invoice_link':  return <InvoiceFileLink url={purchase ? purchase.invoice_file_url : owner?.invoice_url} />
         case 'activity_date': return fmtDate(inv.date_of_activity)

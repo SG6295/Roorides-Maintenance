@@ -4,6 +4,7 @@ import { useSetPartScrapDefault } from '../../hooks/useInventory'
 import { logAuditEvent } from '../../utils/auditLogger'
 import { DEFAULT_EXCLUSION_REASON_OPTIONS } from '../../constants/scrapExclusion'
 import CustomSelect from '../shared/CustomSelect'
+import { partLabel } from '../../utils/codeLabels'
 
 /**
  * The "Exclude from scrap by default" cell in the Parts Catalog.
@@ -79,7 +80,7 @@ export default function ScrapDefaultCell({ part }) {
                 onChange={toggle}
                 disabled={setDefault.isPending}
                 className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:opacity-40 shrink-0"
-                aria-label={`Exclude ${part.name} from scrap by default`}
+                aria-label={`Exclude ${partLabel(part.name, part.part_code)} from scrap by default`}
             />
 
             {checked && (

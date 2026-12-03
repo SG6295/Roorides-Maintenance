@@ -4,6 +4,11 @@ import { groupBatchLines } from './historyEntries'
 import { workTypeLabel } from '../../constants/batchWorkTypes'
 import { companyLabel } from '../../constants/vehicleCompanies'
 import { breakdownLines } from '../../utils/gstBreakdown'
+import { supplierLabel } from '../../utils/codeLabels'
+
+// A supplier change written since MAIN-196 carries the code; older entries keep the name only.
+const historySupplier = (name, number) =>
+    name == null ? '—' : number != null ? supplierLabel(name, number) : name
 
 const FIELD_LABELS = {
     invoice_no:                 'Invoice No',
@@ -102,7 +107,7 @@ function Resubmission({ entry, who }) {
                     return <p key={f} className="text-xs text-gray-600">Billed to: {companyLabel(was(f))} → {companyLabel(now(f))}</p>
                 }
                 if (f === 'supplier_id') {
-                    return <p key={f} className="text-xs text-gray-600">Supplier: {was('supplier_name') ?? '—'} → {now('supplier_name') ?? '—'}</p>
+                    return <p key={f} className="text-xs text-gray-600">Supplier: {historySupplier(was('supplier_name'), was('supplier_number'))} → {historySupplier(now('supplier_name'), now('supplier_number'))}</p>
                 }
                 if (f === 'lines') {
                     return entry.lines.length > 0

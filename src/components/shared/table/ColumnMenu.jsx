@@ -9,7 +9,9 @@ import { isActiveFilter, tickListFilter, sortLabels, columnFilterKey } from '../
  * column's values with counts, or a "between" for dates and numbers.
  *
  * Column definition (shared with DataTable):
- *   { key, label, sortKey?, filter?: 'values'|'date'|'number', filterKey?, formatValue? }
+ *   { key, label, sortKey?, filter?: 'values'|'date'|'number', filterKey?, formatValue?, blankLabel? }
+ *   blankLabel: what an empty value is called in the tick list (default "(Blank)"), e.g. NA
+ *   for a supplier code (MAIN-196)
  */
 
 export default function ColumnMenu({ column, list, onSort, onFilter, trigger = 'header' }) {
@@ -111,7 +113,7 @@ function ValuesFilter({ column, list, spec, onApply, onCancel }) {
     const [ticked, setTicked] = useState(null)
     const [search, setSearch] = useState('')
 
-    const label = v => (v === null || v === undefined ? '(Blank)' : (column.formatValue ? column.formatValue(v) : v))
+    const label = v => (v === null || v === undefined ? (column.blankLabel ?? '(Blank)') : (column.formatValue ? column.formatValue(v) : v))
     const effective = ticked ?? (spec?.values ? spec.values : allValues)
     const isTicked = v => effective.includes(v)
     const term = search.trim().toLowerCase()

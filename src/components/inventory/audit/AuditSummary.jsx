@@ -4,6 +4,8 @@ import { ArrowDownTrayIcon } from '@heroicons/react/24/outline'
 import { AUDIT_REASON_LABELS, auditRef, useStockAuditItems } from '../../../hooks/useStockAudits'
 import { TicketListSkeleton } from '../../shared/LoadingSkeleton'
 import { companyLabel, companyShortLabel } from '../../../constants/vehicleCompanies'
+import { PartName } from '../../shared/CodeName'
+import { formatPartCode } from '../../../utils/codeLabels'
 
 const rupees = n =>
     `₹${Math.abs(Number(n ?? 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -54,6 +56,7 @@ export default function AuditSummary({ audit }) {
     function handleExport() {
         if (items.length === 0) return
         const rows = items.map(i => ({
+            'Part Code': formatPartCode(i.part?.part_code) ?? '',
             'Part Name': i.part_name_snapshot,
             'Part Number': i.part_number_snapshot ?? '',
             'Unit': i.unit_snapshot ?? '',
@@ -149,7 +152,7 @@ export default function AuditSummary({ audit }) {
                                 {variances.map(i => (
                                     <tr key={i.id} className="hover:bg-gray-50">
                                         <td className="px-4 py-3">
-                                            <div className="font-medium text-gray-900">{i.part_name_snapshot}</div>
+                                            <div className="font-medium text-gray-900"><PartName name={i.part_name_snapshot} code={i.part?.part_code} /></div>
                                             <div className="text-xs text-gray-400">
                                                 {i.part_number_snapshot && (
                                                     <span className="font-mono">{i.part_number_snapshot} · </span>

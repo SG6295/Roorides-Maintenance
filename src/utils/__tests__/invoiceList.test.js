@@ -60,7 +60,7 @@ describe('invoiceExportRows', () => {
         invoice_type: 'job_card', company: 'nvs_travels', vehicle: 'KA51AL5240', invoice_no: 'A-77',
         date_of_activity: '2026-11-19', completed_on: '2026-11-20', submitted_on: '2026-11-21',
         invoice_value: 5000, approved_amount: 4500.5, advance_amount: 1000, gst: null,
-        finance_payment_status: 'New', job_card: { job_card_number: 3412, invoice_url: 'https://x', supplier: { entity_name: 'HKGN' } },
+        finance_payment_status: 'New', job_card: { job_card_number: 3412, invoice_url: 'https://x', supplier: { entity_name: 'HKGN', supplier_number: 5 } },
     }
     const pi = {
         invoice_type: 'refurbishment', company: 'nvs_travel_solutions', invoice_no: 'R-1', gst: 18,
@@ -70,7 +70,7 @@ describe('invoiceExportRows', () => {
     it('gives every column, with discount and payable in rupees', () => {
         const [a, b] = invoiceExportRows([jc, pi])
         expect(a).toMatchObject({
-            Type: 'Job card', Reference: '#3412', Vehicle: 'KA51AL5240', Supplier: 'HKGN', 'Invoice Link': 'https://x',
+            Type: 'Job card', Reference: '#3412', Vehicle: 'KA51AL5240', 'Supplier Code': 'SUP-5', Supplier: 'HKGN', 'Invoice Link': 'https://x',
             'Activity Date': '19 Nov 2026', GST: 'Not recorded', Discount: 499.5, Approved: 4500.5, Payable: 3500.5,
         })
         expect(b).toMatchObject({ Type: 'Refurbishment', Reference: 'PI-257 R-1', Supplier: 'Sri Ram', 'Invoice Link': 'https://f', GST: 18, Payable: 118 })

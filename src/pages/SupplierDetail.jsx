@@ -4,6 +4,7 @@ import { formatSupplierNumber } from '../utils/supplierNumber'
 import Navigation from '../components/shared/Navigation'
 import { useAuth } from '../hooks/useAuth'
 import { useToast } from '../hooks/useFeedback'
+import { supplierLabel } from '../utils/codeLabels'
 
 const STATUS_COLORS = {
   pending: 'bg-yellow-100 text-yellow-800 border-yellow-200',
@@ -92,7 +93,7 @@ export default function SupplierDetail() {
       <Navigation
         breadcrumbs={[
           { label: 'Suppliers', href: '/suppliers' },
-          { label: supplier.entity_name },
+          { label: supplierLabel(supplier.entity_name, supplier.supplier_number) },
         ]}
       />
 

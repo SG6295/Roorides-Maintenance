@@ -24,6 +24,7 @@ import {
 import { useConfirm } from '../../../hooks/useFeedback'
 import { auditLineKey } from '../../../utils/auditSheet'
 import { companyShortLabel } from '../../../constants/vehicleCompanies'
+import { PartName } from '../../shared/CodeName'
 
 // One line of the audit is one part's stock for one company (MAIN-157).
 const lineKey = item => auditLineKey(item.part_id, item.company)
@@ -202,7 +203,7 @@ export default function AuditReviewTable({ audit, items }) {
                                                     : 'hover:bg-gray-50'
                                             }`}>
                                                 <td className="px-4 py-3">
-                                                    <div className="font-medium text-gray-900">{item.part_name_snapshot}</div>
+                                                    <div className="font-medium text-gray-900"><PartName name={item.part_name_snapshot} code={item.part?.part_code} /></div>
                                                     <div className="text-xs text-gray-400">
                                                         {item.part_number_snapshot && (
                                                             <span className="font-mono">{item.part_number_snapshot} · </span>

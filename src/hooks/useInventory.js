@@ -19,7 +19,7 @@ export function useParts(filters = {}) {
             const data = await fetchAllRows(() => {
                 let query = supabase
                     .from('parts')
-                    .select('id, name, part_number, unit, quantity_in_stock, default_exclude_from_scrap, default_exclusion_reason, part_stock(company, quantity)')
+                    .select('id, part_code, name, part_number, unit, quantity_in_stock, default_exclude_from_scrap, default_exclusion_reason, part_stock(company, quantity)')
                     .order('name')
                     .order('id')
 
@@ -45,6 +45,7 @@ const PURCHASE_INVOICE_COLUMNS = `
     invoice_number,
     supplier_id,
     supplier_name,
+    supplier:suppliers!supplier_id(supplier_number),
     invoice_date,
     total_amount,
     notes,
@@ -115,7 +116,7 @@ export function usePurchaseInvoiceItems(invoiceId) {
         queryFn: async () => {
             const { data, error } = await supabase
                 .from('purchase_invoice_items')
-                .select('id, part_id, quantity, unit_price, gst_rate, discount_amount, line_total, part:parts(id, name, part_number, unit)')
+                .select('id, part_id, quantity, unit_price, gst_rate, discount_amount, line_total, part:parts(id, part_code, name, part_number, unit)')
                 .eq('invoice_id', invoiceId)
             if (error) throw error
             return data || []
@@ -343,7 +344,7 @@ export function useJobCardParts(jobCardId) {
 
             const { data, error } = await supabase
                 .from('issue_parts')
-                .select('id, quantity_used, part:parts(name, unit)')
+                .select('id, quantity_used, part:parts(part_code, name, unit)')
                 .in('issue_id', issueIds)
             if (error) throw error
             return data || []
@@ -500,7 +501,7 @@ export function usePartStock(locationId) {
             // In batches past the API's 1,000-row cap (MAIN-188, MAIN-173).
             const data = await fetchAllRows(() => supabase
                 .from('parts')
-                .select('id, name, part_number, unit, quantity_in_stock, default_exclude_from_scrap, default_exclusion_reason, part_stock(location_id, company, quantity)')
+                .select('id, part_code, name, part_number, unit, quantity_in_stock, default_exclude_from_scrap, default_exclusion_reason, part_stock(location_id, company, quantity)')
                 .eq('part_stock.location_id', locationId)
                 .order('name')
                 .order('id'))

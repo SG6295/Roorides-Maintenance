@@ -125,6 +125,7 @@ export function useScrapInventory(filters = {}) {
                 .select(`
                     id,
                     part_name_snapshot,
+                    part_code,
                     part_number_snapshot,
                     quantity_snapshot,
                     unit_snapshot,
@@ -217,7 +218,7 @@ export function useScrapDisposalItems(disposalId) {
         queryFn: async () => {
             const { data, error } = await supabase
                 .from('scrap_disposal_items')
-                .select('id, scrap_inventory_id, value_allocated, part_name_snapshot, quantity_snapshot, unit_snapshot')
+                .select('id, scrap_inventory_id, value_allocated, part_name_snapshot, quantity_snapshot, unit_snapshot, scrap:scrap_inventory!scrap_inventory_id(part_code)')
                 .eq('disposal_id', disposalId)
                 .order('created_at')
             if (error) throw error
@@ -274,7 +275,7 @@ export function useScrapWriteoffItems(writeoffId) {
         queryFn: async () => {
             const { data, error } = await supabase
                 .from('scrap_writeoff_items')
-                .select('id, scrap_inventory_id, part_name_snapshot, quantity_snapshot, unit_snapshot')
+                .select('id, scrap_inventory_id, part_name_snapshot, quantity_snapshot, unit_snapshot, scrap:scrap_inventory!scrap_inventory_id(part_code)')
                 .eq('writeoff_id', writeoffId)
                 .order('created_at')
             if (error) throw error
@@ -336,11 +337,11 @@ export function useRefurbishmentInvoiceLines(invoiceId) {
                 .from('purchase_invoice_items')
                 .select(`
                     id, part_id, quantity, unit_price, gst_rate, discount_amount, line_total,
-                    part:parts(name, part_number, unit),
+                    part:parts(part_code, name, part_number, unit),
                     refurbishment:scrap_refurbishments(
                         id, comment, scrap_inventory_id,
                         transfer:scrap_transfers(amount, from_company),
-                        original:parts!original_part_id(name, part_number),
+                        original:parts!original_part_id(part_code, name, part_number),
                         scrap:scrap_inventory!scrap_inventory_id(
                             job_card:job_cards!source_job_card_id(job_card_number),
                             ${AUDIT_SOURCE_EMBED}
@@ -368,13 +369,14 @@ export function useRefurbishments(filters = {}) {
                     created_at,
                     scrap_inventory_id,
                     transfer:scrap_transfers(amount, from_company),
-                    original:parts!original_part_id(name, part_number, unit),
-                    refurbished:parts!refurbished_part_id(name),
+                    original:parts!original_part_id(part_code, name, part_number, unit),
+                    refurbished:parts!refurbished_part_id(part_code, name),
                     created_by_user:users!created_by(name),
                     line:purchase_invoice_items!purchase_invoice_item_id(
                         line_total,
                         invoice:purchase_invoices!invoice_id(
                             invoice_number, supplier_name, invoice_date, invoice_file_url,
+                            supplier:suppliers!supplier_id(supplier_number),
                             location:workshop_locations!location_id(name)
                         )
                     ),

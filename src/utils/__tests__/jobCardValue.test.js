@@ -56,6 +56,14 @@ describe('needsPriceError', () => {
         })
     })
 
+    it('names the part with its code when the refusal carries one (MAIN-196)', () => {
+        const error = {
+            hint: 'PART_NEEDS_PRICE',
+            details: '{"part_id" : "p1", "part_name" : "Jack", "part_code" : 57, "unit" : "pcs", "company" : "nvs_travels", "quantity" : 1.00}',
+        }
+        expect(needsPriceError(error).partName).toBe('PRT-57 · Jack')
+    })
+
     it('ignores every other error', () => {
         expect(needsPriceError({ message: 'Not enough stock', hint: null })).toBeNull()
         expect(needsPriceError(undefined)).toBeNull()
@@ -88,6 +96,11 @@ describe('transferQuoteError', () => {
             quantity: 1, ownQuantity: 1, amount: 505, gst: 77.03, jobCardNumber: 572,
         })
         expect(q.gstBreakdown).toEqual([{ rate: 18, beforeGst: 427.97, gst: 77.03, inclGst: 505 }])
+    })
+
+    it('names the part with its code when the quote carries one (MAIN-196)', () => {
+        const withCode = JSON.stringify({ ...JSON.parse(details), part_code: 1 })
+        expect(transferQuoteError({ hint: 'NEEDS_TRANSFER', message: 'needs', details: withCode }).partName).toBe('PRT-1 · 1171 belt')
     })
 
     it('marks a quote that changed since it was confirmed', () => {

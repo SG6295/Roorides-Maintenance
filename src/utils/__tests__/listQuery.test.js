@@ -122,6 +122,7 @@ describe('tickListFilter', () => {
 describe('describeFilter', () => {
     it('names up to two values', () => {
         expect(describeFilter({ values: ['A', null] })).toBe('A, (Blank)')
+        expect(describeFilter({ values: [null] }, v => v, 'NA')).toBe('NA')
         expect(describeFilter({ values: ['A', 'B', 'C', 'D'] })).toBe('A, B +2 more')
     })
     it('describes ranges', () => {

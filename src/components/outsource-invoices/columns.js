@@ -1,6 +1,8 @@
 import { INVOICE_TYPE_LABELS } from '../../constants/outsourceInvoices'
 import { companyShortLabel } from '../../constants/vehicleCompanies'
 import { fmtMoney, fmtDate } from './format'
+import { NO_SUPPLIER_CODE } from '../../utils/codeLabels'
+import { formatSupplierNumber } from '../../utils/supplierNumber'
 
 /**
  * Every column the Invoices list can show (MAIN-98), with its column menu (MAIN-172):
@@ -21,6 +23,8 @@ export const COLUMNS = [
     { key: 'job_card',           label: 'Reference',          default: true, sortKey: 'reference_key', sortLabels: ['Sort A → Z', 'Sort Z → A'] },
     // A multi-vehicle invoice has many vehicles, so no tick list: the search box finds any of them.
     { key: 'vehicle',            label: 'Vehicle',            default: true, sortKey: 'vehicle' },
+    // The supplier's code (MAIN-196), beside its name; the search box finds it too.
+    { key: 'supplier_code',      label: 'Code',               default: true, sortKey: 'supplier_number', filter: 'values', filterKey: 'supplier_number', formatValue: formatSupplierNumber, blankLabel: NO_SUPPLIER_CODE },
     { key: 'supplier',           label: 'Supplier',           default: true, sortKey: 'supplier', filter: 'values' },
     { key: 'invoice_no',         label: 'Invoice No',         default: true, sortKey: 'invoice_no_key', sortLabels: ['Sort A → Z', 'Sort Z → A'] },
     { key: 'invoice_link',       label: 'Invoice Link',       default: false },

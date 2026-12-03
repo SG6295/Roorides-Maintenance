@@ -20,6 +20,7 @@ import { todayLocal } from '../utils/datetime'
 import { fmtMoney, fmtDate } from '../components/outsource-invoices/format'
 import { ledgerCompanyFrom, supplierLedgerHome, withLedgerCompany, possessive } from '../utils/ledgerCompany'
 import { companyLabel } from '../constants/vehicleCompanies'
+import { supplierLabel } from '../utils/codeLabels'
 
 /**
  * One supplier's ledger statement (MAIN-119): every invoice, advance, payment and
@@ -65,7 +66,7 @@ export default function SupplierStatement() {
     }
 
     return (
-        <Page company={company} name={supplier.entity_name}>
+        <Page company={company} name={supplierLabel(supplier.entity_name, supplier.supplier_number)}>
             <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                     <h1 className="text-2xl font-bold text-gray-900">
@@ -123,7 +124,7 @@ export default function SupplierStatement() {
             {dialog?.type === 'payment' && (
                 <RecordPaymentModal
                     title="Record payment"
-                    subtitle={`${supplier.entity_name} · Bill accounted`}
+                    subtitle={`${supplierLabel(supplier.entity_name, supplier.supplier_number)} · Bill accounted`}
                     company={company}
                     balance={supplier.outstanding}
                     side="supplier"
@@ -138,7 +139,7 @@ export default function SupplierStatement() {
                 />
             )}
             {dialog?.type === 'reconcile' && (
-                <ReconcileModal company={company} supplier={{ id: supplier.supplier_id, entity_name: supplier.entity_name }} lines={lines} onClose={close} />
+                <ReconcileModal company={company} supplier={{ id: supplier.supplier_id, entity_name: supplier.entity_name, supplier_number: supplier.supplier_number }} lines={lines} onClose={close} />
             )}
             {dialog?.type === 'cancel' && (
                 <ReasonModal

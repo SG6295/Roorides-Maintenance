@@ -48,6 +48,8 @@ import {
 import { ChevronUpDownIcon, CheckIcon } from '@heroicons/react/20/solid'
 import { useToast, useConfirm } from '../hooks/useFeedback'
 import { canSeeCosts, jobCardValueLabel, jobCardValueBasis } from '../utils/jobCardValue'
+import { supplierLabel } from '../utils/codeLabels'
+import { SupplierName } from '../components/shared/CodeName'
 
 const JOB_LOCATION_OPTIONS = [
     { value: 'InHouse', label: 'In-house' },
@@ -612,10 +614,10 @@ export default function JobCardDetail() {
                                             <SearchableSelect
                                                 value={selectedSupplierId}
                                                 onChange={handleSupplierSelect}
-                                                options={approvedSuppliers.map(s => ({ value: s.id, label: s.entity_name }))}
+                                                options={approvedSuppliers.map(s => ({ value: s.id, label: supplierLabel(s.entity_name, s.supplier_number) }))}
                                                 showAllOnFocus
                                                 pinnedOption={{ value: QUICK_ADD_SENTINEL, label: '+ Quick Add Supplier' }}
-                                                placeholder="Search suppliers..."
+                                                placeholder="Search supplier or SUP code…"
                                             />
                                         </div>
                                         <button
@@ -634,7 +636,7 @@ export default function JobCardDetail() {
                                     </span>
                                 ) : (
                                     <span className="flex items-center gap-1">
-                                        {jobCard.supplier?.entity_name || 'No supplier'}
+                                        {jobCard.supplier ? <SupplierName name={jobCard.supplier.entity_name} number={jobCard.supplier.supplier_number} /> : 'No supplier'}
                                         {supplierMissing && <span className="text-red-500">*</span>}
                                         {canAct && jobCard.status === 'Open' && (
                                             <button
@@ -973,7 +975,7 @@ export default function JobCardDetail() {
                         job_card: {
                             id: jobCard.id,
                             invoice_url: jobCard.invoice_url,
-                            supplier: jobCard.supplier && { id: jobCard.supplier.id, entity_name: jobCard.supplier.entity_name },
+                            supplier: jobCard.supplier && { id: jobCard.supplier.id, entity_name: jobCard.supplier.entity_name, supplier_number: jobCard.supplier.supplier_number },
                         },
                     }}
                     onClose={() => setResubmitting(false)}

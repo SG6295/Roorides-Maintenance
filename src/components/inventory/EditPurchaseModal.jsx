@@ -22,6 +22,8 @@ import {
 } from '../../lib/invoiceDiscount'
 import { useConfirm } from '../../hooks/useFeedback'
 import { gstRateOptions } from '../../constants/gstRates'
+import { partLabel } from '../../utils/codeLabels'
+import { PartName } from '../shared/CodeName'
 
 const NEW_PART_SENTINEL = '__NEW__'
 // Line-item columns. Qty needs more than a 12th of the row so 2-decimal
@@ -63,6 +65,7 @@ export default function EditPurchaseModal({ invoice, onClose }) {
                 id: item.id,
                 part_id: item.part_id,
                 part_name: item.part?.name || '',
+                part_code: item.part?.part_code ?? null,
                 part_number: item.part?.part_number || '',
                 part_unit: item.part?.unit || '',
                 quantity: String(item.quantity),
@@ -305,7 +308,7 @@ export default function EditPurchaseModal({ invoice, onClose }) {
                                     {isExisting ? (
                                         /* Existing item — part is locked, shown as read-only */
                                         <div className="border border-gray-200 rounded-lg px-3 py-2 text-sm bg-gray-50 text-gray-700 truncate">
-                                            {line.part_name}
+                                            <PartName name={line.part_name} code={line.part_code} />
                                             {line.part_number && (
                                                 <span className="text-gray-400 font-mono text-xs ml-1">({line.part_number})</span>
                                             )}
@@ -330,9 +333,9 @@ export default function EditPurchaseModal({ invoice, onClose }) {
                                             onChange={val => handlePartSelect(i, val)}
                                             options={parts.map(p => ({
                                                 value: p.id,
-                                                label: `${p.name}${p.part_number ? ` (${p.part_number})` : ''} · ${p.unit}`,
+                                                label: `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''} · ${p.unit}`,
                                             }))}
-                                            placeholder="Select part…"
+                                            placeholder="Select part or type its PRT code…"
                                             showAllOnFocus={true}
                                             pinnedOption={{ value: NEW_PART_SENTINEL, label: '+ Create new part…' }}
                                         />

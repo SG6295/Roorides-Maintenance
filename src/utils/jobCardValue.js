@@ -1,3 +1,5 @@
+import { partLabel } from './codeLabels'
+
 /**
  * Job card value and spare cost (MAIN-158).
  *
@@ -43,7 +45,7 @@ export function needsPriceError(error) {
         const d = JSON.parse(error.details)
         return {
             partId: d.part_id,
-            partName: d.part_name,
+            partName: partLabel(d.part_name, d.part_code),
             unit: d.unit,
             company: d.company,
             quantity: Number(d.quantity),
@@ -81,7 +83,7 @@ export function transferQuoteError(error) {
     return {
         changed: error.hint === 'TRANSFER_CHANGED',
         message: error.message,
-        partName: d.part_name,
+        partName: partLabel(d.part_name, d.part_code),
         unit: d.unit,
         fromCompany: d.from_company,
         toCompany: d.to_company,

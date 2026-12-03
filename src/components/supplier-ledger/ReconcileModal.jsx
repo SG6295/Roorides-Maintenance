@@ -6,6 +6,7 @@ import { balanceAsOf } from '../../utils/supplierLedger'
 import { toPaise, paiseToInput } from '../../utils/settlement'
 import { todayLocal, formatDate } from '../../utils/datetime'
 import { fmtMoney } from '../outsource-invoices/format'
+import { supplierLabel } from '../../utils/codeLabels'
 
 /**
  * Reconciles a supplier's balance, stock-audit style (MAIN-119): finance enters the
@@ -60,7 +61,7 @@ export default function ReconcileModal({ company, supplier, lines, onClose }) {
     return (
         <LedgerModal
             title="Reconcile balance"
-            subtitle={supplier.entity_name}
+            subtitle={supplierLabel(supplier.entity_name, supplier.supplier_number)}
             onClose={onClose}
             footer={<>
                 <SecondaryButton onClick={onClose}>Cancel</SecondaryButton>

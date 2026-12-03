@@ -180,7 +180,7 @@ export default function Suppliers() {
         </div>
 
         <div className="flex flex-wrap gap-2 items-center">
-          <ListSearch list={list} placeholder="Search by name, SUP no., PAN or email…" />
+          <ListSearch list={list} placeholder="Search by name, SUP code, PAN or email…" />
         </div>
         <ActiveFilters list={list} columns={COLUMNS} defaults={local.defaults} />
         <DataTable

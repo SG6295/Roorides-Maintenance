@@ -28,6 +28,7 @@ import {
 } from '../../utils/refurbishment'
 import { gstRateOptions } from '../../constants/gstRates'
 import { STOCK_COMPANIES, companyLabel, companyShortLabel } from '../../constants/vehicleCompanies'
+import { partLabel } from '../../utils/codeLabels'
 
 const NOT_FOUND_SENTINEL = '__NOT_FOUND__'
 const NEW_PART_SENTINEL = '__NEW__'
@@ -221,7 +222,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
 
     const partOptions = parts.map(p => ({
         value: p.id,
-        label: `${p.name}${p.part_number ? ` (${p.part_number})` : ''} · ${p.unit}`,
+        label: `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''} · ${p.unit}`,
     }))
 
     return (
@@ -353,7 +354,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                             const noPrice = other && transferHasNoPrice(s)
                                             return {
                                                 value: s.id,
-                                                label: `${s.part_name_snapshot}${s.part_number_snapshot ? ` (${s.part_number_snapshot})` : ''} · ${fmt(s.quantity_snapshot)} ${s.unit_snapshot} · ${scrapSourceLabel(s)}`,
+                                                label: `${partLabel(s.part_name_snapshot, s.part_code)}${s.part_number_snapshot ? ` (${s.part_number_snapshot})` : ''} · ${fmt(s.quantity_snapshot)} ${s.unit_snapshot} · ${scrapSourceLabel(s)}`,
                                                 searchText: s.source_vehicle_number,
                                                 ...(other ? {
                                                     badge: noPrice
@@ -384,7 +385,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                                             value={line.scrap_id}
                                                             onChange={val => chooseScrap(line, val)}
                                                             options={scrapOptions}
-                                                            placeholder={scrapReady ? 'Search scrap items…' : 'Choose Billed to and the workshop first'}
+                                                            placeholder={scrapReady ? 'Search scrap items or PRT code…' : 'Choose Billed to and the workshop first'}
                                                             showAllOnFocus={true}
                                                             disabled={!locationId}
                                                             pinnedOption={{ value: NOT_FOUND_SENTINEL, label: "Couldn't find it in the list" }}
@@ -461,7 +462,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                                                 value={line.original_part_id}
                                                                 onChange={val => choosePart(line, val)}
                                                                 options={partOptions}
-                                                                placeholder="Original part…"
+                                                                placeholder="Original part or PRT code…"
                                                                 showAllOnFocus={true}
                                                                 pinnedOption={{ value: NEW_PART_SENTINEL, label: '+ Create new part…' }}
                                                             />

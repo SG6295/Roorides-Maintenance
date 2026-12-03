@@ -2,6 +2,7 @@ import { STOCK_COMPANIES, companyLabel, companyShortLabel } from '../constants/v
 import { formatPurchaseNumber, purchaseInvoicePath } from './purchaseInvoice'
 import { formatBatchNumber, batchPath } from './batchNumber'
 import { formatAs, toDate } from './datetime'
+import { partLabel, supplierLabel } from './codeLabels'
 
 /**
  * The company ledgers (MAIN-156, epic MAIN-154), read from `get_company_ledger` rows.
@@ -105,6 +106,9 @@ export const entryIstDay = line => {
 
 const fmtDay = d => formatAs(d, 'dd MMM yyyy', '')
 
+/** "SUP-5 · Name"; a purchase with only a typed supplier reads "NA · Name" (MAIN-196). */
+const supplierOf = d => supplierLabel(d.supplier, d.supplier_number)
+
 /**
  * How a line reads: `title`, a grey `sub` line and `link` ({ to, label }) to its record.
  * `company` is the ledger's, used to word an Owed figure.
@@ -115,7 +119,7 @@ export function describeEntry(line, company) {
         case 'purchase':
         case 'refurbishment':
             return {
-                title: [d.invoice_no, d.supplier].filter(Boolean).join(' · '),
+                title: [d.invoice_no, supplierOf(d)].filter(Boolean).join(' · '),
                 sub: [
                     line.doc_date && `Bill dated ${fmtDay(line.doc_date)}`,
                     !d.finance_status && 'Recorded before purchases went to finance',
@@ -126,7 +130,7 @@ export function describeEntry(line, company) {
             }
         case 'job_card':
             return {
-                title: [d.invoice_no, d.supplier].filter(Boolean).join(' · '),
+                title: [d.invoice_no, supplierOf(d)].filter(Boolean).join(' · '),
                 sub: [d.vehicle, line.doc_date && `Work on ${fmtDay(line.doc_date)}`].filter(Boolean).join(' · '),
                 link: d.job_card_number != null
                     ? { to: `/job-cards/${d.job_card_number}`, label: `Job card ${d.job_card_number}` }
@@ -134,7 +138,7 @@ export function describeEntry(line, company) {
             }
         case 'multi_vehicle':
             return {
-                title: [d.invoice_no, d.supplier].filter(Boolean).join(' · '),
+                title: [d.invoice_no, supplierOf(d)].filter(Boolean).join(' · '),
                 sub: [
                     d.vehicle_count != null && `${d.vehicle_count} vehicle${Number(d.vehicle_count) === 1 ? '' : 's'}`,
                     line.doc_date && `Work on ${fmtDay(line.doc_date)}`,
@@ -162,7 +166,7 @@ export function describeEntry(line, company) {
             const qty = `${Number(d.quantity)} ${d.unit ?? ''}`.trim()
             const rates = (d.gst_breakdown ?? []).map(r => `${Number(r.rate)}%`).join(', ')
             return {
-                title: `${d.part} × ${qty} ${incoming ? 'from' : 'to'} ${companyLabel(d.other_company)}${reversed ? ' — reversed' : ''}`,
+                title: `${partLabel(d.part, d.part_code)} × ${qty} ${incoming ? 'from' : 'to'} ${companyLabel(d.other_company)}${reversed ? ' — reversed' : ''}`,
                 sub: [
                     d.vehicle,
                     rates && `GST ${rates} included`,
@@ -182,7 +186,7 @@ export function describeEntry(line, company) {
             const incoming = line.kind === 'scrap_transfer_in'
             const qty = `${Number(d.quantity)} ${d.unit ?? ''}`.trim()
             return {
-                title: `Scrap ${d.part} × ${qty} ${incoming ? 'from' : 'to'} ${companyLabel(d.other_company)}`,
+                title: `Scrap ${partLabel(d.part, d.part_code)} × ${qty} ${incoming ? 'from' : 'to'} ${companyLabel(d.other_company)}`,
                 sub: [
                     'Used on a refurbishment',
                     d.gst_rate != null && `GST ${Number(d.gst_rate)}% included`,
@@ -198,7 +202,7 @@ export function describeEntry(line, company) {
             const incoming = line.kind === 'invoice_transfer_in'
             const billedTo = incoming ? d.other_company : company
             return {
-                title: `Job card invoice ${[d.invoice_no, d.supplier].filter(Boolean).join(' · ')} ${incoming ? 'from' : 'to'} ${companyLabel(d.other_company)}`,
+                title: `Job card invoice ${[d.invoice_no, supplierOf(d)].filter(Boolean).join(' · ')} ${incoming ? 'from' : 'to'} ${companyLabel(d.other_company)}`,
                 sub: [d.vehicle, billedTo && `Billed to ${companyLabel(billedTo)} before go-live`]
                     .filter(Boolean).join(' · '),
                 link: d.job_card_number != null
