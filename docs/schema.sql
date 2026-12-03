@@ -1341,7 +1341,7 @@ CREATE FUNCTION public.advance_ledger_lines() RETURNS TABLE(person text, company
              jsonb_agg(jsonb_build_object('invoice_id', l.invoice_id, 'invoice_no', oi.invoice_no,
                                           'job_card_number', jc.job_card_number, 'batch_number', bs.batch_number,
                                           'purchase_invoice_number', pi.purchase_number, 'purchase_invoice_kind', pi.kind,
-                                          'supplier', s.entity_name, 'amount', l.amount)
+                                          'supplier', s.entity_name, 'supplier_number', s.supplier_number, 'amount', l.amount)
                        order by l.created_at, l.id) filter (where l.invoice_id is not null) as paid_against,
              jsonb_agg(jsonb_build_object('advance_id', l.advance_id, 'paid_on', ar.paid_on, 'amount', l.amount)
                        order by l.created_at, l.id) filter (where l.advance_id is not null) as advances_used
@@ -1358,7 +1358,7 @@ CREATE FUNCTION public.advance_ledger_lines() RETURNS TABLE(person text, company
          oi.advance_amount, true, public.invoice_submitted_day(oi),
          oi.invoice_no, jc.job_card_number, bs.batch_number,
          jsonb_build_object(
-             'supplier', s.entity_name, 'supplier_id', s.id,
+             'supplier', s.entity_name, 'supplier_number', s.supplier_number, 'supplier_id', s.id,
              'approved', oi.approved_amount, 'to_supplier', oi.approved_amount - oi.advance_amount,
              'purchase_invoice_id', oi.purchase_invoice_id,
              'purchase_invoice_number', pi.purchase_number,
@@ -1438,7 +1438,9 @@ CREATE FUNCTION public.advance_open_items(p_today date) RETURNS TABLE(person tex
   )
   select o.person, o.company, o.line_id, o.entry_at, o.due_date, public.payment_run_for(o.due_date),
          o.amount, o.remaining, public.ledger_bucket(o.due_date, p_today),
-         o.invoice_no, o.job_card_number, o.batch_number, o.detail->>'supplier'
+         o.invoice_no, o.job_card_number, o.batch_number,
+         -- MAIN-196: "SUP-5 · Name", the code beside the name.
+         coalesce('SUP-' || (o.detail->>'supplier_number') || ' · ', '') || (o.detail->>'supplier')
   from   open_items o
   where  o.remaining > 0
 $$;
@@ -2620,7 +2622,7 @@ BEGIN
         )
         SELECT part_id, set_default, reason FROM directives
     LOOP
-        SELECT p.name, p.default_exclude_from_scrap, p.default_exclusion_reason
+        SELECT public.part_label(p.id, p.name), p.default_exclude_from_scrap, p.default_exclusion_reason
         INTO   v_part_name, v_old_flag, v_old_reason
         FROM   public.parts p
         WHERE  p.id = v_part_default.part_id;
@@ -2681,6 +2683,7 @@ CREATE FUNCTION public.company_ledger_lines(p_company text) RETURNS TABLE(entry_
              'purchase_number', pi.purchase_number,
              'invoice_no',      pi.invoice_number,
              'supplier',        coalesce(s.entity_name, pi.supplier_name),
+             'supplier_number', s.supplier_number,
              'finance_status',  oi.finance_payment_status,
              'invoice_id',      oi.id)
   from   public.purchase_invoices pi
@@ -2713,6 +2716,7 @@ CREATE FUNCTION public.company_ledger_lines(p_company text) RETURNS TABLE(entry_
          jsonb_build_object(
              'invoice_no',      oi.invoice_no,
              'supplier',        s.entity_name,
+             'supplier_number', s.supplier_number,
              'finance_status',  oi.finance_payment_status,
              'job_card_number', jc.job_card_number,
              'vehicle',         jc.vehicle_number,
@@ -2796,6 +2800,7 @@ CREATE FUNCTION public.company_ledger_lines(p_company text) RETURNS TABLE(entry_
              'job_card_number', t.job_card_number,
              'vehicle',         t.vehicle_number,
              'part',            t.part_name,
+             'part_code',       (select pc.part_code from public.parts pc where pc.id = t.part_id),
              'unit',            t.unit,
              'quantity',        t.quantity,
              'amount',          t.amount,
@@ -2831,6 +2836,7 @@ CREATE FUNCTION public.company_ledger_lines(p_company text) RETURNS TABLE(entry_
          jsonb_build_object(
              'invoice_no',      oi.invoice_no,
              'supplier',        s.entity_name,
+             'supplier_number', s.supplier_number,
              'finance_status',  oi.finance_payment_status,
              'job_card_number', jc.job_card_number,
              'vehicle',         jc.vehicle_number,
@@ -2861,6 +2867,7 @@ CREATE FUNCTION public.company_ledger_lines(p_company text) RETURNS TABLE(entry_
          jsonb_build_object(
              'purchase_number', t.purchase_number,
              'part',            t.part_name,
+             'part_code',       (select pc.part_code from public.parts pc where pc.id = t.part_id),
              'unit',            t.unit,
              'quantity',        t.quantity,
              'amount',          t.amount,
@@ -2971,10 +2978,13 @@ BEGIN
     FROM   unnest(v_changed) k;
 
     IF 'supplier_id' = ANY (v_changed) THEN
-        v_old_data := v_old_data || jsonb_build_object('supplier_name',
-            (SELECT entity_name FROM public.suppliers WHERE id = (p_before->>'supplier_id')::uuid));
-        v_new_data := v_new_data || jsonb_build_object('supplier_name',
-            (SELECT entity_name FROM public.suppliers WHERE id = (v_after->>'supplier_id')::uuid));
+        -- MAIN-196: the supplier's code too, so the history reads "SUP-5 · Name".
+        v_old_data := v_old_data || coalesce((SELECT jsonb_build_object('supplier_name', entity_name, 'supplier_number', supplier_number)
+                                     FROM public.suppliers WHERE id = (p_before->>'supplier_id')::uuid),
+                                    jsonb_build_object('supplier_name', NULL));
+        v_new_data := v_new_data || coalesce((SELECT jsonb_build_object('supplier_name', entity_name, 'supplier_number', supplier_number)
+                                     FROM public.suppliers WHERE id = (v_after->>'supplier_id')::uuid),
+                                    jsonb_build_object('supplier_name', NULL));
     END IF;
 
     INSERT INTO public.audit_logs (table_name, record_id, action, old_data, new_data, changed_fields, performed_by)
@@ -3072,7 +3082,7 @@ BEGIN
             -- what pushed the workshop negative, so check here for a usable message.
             IF v_live + r.variance < 0 THEN
                 RAISE EXCEPTION 'Cannot write off % of "%" (%): only % left at this workshop after activity during the audit. Re-count that part and run a fresh audit.',
-                    abs(r.variance), r.part_name_snapshot, public.stock_company_label(r.company), v_live;
+                    abs(r.variance), public.part_label(r.part_id, r.part_name_snapshot), public.stock_company_label(r.company), v_live;
             END IF;
 
             PERFORM public.apply_part_stock_delta(r.part_id, v_location, r.company, r.variance);
@@ -3151,6 +3161,7 @@ CREATE FUNCTION public.consumption_list_rows(p_from date, p_to date) RETURNS SET
         'created_at',           ip.added_at,
         'used_on',              ((ip.added_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date,
         'part_name',            p.name,
+        'part_code',            p.part_code,
         'part_number',          p.part_number,
         'unit',                 p.unit,
         'quantity_used',        ip.quantity_used,
@@ -3162,7 +3173,7 @@ CREATE FUNCTION public.consumption_list_rows(p_from date, p_to date) RETURNS SET
         -- A mechanic page link needs exactly one of them.
         'mechanic_employee_id', CASE WHEN lab.n = 1 THEN lab.employee_id END,
         'status',               jc.status,
-        '_q', lower(concat_ws(' ', p.name, p.part_number, jc.vehicle_number, lab.names, wl.name,
+        '_q', lower(concat_ws(' ', 'prt-' || p.part_code, p.name, p.part_number, jc.vehicle_number, lab.names, wl.name,
                               'jc-' || jc.job_card_number, jc.job_card_number))
     ))
     FROM      public.issue_parts ip
@@ -3191,6 +3202,7 @@ CREATE FUNCTION public.consumption_list_rows(p_from date, p_to date) RETURNS SET
         'created_at',           a.completed_at,
         'used_on',              ((a.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date,
         'part_name',            it.part_name_snapshot,
+        'part_code',            ap.part_code,
         'part_number',          it.part_number_snapshot,
         'unit',                 it.unit_snapshot,
         'quantity_used',        CASE WHEN it.variance < 0 THEN r.quantity ELSE -r.quantity END,
@@ -3199,12 +3211,13 @@ CREATE FUNCTION public.consumption_list_rows(p_from date, p_to date) RETURNS SET
         'workshop',             wl.name,
         'status',               r.reason,
         'audit_reason_notes',   r.notes,
-        '_q', lower(concat_ws(' ', it.part_name_snapshot, it.part_number_snapshot, wl.name,
+        '_q', lower(concat_ws(' ', 'prt-' || ap.part_code, it.part_name_snapshot, it.part_number_snapshot, wl.name,
                               'aud-' || a.audit_number, r.notes))
     ))
     FROM      public.stock_audit_item_reasons r
     JOIN      public.stock_audit_items it     ON it.id = r.audit_item_id
     JOIN      public.stock_audits a           ON a.id  = it.audit_id
+    LEFT JOIN public.parts ap                 ON ap.id = it.part_id
     LEFT JOIN public.workshop_locations wl    ON wl.id = a.location_id
     WHERE a.status = 'completed'
       AND a.completed_at IS NOT NULL
@@ -3271,12 +3284,12 @@ BEGIN
     FROM   public.part_stock
     WHERE  part_id = NEW.part_id AND location_id = v_location_id;
 
-    SELECT name, unit INTO v_part FROM public.parts WHERE id = NEW.part_id;
+    SELECT name, unit, part_code INTO v_part FROM public.parts WHERE id = NEW.part_id;
 
     IF v_have_total < NEW.quantity_used THEN
         SELECT name INTO v_location FROM public.workshop_locations WHERE id = v_location_id;
         RAISE EXCEPTION 'Not enough stock: % has % available at %, needed %.',
-            COALESCE(v_part.name, 'part'), v_have_total, COALESCE(v_location, 'this location'), NEW.quantity_used;
+            COALESCE(public.part_label(NEW.part_id, v_part.name), 'part'), v_have_total, COALESCE(v_location, 'this location'), NEW.quantity_used;
     END IF;
 
     v_take_first := least(v_have_first, NEW.quantity_used);
@@ -3285,7 +3298,7 @@ BEGIN
        AND auth.uid() IS NOT NULL
        AND coalesce(current_setting('app.spare_transfer', true), '') <> 'on' THEN
         RAISE EXCEPTION '%: % must be transferred from %, which holds the stock at this workshop.',
-            v_part.name,
+            public.part_label(NEW.part_id, v_part.name),
             CASE WHEN v_take_first > 0
                  THEN format('%s %s are under %s, the other %s', v_take_first, coalesce(v_part.unit, ''),
                              public.stock_company_label(v_first), NEW.quantity_used - v_take_first)
@@ -3293,7 +3306,7 @@ BEGIN
             END,
             public.stock_company_label(v_second)
             USING HINT = 'NEEDS_TRANSFER',
-                  DETAIL = json_build_object('part_id', NEW.part_id, 'part_name', v_part.name, 'unit', v_part.unit,
+                  DETAIL = json_build_object('part_id', NEW.part_id, 'part_name', v_part.name, 'part_code', v_part.part_code, 'unit', v_part.unit,
                                              'to_company', v_first, 'from_company', v_second,
                                              'own_quantity', v_take_first,
                                              'quantity', NEW.quantity_used - v_take_first)::text;
@@ -3680,7 +3693,7 @@ BEGIN
                'purchase_invoice_id', l.detail->'purchase_invoice_id',
                'purchase_invoice_number', l.detail->'purchase_invoice_number',
                'purchase_invoice_kind', l.detail->'purchase_invoice_kind',
-               'supplier', l.detail->'supplier', 'approved', l.detail->'approved',
+               'supplier', l.detail->'supplier', 'supplier_number', l.detail->'supplier_number', 'approved', l.detail->'approved',
                'payable', l.amount, 'paid', l.detail->'paid', 'still_due', l.detail->'still_due',
                'due_date', l.due_date, 'run_date', public.payment_run_for(l.due_date),
                'bucket', public.ledger_bucket(l.due_date, v_today))
@@ -3748,6 +3761,7 @@ CREATE FUNCTION public.get_blocking_scrap_for_issue_part(p_issue_part_id uuid) R
         'is_blocking',           true,
         'scrap_inventory_id',    si.id,
         'part_name',             si.part_name_snapshot,
+        'part_code',             public.part_code(si),
         'status',                si.status,
         'downstream_record_type', CASE
             WHEN si.status = 'sold'                  THEN 'disposal'
@@ -3961,13 +3975,13 @@ BEGIN
             'line_id', 'kind', 'cost_date', 'vehicle_number', 'company', 'hub', 'site',
             'category', 'split_count', 'amount', 'hours', 'price_missing', 'awaiting_finance',
             'job_card_id', 'job_card_number', 'job_card_status', 'job_card_type', 'job_card_odometer',
-            'batch_number', 'work_type', 'work_type_other', 'part_name', 'quantity', 'unit'),
+            'batch_number', 'work_type', 'work_type_other', 'part_name', 'quantity', 'unit', 'part_code'),
         'rows', coalesce((
             SELECT jsonb_agg(jsonb_build_array(
                        l.line_id, l.kind, l.cost_date, l.vehicle_number, l.company, l.hub, l.site,
                        l.category, l.split_count, l.amount, l.hours, l.price_missing, l.awaiting_finance,
                        l.job_card_id, l.job_card_number, l.job_card_status, l.job_card_type, l.job_card_odometer,
-                       l.batch_number, l.work_type, l.work_type_other, l.part_name, l.quantity, l.unit)
+                       l.batch_number, l.work_type, l.work_type_other, l.part_name, l.quantity, l.unit, l.part_code)
                    ORDER BY l.line_id)
             FROM public.maintenance_cost_lines(p_filters) l), '[]'::jsonb)
     );
@@ -5200,6 +5214,7 @@ CREATE FUNCTION public.invoice_list_rows(p_from date, p_to date) RETURNS SETOF j
         'invoice_type',   t.invoice_type,
         'cancelled',      coalesce(bs.status = 'Cancelled', false),
         'supplier',       s.entity_name,
+        'supplier_number', s.supplier_number,
         'vehicle',        CASE WHEN jc.id IS NOT NULL THEN jc.vehicle_number ELSE bv.names END,
         -- Invoice numbers in natural order: each run of digits padded, so "187" < "1234".
         'invoice_no_key', (SELECT string_agg(CASE WHEN x.t ~ '^[0-9]+$' THEN lpad(x.t, 20, '0') ELSE x.t END, '' ORDER BY m.ord)
@@ -5221,19 +5236,19 @@ CREATE FUNCTION public.invoice_list_rows(p_from date, p_to date) RETURNS SETOF j
                    'id', jc.id, 'job_card_number', jc.job_card_number,
                    'vehicle_number', jc.vehicle_number, 'status', jc.status,
                    'completed_at', jc.completed_at, 'invoice_url', jc.invoice_url,
-                   'supplier', CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id', s.id, 'entity_name', s.entity_name) END) END,
+                   'supplier', CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id', s.id, 'entity_name', s.entity_name, 'supplier_number', s.supplier_number) END) END,
         'batch_service', CASE WHEN bs.id IS NOT NULL THEN jsonb_build_object(
                    'id', bs.id, 'batch_number', bs.batch_number, 'invoice_url', bs.invoice_url,
                    'status', bs.status, 'cancel_reason', bs.cancel_reason, 'cancelled_at', bs.cancelled_at,
-                   'supplier', CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id', s.id, 'entity_name', s.entity_name) END,
+                   'supplier', CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id', s.id, 'entity_name', s.entity_name, 'supplier_number', s.supplier_number) END,
                    'vehicles', bv.vehicles) END,
         'purchase_invoice', CASE WHEN pi.id IS NOT NULL THEN jsonb_build_object(
                    'id', pi.id, 'purchase_number', pi.purchase_number,
                    'kind', pi.kind, 'invoice_number', pi.invoice_number,
                    'invoice_file_url', pi.invoice_file_url, 'total_amount', pi.total_amount,
-                   'supplier', CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id', s.id, 'entity_name', s.entity_name) END) END,
+                   'supplier', CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id', s.id, 'entity_name', s.entity_name, 'supplier_number', s.supplier_number) END) END,
         '_q', lower(concat_ws(' ',
-                   oi.invoice_no, oi.finance_remark, s.entity_name,
+                   oi.invoice_no, oi.finance_remark, s.entity_name, 'sup-' || s.supplier_number,
                    CASE WHEN jc.id IS NOT NULL THEN '#' || jc.job_card_number || ' ' || jc.vehicle_number END,
                    CASE WHEN bs.id IS NOT NULL THEN 'MVI-' || bs.batch_number || ' ' || bv.names END,
                    CASE WHEN pi.id IS NOT NULL THEN 'PI-' || pi.purchase_number || ' ' || pi.kind || ' ' || coalesce(pi.invoice_number, '') END))
@@ -5532,6 +5547,7 @@ CREATE FUNCTION public.job_card_list_rows(p_from date, p_to date) RETURNS SETOF 
         'type',             jc.type,
         -- In-house: everyone who logged labour on it (MAIN-116); outsourced: the supplier.
         'assignee',         CASE WHEN jc.type = 'InHouse' THEN lab.names ELSE s.entity_name END,
+        'supplier_number',  CASE WHEN jc.type <> 'InHouse' THEN s.supplier_number END,
         'location_id',      jc.location_id,
         'workshop',         wl.name,
         'status',           jc.status,
@@ -5539,7 +5555,7 @@ CREATE FUNCTION public.job_card_list_rows(p_from date, p_to date) RETURNS SETOF 
         'issue_count',      coalesce(iss.issue_count, 0),
         -- NULL for anyone who may not see costs (job_card_value checks).
         'value',            public.job_card_value(jc),
-        '_q', lower(concat_ws(' ', jc.job_card_number, jc.vehicle_number, jc.site, s.entity_name, lab.names, wl.name))
+        '_q', lower(concat_ws(' ', jc.job_card_number, jc.vehicle_number, jc.site, s.entity_name, 'sup-' || s.supplier_number, lab.names, wl.name))
     ))
     FROM public.job_cards jc
     LEFT JOIN public.suppliers          s  ON s.id  = jc.supplier_id
@@ -6252,7 +6268,7 @@ ALTER FUNCTION public.log_outsource_invoice_change() OWNER TO postgres;
 -- Name: maintenance_cost_lines(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
-CREATE FUNCTION public.maintenance_cost_lines(p_filters jsonb DEFAULT '{}'::jsonb) RETURNS TABLE(line_id text, kind text, cost_date date, vehicle_number text, company text, hub text, site text, category text, split_count integer, amount numeric, hours numeric, price_missing boolean, awaiting_finance boolean, job_card_id uuid, job_card_number integer, job_card_status text, job_card_type text, job_card_odometer integer, batch_number integer, work_type text, work_type_other text, part_name text, quantity numeric, unit text)
+CREATE FUNCTION public.maintenance_cost_lines(p_filters jsonb DEFAULT '{}'::jsonb) RETURNS TABLE(line_id text, kind text, cost_date date, vehicle_number text, company text, hub text, site text, category text, split_count integer, amount numeric, hours numeric, price_missing boolean, awaiting_finance boolean, job_card_id uuid, job_card_number integer, job_card_status text, job_card_type text, job_card_odometer integer, batch_number integer, work_type text, work_type_other text, part_name text, quantity numeric, unit text, part_code integer)
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -6282,7 +6298,7 @@ BEGIN
                jc.id AS job_card_id, jc.job_card_number, jc.status AS job_card_status,
                jc.type AS job_card_type, jc.odometer AS job_card_odometer,
                NULL::integer AS batch_number, NULL::text AS work_type, NULL::text AS work_type_other,
-               NULL::text AS part_name, NULL::numeric AS quantity, NULL::text AS unit
+               NULL::text AS part_name, NULL::numeric AS quantity, NULL::text AS unit, NULL::integer AS part_code
         FROM   jc
 
         UNION ALL
@@ -6296,7 +6312,7 @@ BEGIN
                c.amt IS NULL, false,
                jc.id, jc.job_card_number, jc.status, jc.type, jc.odometer,
                NULL::integer, NULL::text, NULL::text,
-               p.name, ip.quantity_used, p.unit
+               p.name, ip.quantity_used, p.unit, p.part_code
         FROM   jc
         JOIN   public.issues i       ON i.job_card_id = jc.id
         JOIN   public.issue_parts ip ON ip.issue_id = i.id
@@ -6317,7 +6333,7 @@ BEGIN
                oi.finance_payment_status NOT IN ('Accepted', 'GST reconciled & closed', 'GST not applicable & closed'),
                jc.id, jc.job_card_number, jc.status, jc.type, jc.odometer,
                NULL::integer, NULL::text, NULL::text,
-               NULL::text, NULL::numeric, NULL::text
+               NULL::text, NULL::numeric, NULL::text, NULL::integer
         FROM   jc
         JOIN   public.outsource_invoices oi ON oi.job_card_id = jc.id
         JOIN   public.issues i ON i.job_card_id = jc.id
@@ -6337,7 +6353,7 @@ BEGIN
                coalesce(oi.finance_payment_status, 'New') NOT IN ('Accepted', 'GST reconciled & closed', 'GST not applicable & closed'),
                bsv.job_card_id, lj.job_card_number, NULL::text, NULL::text, NULL::integer,
                bs.batch_number, bsv.work_type, bsv.work_type_other,
-               NULL::text, bsv.quantity::numeric, NULL::text
+               NULL::text, bsv.quantity::numeric, NULL::text, NULL::integer
         FROM   public.batch_service_vehicles bsv
         JOIN   public.batch_services bs ON bs.id = bsv.batch_service_id
         LEFT   JOIN public.outsource_invoices oi ON oi.batch_service_id = bs.id
@@ -6357,7 +6373,7 @@ BEGIN
                false, false,
                jc.id, jc.job_card_number, jc.status, jc.type, jc.odometer,
                NULL::integer, NULL::text, NULL::text,
-               NULL::text, NULL::numeric, NULL::text
+               NULL::text, NULL::numeric, NULL::text, NULL::integer
         FROM   jc
         JOIN   public.issues i ON i.job_card_id = jc.id
         CROSS  JOIN LATERAL (
@@ -6371,7 +6387,7 @@ BEGIN
     SELECT l.line_id, l.kind, l.cost_date, l.vehicle_number, l.company, l.hub, l.site,
            l.category, l.split_count, l.amount, l.hours, l.price_missing, l.awaiting_finance,
            l.job_card_id, l.job_card_number, l.job_card_status, l.job_card_type, l.job_card_odometer,
-           l.batch_number, l.work_type, l.work_type_other, l.part_name, l.quantity, l.unit
+           l.batch_number, l.work_type, l.work_type_other, l.part_name, l.quantity, l.unit, l.part_code
     FROM   lines l
     WHERE  (v_from IS NULL OR l.cost_date >= v_from)
       AND  (v_to   IS NULL OR l.cost_date <= v_to)
@@ -6383,13 +6399,6 @@ $$;
 
 
 ALTER FUNCTION public.maintenance_cost_lines(p_filters jsonb) OWNER TO postgres;
-
---
--- Name: FUNCTION maintenance_cost_lines(p_filters jsonb); Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON FUNCTION public.maintenance_cost_lines(p_filters jsonb) IS 'MAIN-164: every maintenance cost line (in-house spares, outsourced invoices split across issues, multi-vehicle invoice lines), labour hours and one row per job card, with date (IST), vehicle, company, hub, site and category. Service-role only; the app reads it through get_maintenance_cost. p_filters {from, to, vehicle} is jsonb — do not add a parameter.';
-
 
 --
 -- Name: move_invoice_stock_on_location_change(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -6495,6 +6504,191 @@ $$;
 ALTER FUNCTION public.outsource_invoice_type(p_job_card_id uuid, p_batch_service_id uuid, p_purchase_kind text) OWNER TO postgres;
 
 --
+-- Name: scrap_excluded_parts; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.scrap_excluded_parts (
+    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
+    source_job_card_id uuid NOT NULL,
+    source_issue_id uuid NOT NULL,
+    source_issue_part_id uuid,
+    part_id_snapshot uuid,
+    part_name_snapshot text NOT NULL,
+    quantity_snapshot numeric(10,2) NOT NULL,
+    reason public.scrap_exclusion_reason NOT NULL,
+    notes text,
+    excluded_by uuid NOT NULL,
+    excluded_at timestamp with time zone DEFAULT now() NOT NULL,
+    from_part_default boolean DEFAULT false NOT NULL
+);
+
+
+ALTER TABLE public.scrap_excluded_parts OWNER TO postgres;
+
+--
+-- Name: COLUMN scrap_excluded_parts.from_part_default; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.scrap_excluded_parts.from_part_default IS 'True when this exclusion was pre-filled from parts.default_exclude_from_scrap and left unchanged by the exec.';
+
+
+--
+-- Name: part_code(public.scrap_excluded_parts); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.part_code(public.scrap_excluded_parts) RETURNS integer
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $_$ SELECT part_code FROM public.parts WHERE id = $1.part_id_snapshot; $_$;
+
+
+ALTER FUNCTION public.part_code(public.scrap_excluded_parts) OWNER TO postgres;
+
+--
+-- Name: FUNCTION part_code(public.scrap_excluded_parts); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.part_code(public.scrap_excluded_parts) IS 'MAIN-196: the part''s PRT code, as a computed field.';
+
+
+--
+-- Name: scrap_inventory; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.scrap_inventory (
+    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
+    source_ticket_id uuid,
+    source_job_card_id uuid,
+    source_issue_id uuid,
+    source_issue_part_id uuid,
+    source_vehicle_number text,
+    part_id_snapshot uuid,
+    part_name_snapshot text NOT NULL,
+    part_number_snapshot text,
+    quantity_snapshot numeric(10,2) NOT NULL,
+    unit_snapshot text NOT NULL,
+    description text,
+    notes text,
+    estimated_value numeric(10,2),
+    photos text[] DEFAULT '{}'::text[] NOT NULL,
+    status public.scrap_item_status DEFAULT 'in_storage'::public.scrap_item_status NOT NULL,
+    received_by uuid,
+    received_at timestamp with time zone,
+    current_location text,
+    outsource_part_disposition_snapshot public.outsource_part_disposition,
+    outsource_vendor_credit_amount_snapshot numeric(10,2),
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid,
+    location_id uuid DEFAULT 'a1e1d4c0-0000-4000-8000-000000000001'::uuid NOT NULL,
+    source_audit_reason_id uuid,
+    company text DEFAULT 'nvs_travels'::text NOT NULL,
+    CONSTRAINT scrap_inventory_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
+    CONSTRAINT scrap_inventory_one_source_check CHECK ((num_nonnulls(source_job_card_id, source_audit_reason_id) = 1))
+);
+
+
+ALTER TABLE public.scrap_inventory OWNER TO postgres;
+
+--
+-- Name: COLUMN scrap_inventory.location_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.scrap_inventory.location_id IS 'Workshop holding this salvage item, inherited from the source job card. Supersedes the unused free-text current_location column.';
+
+
+--
+-- Name: COLUMN scrap_inventory.source_audit_reason_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.scrap_inventory.source_audit_reason_id IS 'The Damaged line of a stock audit this item came from. Exactly one of this and source_job_card_id is set.';
+
+
+--
+-- Name: COLUMN scrap_inventory.company; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.scrap_inventory.company IS 'The company this scrap belongs to (MAIN-157): from a job card, its vehicle''s company; from an audit, the counted stock''s company. Scrap from before then is NVS Travels.';
+
+
+--
+-- Name: part_code(public.scrap_inventory); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.part_code(public.scrap_inventory) RETURNS integer
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $_$ SELECT part_code FROM public.parts WHERE id = $1.part_id_snapshot; $_$;
+
+
+ALTER FUNCTION public.part_code(public.scrap_inventory) OWNER TO postgres;
+
+--
+-- Name: FUNCTION part_code(public.scrap_inventory); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.part_code(public.scrap_inventory) IS 'MAIN-196: the part''s PRT code, as a computed field.';
+
+
+--
+-- Name: scrap_transfers; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.scrap_transfers (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    scrap_refurbishment_id uuid NOT NULL,
+    purchase_invoice_id uuid NOT NULL,
+    purchase_number integer,
+    scrap_inventory_id uuid,
+    part_id uuid NOT NULL,
+    part_name text NOT NULL,
+    unit text,
+    quantity numeric(12,2) NOT NULL,
+    from_company text NOT NULL,
+    to_company text NOT NULL,
+    amount numeric(14,2) NOT NULL,
+    gst numeric(14,2) DEFAULT 0 NOT NULL,
+    gst_rate numeric(5,2) DEFAULT 0 NOT NULL,
+    limit_amount numeric(14,2) NOT NULL,
+    posted_at timestamp with time zone DEFAULT now() NOT NULL,
+    posted_by uuid,
+    posted_by_name text,
+    CONSTRAINT scrap_transfers_amount_check CHECK (((amount > (0)::numeric) AND (amount < limit_amount) AND (gst >= (0)::numeric) AND (gst <= amount))),
+    CONSTRAINT scrap_transfers_companies_check CHECK (((from_company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text])) AND (to_company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text])) AND (from_company <> to_company))),
+    CONSTRAINT scrap_transfers_quantity_check CHECK ((quantity > (0)::numeric))
+);
+
+
+ALTER TABLE public.scrap_transfers OWNER TO postgres;
+
+--
+-- Name: TABLE scrap_transfers; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.scrap_transfers IS 'MAIN-187: the other company''s scrap used on a refurbishment, at the value the exec gave (above 0, below limit_amount = quantity × the part''s latest cost incl. GST). Written only by record_refurbishment; read into company_ledger_lines. Part, unit and posted_by are snapshots, not foreign keys.';
+
+
+--
+-- Name: part_code(public.scrap_transfers); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.part_code(public.scrap_transfers) RETURNS integer
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $_$ SELECT part_code FROM public.parts WHERE id = $1.part_id; $_$;
+
+
+ALTER FUNCTION public.part_code(public.scrap_transfers) OWNER TO postgres;
+
+--
+-- Name: FUNCTION part_code(public.scrap_transfers); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.part_code(public.scrap_transfers) IS 'MAIN-196: the part''s PRT code, as a computed field.';
+
+
+--
 -- Name: part_cost_consumers(uuid, text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -6581,6 +6775,27 @@ $$;
 
 
 ALTER FUNCTION public.part_cost_lots(p_part_id uuid, p_company text) OWNER TO postgres;
+
+--
+-- Name: part_label(uuid, text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.part_label(p_part_id uuid, p_name text) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT coalesce((SELECT 'PRT-' || part_code || ' · ' FROM public.parts WHERE id = p_part_id), '') || coalesce(p_name, '');
+$$;
+
+
+ALTER FUNCTION public.part_label(p_part_id uuid, p_name text) OWNER TO postgres;
+
+--
+-- Name: FUNCTION part_label(p_part_id uuid, p_name text); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.part_label(p_part_id uuid, p_name text) IS 'MAIN-196: "PRT-57 · <name>" for messages that name a part.';
+
 
 --
 -- Name: part_latest_cost_gst_rate(uuid); Type: FUNCTION; Schema: public; Owner: postgres
@@ -7343,14 +7558,14 @@ BEGIN
             IF v_scrap.location_id <> v_location THEN
                 RAISE EXCEPTION '%', json_build_object(
                     'error_code',    'WRONG_WORKSHOP',
-                    'error_message', format('"%s" is held at another workshop.', v_scrap.part_name_snapshot),
+                    'error_message', format('"%s" is held at another workshop.', public.part_label(v_scrap.part_id_snapshot, v_scrap.part_name_snapshot)),
                     'details',       null
                 )::text;
             END IF;
             IF v_quantity > v_scrap.quantity_snapshot THEN
                 RAISE EXCEPTION '%', json_build_object(
                     'error_code',    'QUANTITY_EXCEEDS_SCRAP',
-                    'error_message', format('Only %s of "%s" is in scrap.', v_scrap.quantity_snapshot, v_scrap.part_name_snapshot),
+                    'error_message', format('Only %s of "%s" is in scrap.', v_scrap.quantity_snapshot, public.part_label(v_scrap.part_id_snapshot, v_scrap.part_name_snapshot)),
                     'details',       null
                 )::text;
             END IF;
@@ -7368,7 +7583,7 @@ BEGIN
                     RAISE EXCEPTION '%', json_build_object(
                         'error_code',    'TRANSFER_NO_PRICE',
                         'error_message', format('"%s" is %s scrap and has no purchase price, so it cannot be transferred to %s.',
-                                                v_scrap.part_name_snapshot,
+                                                public.part_label(v_scrap.part_id_snapshot, v_scrap.part_name_snapshot),
                                                 public.stock_company_label(v_scrap.company),
                                                 public.stock_company_label(v_billed_to)),
                         'details',       json_build_object('scrap_inventory_id', v_scrap_id)
@@ -7381,7 +7596,7 @@ BEGIN
                     RAISE EXCEPTION '%', json_build_object(
                         'error_code',    'TRANSFER_VALUE_REQUIRED',
                         'error_message', format('"%s" is %s scrap. Enter a transfer value above ₹0 to use it for %s.',
-                                                v_scrap.part_name_snapshot,
+                                                public.part_label(v_scrap.part_id_snapshot, v_scrap.part_name_snapshot),
                                                 public.stock_company_label(v_scrap.company),
                                                 public.stock_company_label(v_billed_to)),
                         'details',       json_build_object('scrap_inventory_id', v_scrap_id)
@@ -7391,7 +7606,7 @@ BEGIN
                     RAISE EXCEPTION '%', json_build_object(
                         'error_code',    'TRANSFER_VALUE_TOO_HIGH',
                         'error_message', format('The transfer value of "%s" must be less than ₹%s, its purchase value.',
-                                                v_scrap.part_name_snapshot,
+                                                public.part_label(v_scrap.part_id_snapshot, v_scrap.part_name_snapshot),
                                                 to_char(v_limit, 'FM999999999990.00')),
                         'details',       json_build_object('scrap_inventory_id', v_scrap_id, 'limit', v_limit)
                     )::text;
@@ -9561,7 +9776,7 @@ BEGIN
         FROM   jsonb_array_elements(p_items) AS elem
     LOOP
         v_item_id := NULL;
-        SELECT id, variance, part_name_snapshot INTO v_item_id, v_variance, v_part_name
+        SELECT id, variance, public.part_label(part_id, part_name_snapshot) INTO v_item_id, v_variance, v_part_name
         FROM   public.stock_audit_items
         WHERE  audit_id = p_audit_id AND part_id = r.part_id AND company = r.company;
 
@@ -10240,7 +10455,7 @@ DECLARE
     v_qty  numeric;
     v_q    jsonb;
 BEGIN
-    SELECT ip.*, jc.id AS jc_id, jc.job_card_number, jc.vehicle_number, p.name AS part_name, p.unit
+    SELECT ip.*, jc.id AS jc_id, jc.job_card_number, jc.vehicle_number, p.name AS part_name, p.part_code, p.unit
     INTO   v_ip
     FROM   public.issue_parts ip
     JOIN   public.issues    i  ON i.id = ip.issue_id
@@ -10266,6 +10481,7 @@ BEGIN
         'issue_part_id',   p_issue_part_id,
         'part_id',         v_ip.part_id,
         'part_name',       v_ip.part_name,
+        'part_code',       v_ip.part_code,
         'unit',            v_ip.unit,
         'from_company',    v_from,
         'to_company',      v_to,
@@ -10613,11 +10829,11 @@ BEGIN
             LIMIT  1;
 
             IF v_qty IS NOT NULL THEN
-                SELECT name, unit INTO v_part FROM public.parts WHERE id = NEW.part_id;
+                SELECT name, unit, part_code INTO v_part FROM public.parts WHERE id = NEW.part_id;
                 RAISE EXCEPTION 'No price is recorded for % (%): some of its stock never came in on a recorded purchase.',
-                    v_part.name, public.stock_company_label(v_company)
+                    public.part_label(NEW.part_id, v_part.name), public.stock_company_label(v_company)
                     USING HINT = 'PART_NEEDS_PRICE',
-                          DETAIL = json_build_object('part_id', NEW.part_id, 'part_name', v_part.name,
+                          DETAIL = json_build_object('part_id', NEW.part_id, 'part_name', v_part.name, 'part_code', v_part.part_code,
                                                      'unit', v_part.unit, 'company', v_company,
                                                      'quantity', v_qty)::text;
             END IF;
@@ -11249,67 +11465,6 @@ $$;
 
 
 ALTER FUNCTION public.transfer_stock(p_from uuid, p_to uuid, p_items jsonb, p_notes text) OWNER TO postgres;
-
---
--- Name: scrap_inventory; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.scrap_inventory (
-    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
-    source_ticket_id uuid,
-    source_job_card_id uuid,
-    source_issue_id uuid,
-    source_issue_part_id uuid,
-    source_vehicle_number text,
-    part_id_snapshot uuid,
-    part_name_snapshot text NOT NULL,
-    part_number_snapshot text,
-    quantity_snapshot numeric(10,2) NOT NULL,
-    unit_snapshot text NOT NULL,
-    description text,
-    notes text,
-    estimated_value numeric(10,2),
-    photos text[] DEFAULT '{}'::text[] NOT NULL,
-    status public.scrap_item_status DEFAULT 'in_storage'::public.scrap_item_status NOT NULL,
-    received_by uuid,
-    received_at timestamp with time zone,
-    current_location text,
-    outsource_part_disposition_snapshot public.outsource_part_disposition,
-    outsource_vendor_credit_amount_snapshot numeric(10,2),
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    created_by uuid NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_by uuid,
-    location_id uuid DEFAULT 'a1e1d4c0-0000-4000-8000-000000000001'::uuid NOT NULL,
-    source_audit_reason_id uuid,
-    company text DEFAULT 'nvs_travels'::text NOT NULL,
-    CONSTRAINT scrap_inventory_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
-    CONSTRAINT scrap_inventory_one_source_check CHECK ((num_nonnulls(source_job_card_id, source_audit_reason_id) = 1))
-);
-
-
-ALTER TABLE public.scrap_inventory OWNER TO postgres;
-
---
--- Name: COLUMN scrap_inventory.location_id; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.scrap_inventory.location_id IS 'Workshop holding this salvage item, inherited from the source job card. Supersedes the unused free-text current_location column.';
-
-
---
--- Name: COLUMN scrap_inventory.source_audit_reason_id; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.scrap_inventory.source_audit_reason_id IS 'The Damaged line of a stock audit this item came from. Exactly one of this and source_job_card_id is set.';
-
-
---
--- Name: COLUMN scrap_inventory.company; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.scrap_inventory.company IS 'The company this scrap belongs to (MAIN-157): from a job card, its vehicle''s company; from an audit, the counted stock''s company. Scrap from before then is NVS Travels.';
-
 
 --
 -- Name: transfer_unit_cost(public.scrap_inventory); Type: FUNCTION; Schema: public; Owner: postgres
@@ -16090,6 +16245,7 @@ CREATE TABLE public.parts (
     default_exclude_from_scrap boolean DEFAULT false NOT NULL,
     default_exclusion_reason public.scrap_exclusion_reason,
     name_key text GENERATED ALWAYS AS (public.part_name_key(name)) STORED,
+    part_code integer NOT NULL,
     CONSTRAINT parts_created_via_check CHECK ((created_via = ANY (ARRAY['manual'::text, 'outsource_jobcard'::text]))),
     CONSTRAINT parts_default_exclusion_reason_check CHECK (
 CASE
@@ -16120,6 +16276,27 @@ COMMENT ON COLUMN public.parts.default_exclusion_reason IS 'Exclusion reason pre
 --
 
 COMMENT ON COLUMN public.parts.name_key IS 'part_name_key(name): unique, so no two parts share a name ignoring capitals and extra spaces (MAIN-148).';
+
+
+--
+-- Name: COLUMN parts.part_code; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.parts.part_code IS 'Running code shown as PRT-<n> beside the part''s name everywhere (MAIN-196). Never changed or reused; separate from part_number, the maker''s Part No.';
+
+
+--
+-- Name: parts_part_code_seq; Type: SEQUENCE; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.parts ALTER COLUMN part_code ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.parts_part_code_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
 
 
 --
@@ -16274,35 +16451,6 @@ CREATE TABLE public.scrap_disposal_items (
 ALTER TABLE public.scrap_disposal_items OWNER TO postgres;
 
 --
--- Name: scrap_excluded_parts; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.scrap_excluded_parts (
-    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
-    source_job_card_id uuid NOT NULL,
-    source_issue_id uuid NOT NULL,
-    source_issue_part_id uuid,
-    part_id_snapshot uuid,
-    part_name_snapshot text NOT NULL,
-    quantity_snapshot numeric(10,2) NOT NULL,
-    reason public.scrap_exclusion_reason NOT NULL,
-    notes text,
-    excluded_by uuid NOT NULL,
-    excluded_at timestamp with time zone DEFAULT now() NOT NULL,
-    from_part_default boolean DEFAULT false NOT NULL
-);
-
-
-ALTER TABLE public.scrap_excluded_parts OWNER TO postgres;
-
---
--- Name: COLUMN scrap_excluded_parts.from_part_default; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.scrap_excluded_parts.from_part_default IS 'True when this exclusion was pre-filled from parts.default_exclude_from_scrap and left unchanged by the exec.';
-
-
---
 -- Name: scrap_refurbishments; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -16328,44 +16476,6 @@ ALTER TABLE public.scrap_refurbishments OWNER TO postgres;
 --
 
 COMMENT ON COLUMN public.scrap_refurbishments.scrap_inventory_id IS 'NULL when the part was never recorded as scrap ("Scrap source details missing") — for example it was excluded at job card closure but kept in the scrap room. A comment is then required.';
-
-
---
--- Name: scrap_transfers; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.scrap_transfers (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    scrap_refurbishment_id uuid NOT NULL,
-    purchase_invoice_id uuid NOT NULL,
-    purchase_number integer,
-    scrap_inventory_id uuid,
-    part_id uuid NOT NULL,
-    part_name text NOT NULL,
-    unit text,
-    quantity numeric(12,2) NOT NULL,
-    from_company text NOT NULL,
-    to_company text NOT NULL,
-    amount numeric(14,2) NOT NULL,
-    gst numeric(14,2) DEFAULT 0 NOT NULL,
-    gst_rate numeric(5,2) DEFAULT 0 NOT NULL,
-    limit_amount numeric(14,2) NOT NULL,
-    posted_at timestamp with time zone DEFAULT now() NOT NULL,
-    posted_by uuid,
-    posted_by_name text,
-    CONSTRAINT scrap_transfers_amount_check CHECK (((amount > (0)::numeric) AND (amount < limit_amount) AND (gst >= (0)::numeric) AND (gst <= amount))),
-    CONSTRAINT scrap_transfers_companies_check CHECK (((from_company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text])) AND (to_company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text])) AND (from_company <> to_company))),
-    CONSTRAINT scrap_transfers_quantity_check CHECK ((quantity > (0)::numeric))
-);
-
-
-ALTER TABLE public.scrap_transfers OWNER TO postgres;
-
---
--- Name: TABLE scrap_transfers; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON TABLE public.scrap_transfers IS 'MAIN-187: the other company''s scrap used on a refurbishment, at the value the exec gave (above 0, below limit_amount = quantity × the part''s latest cost incl. GST). Written only by record_refurbishment; read into company_ledger_lines. Part, unit and posted_by are snapshots, not foreign keys.';
 
 
 --
@@ -18110,6 +18220,14 @@ ALTER TABLE ONLY public.part_units
 
 ALTER TABLE ONLY public.part_units
     ADD CONSTRAINT part_units_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: parts parts_part_code_key; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.parts
+    ADD CONSTRAINT parts_part_code_key UNIQUE (part_code);
 
 
 --
@@ -24944,6 +25062,60 @@ GRANT ALL ON FUNCTION public.outsource_invoice_type(p_job_card_id uuid, p_batch_
 
 
 --
+-- Name: TABLE scrap_excluded_parts; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.scrap_excluded_parts TO anon;
+GRANT ALL ON TABLE public.scrap_excluded_parts TO authenticated;
+GRANT ALL ON TABLE public.scrap_excluded_parts TO service_role;
+
+
+--
+-- Name: FUNCTION part_code(public.scrap_excluded_parts); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.part_code(public.scrap_excluded_parts) TO anon;
+GRANT ALL ON FUNCTION public.part_code(public.scrap_excluded_parts) TO authenticated;
+GRANT ALL ON FUNCTION public.part_code(public.scrap_excluded_parts) TO service_role;
+
+
+--
+-- Name: TABLE scrap_inventory; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.scrap_inventory TO anon;
+GRANT ALL ON TABLE public.scrap_inventory TO authenticated;
+GRANT ALL ON TABLE public.scrap_inventory TO service_role;
+
+
+--
+-- Name: FUNCTION part_code(public.scrap_inventory); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.part_code(public.scrap_inventory) TO anon;
+GRANT ALL ON FUNCTION public.part_code(public.scrap_inventory) TO authenticated;
+GRANT ALL ON FUNCTION public.part_code(public.scrap_inventory) TO service_role;
+
+
+--
+-- Name: TABLE scrap_transfers; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.scrap_transfers TO anon;
+GRANT ALL ON TABLE public.scrap_transfers TO authenticated;
+GRANT ALL ON TABLE public.scrap_transfers TO service_role;
+
+
+--
+-- Name: FUNCTION part_code(public.scrap_transfers); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.part_code(public.scrap_transfers) TO anon;
+GRANT ALL ON FUNCTION public.part_code(public.scrap_transfers) TO authenticated;
+GRANT ALL ON FUNCTION public.part_code(public.scrap_transfers) TO service_role;
+
+
+--
 -- Name: FUNCTION part_cost_consumers(p_part_id uuid, p_company text); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -24965,6 +25137,15 @@ GRANT ALL ON FUNCTION public.part_cost_gap(p_part_id uuid, p_company text) TO se
 
 REVOKE ALL ON FUNCTION public.part_cost_lots(p_part_id uuid, p_company text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.part_cost_lots(p_part_id uuid, p_company text) TO service_role;
+
+
+--
+-- Name: FUNCTION part_label(p_part_id uuid, p_name text); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.part_label(p_part_id uuid, p_name text) TO anon;
+GRANT ALL ON FUNCTION public.part_label(p_part_id uuid, p_name text) TO authenticated;
+GRANT ALL ON FUNCTION public.part_label(p_part_id uuid, p_name text) TO service_role;
 
 
 --
@@ -25664,15 +25845,6 @@ GRANT ALL ON FUNCTION public.ticket_list_rows(p_from date, p_to date) TO service
 GRANT ALL ON FUNCTION public.transfer_stock(p_from uuid, p_to uuid, p_items jsonb, p_notes text) TO anon;
 GRANT ALL ON FUNCTION public.transfer_stock(p_from uuid, p_to uuid, p_items jsonb, p_notes text) TO authenticated;
 GRANT ALL ON FUNCTION public.transfer_stock(p_from uuid, p_to uuid, p_items jsonb, p_notes text) TO service_role;
-
-
---
--- Name: TABLE scrap_inventory; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.scrap_inventory TO anon;
-GRANT ALL ON TABLE public.scrap_inventory TO authenticated;
-GRANT ALL ON TABLE public.scrap_inventory TO service_role;
 
 
 --
@@ -26399,6 +26571,15 @@ GRANT ALL ON TABLE public.parts TO service_role;
 
 
 --
+-- Name: SEQUENCE parts_part_code_seq; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON SEQUENCE public.parts_part_code_seq TO anon;
+GRANT ALL ON SEQUENCE public.parts_part_code_seq TO authenticated;
+GRANT ALL ON SEQUENCE public.parts_part_code_seq TO service_role;
+
+
+--
 -- Name: TABLE purchase_invoice_items; Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -26453,30 +26634,12 @@ GRANT ALL ON TABLE public.scrap_disposal_items TO service_role;
 
 
 --
--- Name: TABLE scrap_excluded_parts; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.scrap_excluded_parts TO anon;
-GRANT ALL ON TABLE public.scrap_excluded_parts TO authenticated;
-GRANT ALL ON TABLE public.scrap_excluded_parts TO service_role;
-
-
---
 -- Name: TABLE scrap_refurbishments; Type: ACL; Schema: public; Owner: postgres
 --
 
 GRANT ALL ON TABLE public.scrap_refurbishments TO anon;
 GRANT ALL ON TABLE public.scrap_refurbishments TO authenticated;
 GRANT ALL ON TABLE public.scrap_refurbishments TO service_role;
-
-
---
--- Name: TABLE scrap_transfers; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.scrap_transfers TO anon;
-GRANT ALL ON TABLE public.scrap_transfers TO authenticated;
-GRANT ALL ON TABLE public.scrap_transfers TO service_role;
 
 
 --

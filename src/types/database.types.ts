@@ -1013,6 +1013,7 @@ export type Database = {
           id: string
           name: string
           name_key: string | null
+          part_code: number
           part_number: string | null
           quantity_in_stock: number
           unit: string | null
@@ -1028,6 +1029,7 @@ export type Database = {
           id?: string
           name: string
           name_key?: never
+          part_code?: never
           part_number?: string | null
           quantity_in_stock?: number
           unit?: string | null
@@ -1042,6 +1044,7 @@ export type Database = {
           id?: string
           name?: string
           name_key?: never
+          part_code?: never
           part_number?: string | null
           quantity_in_stock?: number
           unit?: string | null
@@ -1319,8 +1322,9 @@ export type Database = {
           source_issue_id: string
           source_issue_part_id: string | null
           source_job_card_id: string
+          part_code: number | null
         }
-        ComputedFields: never
+        ComputedFields: "part_code"
         Insert: {
           excluded_at?: string
           excluded_by: string
@@ -1412,9 +1416,10 @@ export type Database = {
           unit_snapshot: string
           updated_at: string
           updated_by: string | null
+          part_code: number | null
           transfer_unit_cost: number | null
         }
-        ComputedFields: "transfer_unit_cost"
+        ComputedFields: "part_code" | "transfer_unit_cost"
         Insert: {
           company?: string
           created_at?: string
@@ -1638,8 +1643,9 @@ export type Database = {
           scrap_refurbishment_id: string
           to_company: string
           unit: string | null
+          part_code: number | null
         }
-        ComputedFields: never
+        ComputedFields: "part_code"
         Insert: {
           amount: number
           from_company: string
@@ -3848,6 +3854,7 @@ export type Database = {
           job_card_type: string
           kind: string
           line_id: string
+          part_code: number
           part_name: string
           price_missing: boolean
           quantity: number
@@ -3871,6 +3878,27 @@ export type Database = {
         }
         Returns: string
       }
+      part_code:
+        | {
+            Args: {
+              "": Database["public"]["Tables"]["scrap_excluded_parts"]["Row"]
+            }
+            Returns: {
+              error: true
+            } & "the function public.part_code with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+          }
+        | {
+            Args: { "": Database["public"]["Tables"]["scrap_inventory"]["Row"] }
+            Returns: {
+              error: true
+            } & "the function public.part_code with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+          }
+        | {
+            Args: { "": Database["public"]["Tables"]["scrap_transfers"]["Row"] }
+            Returns: {
+              error: true
+            } & "the function public.part_code with parameter or with a single unnamed json/jsonb parameter, but no matches were found in the schema cache"
+          }
       part_cost_consumers: {
         Args: { p_company: string; p_part_id: string }
         Returns: {
@@ -3895,6 +3923,10 @@ export type Database = {
           rnk: number
           unit_cost: number
         }[]
+      }
+      part_label: {
+        Args: { p_name: string; p_part_id: string }
+        Returns: string
       }
       part_latest_cost_gst_rate: {
         Args: { p_part_id: string }
