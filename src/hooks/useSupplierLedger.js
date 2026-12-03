@@ -74,6 +74,22 @@ export function useSupplierOpenItems(company, supplierId) {
     })
 }
 
+/**
+ * What Record payment offers (MAIN-178): the supplier's open invoices with what is still
+ * due on each, earliest due first, and its unadjusted advances with what is left.
+ */
+export function useSupplierPaymentChoices(company, supplierId, enabled = true) {
+    return useQuery({
+        queryKey: ['supplier_ledger', 'choices', company, supplierId],
+        queryFn: async () => {
+            const { data, error } = await supabase.rpc('get_supplier_payment_choices', { p_company: company, p_supplier_id: supplierId })
+            if (error) throw error
+            return data ?? { invoices: [], advances: [] }
+        },
+        enabled: !!supplierId && enabled,
+    })
+}
+
 function useLedgerMutation(mutationFn, alsoInvalidate = []) {
     const queryClient = useQueryClient()
     return useMutation({
@@ -85,7 +101,10 @@ function useLedgerMutation(mutationFn, alsoInvalidate = []) {
     })
 }
 
-/** payment: { amount_paid, tds_amount, paid_on, payment_method, bank, utr } — always Bill accounted. */
+/**
+ * payment: { amount_paid, tds_amount, paid_on, payment_method, bank, utr, is_advance,
+ * invoices: [{ invoice_id, amount }], advances_used: [{ id, amount }] } — always Bill accounted (MAIN-178).
+ */
 export function useRecordSupplierPayment() {
     return useLedgerMutation(async ({ company, supplierId, payment }) => {
         const { data, error } = await supabase.rpc('record_supplier_payment', {
@@ -189,7 +208,20 @@ export function useAdvanceOpenItems(company, person) {
     })
 }
 
-/** payment: { amount, paid_on, payment_method, bank, utr } */
+/** What Record repayment offers (MAIN-178): the person's open advances, and money already given ahead. */
+export function useAdvanceRepaymentChoices(company, person, enabled = true) {
+    return useQuery({
+        queryKey: ['supplier_ledger', 'advance_choices', company, person],
+        queryFn: async () => {
+            const { data, error } = await supabase.rpc('get_advance_repayment_choices', { p_company: company, p_person: person })
+            if (error) throw error
+            return data ?? { invoices: [], advances: [] }
+        },
+        enabled: !!person && enabled,
+    })
+}
+
+/** payment: { amount, paid_on, payment_method, bank, utr, is_advance, invoices, advances_used } (MAIN-178) */
 export function useRecordAdvanceRepayment() {
     return useLedgerMutation(async ({ company, person, payment }) => {
         const { data, error } = await supabase.rpc('record_advance_repayment', {

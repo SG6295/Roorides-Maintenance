@@ -1320,6 +1320,40 @@ CREATE FUNCTION public.advance_ledger_lines() RETURNS TABLE(person text, company
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+  with active_links as (
+      select l.*, r.paid_on, r.amount as using_paid, r.created_at as using_created_at
+      from   public.advance_repayment_links l
+      join   public.advance_repayments r on r.id = l.repayment_id and r.status = 'Active'
+  ),
+  inv_paid as (
+      select al.invoice_id as iid, sum(al.amount) as paid
+      from   active_links al where al.invoice_id is not null group by al.invoice_id
+  ),
+  adv_used as (
+      select al.advance_id as aid, sum(al.amount) as used,
+             jsonb_agg(jsonb_build_object('repayment_id', al.repayment_id, 'paid_on', al.paid_on,
+                                          'amount', al.amount, 'adjustment_only', al.using_paid = 0)
+                       order by al.using_created_at, al.repayment_id) as used_in
+      from   active_links al where al.advance_id is not null group by al.advance_id
+  ),
+  rep_links as (
+      select l.repayment_id as rid,
+             jsonb_agg(jsonb_build_object('invoice_id', l.invoice_id, 'invoice_no', oi.invoice_no,
+                                          'job_card_number', jc.job_card_number, 'batch_number', bs.batch_number,
+                                          'purchase_invoice_number', pi.purchase_number, 'purchase_invoice_kind', pi.kind,
+                                          'supplier', s.entity_name, 'amount', l.amount)
+                       order by l.created_at, l.id) filter (where l.invoice_id is not null) as paid_against,
+             jsonb_agg(jsonb_build_object('advance_id', l.advance_id, 'paid_on', ar.paid_on, 'amount', l.amount)
+                       order by l.created_at, l.id) filter (where l.advance_id is not null) as advances_used
+      from   public.advance_repayment_links l
+      left join public.outsource_invoices oi on oi.id = l.invoice_id
+      left join public.job_cards         jc on jc.id = oi.job_card_id
+      left join public.batch_services    bs on bs.id = oi.batch_service_id
+      left join public.purchase_invoices pi on pi.id = oi.purchase_invoice_id
+      left join public.suppliers         s  on s.id  = coalesce(jc.supplier_id, bs.supplier_id, pi.supplier_id)
+      left join public.advance_repayments ar on ar.id = l.advance_id
+      group  by l.repayment_id
+  )
   select oi.paid_by, oi.company, coalesce(oi.accepted_at, oi.updated_at), oi.id, 'advance',
          oi.advance_amount, true, public.invoice_submitted_day(oi),
          oi.invoice_no, jc.job_card_number, bs.batch_number,
@@ -1329,11 +1363,15 @@ CREATE FUNCTION public.advance_ledger_lines() RETURNS TABLE(person text, company
              'purchase_invoice_id', oi.purchase_invoice_id,
              'purchase_invoice_number', pi.purchase_number,
              'purchase_invoice_kind', pi.kind)
+         || jsonb_build_object(
+             'paid',      coalesce(ip.paid, 0),
+             'still_due', oi.advance_amount - coalesce(ip.paid, 0))
   from   public.outsource_invoices oi
   left join public.job_cards         jc on jc.id = oi.job_card_id
   left join public.batch_services    bs on bs.id = oi.batch_service_id
   left join public.purchase_invoices pi on pi.id = oi.purchase_invoice_id
   left join public.suppliers         s  on s.id  = coalesce(jc.supplier_id, bs.supplier_id, pi.supplier_id)
+  left join inv_paid ip on ip.iid = oi.id
   where  oi.finance_payment_status in ('Accepted', 'GST reconciled & closed', 'GST not applicable & closed')
     and  (bs.id is null or bs.status = 'Active')
     and  oi.advance_amount > 0
@@ -1342,15 +1380,27 @@ CREATE FUNCTION public.advance_ledger_lines() RETURNS TABLE(person text, company
   union all
 
   select r.person, r.company, r.created_at, r.id,
-         case when r.status = 'Cancelled' then 'cancelled' else 'repayment' end,
+         case when r.status = 'Cancelled' then 'cancelled'
+              when r.is_advance          then 'advance_paid'
+              else 'repayment' end,
          -r.amount, r.status = 'Active', null, null, null, null,
          jsonb_build_object(
              'paid_on', r.paid_on, 'payment_method', r.payment_method, 'bank', r.bank, 'utr', r.utr,
              'recorded_by', ru.name, 'cancelled_at', r.cancelled_at,
              'cancelled_by', cu.name, 'cancel_reason', r.cancel_reason)
+         || jsonb_build_object(
+             'amount',        r.amount,
+             'is_advance',    r.is_advance,
+             'paid_against',  coalesce(rl.paid_against, '[]'::jsonb),
+             'advances_used', coalesce(rl.advances_used, '[]'::jsonb),
+             'used',          coalesce(au.used, 0),
+             'left',          case when r.is_advance then r.amount - coalesce(au.used, 0) end,
+             'used_in',       coalesce(au.used_in, '[]'::jsonb))
   from   public.advance_repayments r
   left join public.users ru on ru.id = r.recorded_by
   left join public.users cu on cu.id = r.cancelled_by
+  left join rep_links rl on rl.rid = r.id
+  left join adv_used  au on au.aid = r.id
 $$;
 
 
@@ -1367,26 +1417,27 @@ CREATE FUNCTION public.advance_open_items(p_today date) RETURNS TABLE(person tex
   with lines as (
       select * from public.advance_ledger_lines() where counts
   ),
-  owed as (
-      select l.*, sum(l.amount) over (partition by l.person, l.company order by l.due_date, l.entry_at, l.line_id) as cum
-      from   lines l
-      where  l.amount > 0
-  ),
   credit as (
-      select person, company, -sum(amount) as total from lines where amount < 0 group by person, company
+      select l.person, l.company,
+             coalesce(-sum(l.amount) filter (where l.amount < 0), 0)
+             - coalesce(sum((l.detail->>'paid')::numeric) filter (where l.kind = 'advance'), 0) as total
+      from   lines l
+      group  by l.person, l.company
+  ),
+  ranked as (
+      select l.*, greatest(0, (l.detail->>'still_due')::numeric) as open,
+             sum(greatest(0, (l.detail->>'still_due')::numeric))
+                 over (partition by l.person, l.company order by l.due_date, l.entry_at, l.line_id) as cum
+      from   lines l
+      where  l.kind = 'advance' and (l.detail->>'still_due')::numeric > 0
   ),
   open_items as (
-      select o.*, greatest(0, least(o.amount, o.cum - coalesce(c.total, 0))) as remaining
-      from   owed o left join credit c on c.person = o.person and c.company = o.company
+      select r.*, greatest(0, least(r.open, r.cum - greatest(coalesce(c.total, 0), 0))) as remaining
+      from   ranked r
+      left join credit c on c.person = r.person and c.company = r.company
   )
   select o.person, o.company, o.line_id, o.entry_at, o.due_date, public.payment_run_for(o.due_date),
-         o.amount, o.remaining,
-         case
-             when public.payment_run_for(o.due_date) <  public.payment_run_for(p_today)     then 'overdue'
-             when public.payment_run_for(o.due_date) =  public.payment_run_for(p_today)     then 'this_wednesday'
-             when public.payment_run_for(o.due_date) =  public.payment_run_for(p_today) + 7 then 'next_wednesday'
-             else 'later'
-         end,
+         o.amount, o.remaining, public.ledger_bucket(o.due_date, p_today),
          o.invoice_no, o.job_card_number, o.batch_number, o.detail->>'supplier'
   from   open_items o
   where  o.remaining > 0
@@ -1952,6 +2003,7 @@ CREATE FUNCTION public.cancel_advance_repayment(p_repayment_id uuid, p_reason te
     AS $$
 DECLARE
     v_status text;
+    v_used   record;
 BEGIN
     PERFORM public.assert_ledger_writer();
 
@@ -1965,6 +2017,19 @@ BEGIN
     END IF;
     IF v_status = 'Cancelled' THEN
         RAISE EXCEPTION 'This repayment is already cancelled.';
+    END IF;
+
+    SELECT r.paid_on, r.amount INTO v_used
+    FROM   public.advance_repayment_links l
+    JOIN   public.advance_repayments r ON r.id = l.repayment_id AND r.status = 'Active'
+    WHERE  l.advance_id = p_repayment_id
+    ORDER  BY r.created_at
+    LIMIT  1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'This money was used in the % of % — cancel that first.',
+            CASE WHEN v_used.amount > 0 THEN 'repayment' ELSE 'Advance adjusted entry' END,
+            to_char(v_used.paid_on, 'FMDD Mon YYYY')
+            USING HINT = 'ADVANCE_USED';
     END IF;
 
     UPDATE public.advance_repayments
@@ -2095,6 +2160,7 @@ CREATE FUNCTION public.cancel_supplier_payment(p_payment_id uuid, p_reason text)
     AS $$
 DECLARE
     v_status text;
+    v_used   record;
 BEGIN
     PERFORM public.assert_ledger_writer();
 
@@ -2108,6 +2174,19 @@ BEGIN
     END IF;
     IF v_status = 'Cancelled' THEN
         RAISE EXCEPTION 'This payment is already cancelled.';
+    END IF;
+
+    SELECT p.paid_on, p.amount_paid INTO v_used
+    FROM   public.supplier_payment_links l
+    JOIN   public.supplier_payments p ON p.id = l.payment_id AND p.status = 'Active'
+    WHERE  l.advance_id = p_payment_id
+    ORDER  BY p.created_at
+    LIMIT  1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'This advance was used in the % of % — cancel that first.',
+            CASE WHEN v_used.amount_paid > 0 THEN 'payment' ELSE 'Advance adjusted entry' END,
+            to_char(v_used.paid_on, 'FMDD Mon YYYY')
+            USING HINT = 'ADVANCE_USED';
     END IF;
 
     UPDATE public.supplier_payments
@@ -3578,6 +3657,57 @@ $$;
 ALTER FUNCTION public.get_advance_open_items(p_company text, p_person text) OWNER TO postgres;
 
 --
+-- Name: get_advance_repayment_choices(text, text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_advance_repayment_choices(p_company text, p_person text) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_today date := (now() AT TIME ZONE 'Asia/Kolkata')::date;
+    v_inv   jsonb;
+    v_adv   jsonb;
+BEGIN
+    IF NOT (public.is_maintenance_exec() OR public.is_finance()) THEN
+        RAISE EXCEPTION 'Only finance and maintenance executives can see the supplier ledger.' USING ERRCODE = '42501';
+    END IF;
+    PERFORM public.assert_ledger_company(p_company);
+
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'invoice_id', l.line_id, 'invoice_no', l.invoice_no,
+               'job_card_number', l.job_card_number, 'batch_number', l.batch_number,
+               'purchase_invoice_id', l.detail->'purchase_invoice_id',
+               'purchase_invoice_number', l.detail->'purchase_invoice_number',
+               'purchase_invoice_kind', l.detail->'purchase_invoice_kind',
+               'supplier', l.detail->'supplier', 'approved', l.detail->'approved',
+               'payable', l.amount, 'paid', l.detail->'paid', 'still_due', l.detail->'still_due',
+               'due_date', l.due_date, 'run_date', public.payment_run_for(l.due_date),
+               'bucket', public.ledger_bucket(l.due_date, v_today))
+             ORDER BY l.due_date, l.entry_at, l.line_id), '[]'::jsonb)
+    INTO   v_inv
+    FROM   public.advance_ledger_lines() l
+    WHERE  l.person = p_person AND l.company = p_company
+      AND  l.kind = 'advance' AND l.counts AND (l.detail->>'still_due')::numeric > 0;
+
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'id', l.line_id, 'paid_on', l.detail->'paid_on', 'amount', -l.amount,
+               'used', l.detail->'used', 'left', l.detail->'left',
+               'payment_method', l.detail->'payment_method', 'bank', l.detail->'bank', 'utr', l.detail->'utr')
+             ORDER BY l.entry_at, l.line_id), '[]'::jsonb)
+    INTO   v_adv
+    FROM   public.advance_ledger_lines() l
+    WHERE  l.person = p_person AND l.company = p_company
+      AND  l.kind = 'advance_paid' AND (l.detail->>'left')::numeric > 0;
+
+    RETURN jsonb_build_object('invoices', v_inv, 'advances', v_adv);
+END;
+$$;
+
+
+ALTER FUNCTION public.get_advance_repayment_choices(p_company text, p_person text) OWNER TO postgres;
+
+--
 -- Name: get_advance_statement(text, text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -4061,6 +4191,58 @@ $$;
 
 
 ALTER FUNCTION public.get_supplier_open_items(p_company text, p_supplier_id uuid) OWNER TO postgres;
+
+--
+-- Name: get_supplier_payment_choices(text, uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_supplier_payment_choices(p_company text, p_supplier_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_today date := (now() AT TIME ZONE 'Asia/Kolkata')::date;
+    v_inv   jsonb;
+    v_adv   jsonb;
+BEGIN
+    IF NOT (public.is_maintenance_exec() OR public.is_finance()) THEN
+        RAISE EXCEPTION 'Only finance and maintenance executives can see the supplier ledger.' USING ERRCODE = '42501';
+    END IF;
+    PERFORM public.assert_ledger_company(p_company);
+
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'invoice_id', l.line_id, 'invoice_no', l.invoice_no,
+               'job_card_number', l.job_card_number, 'batch_number', l.batch_number,
+               'purchase_invoice_id', l.detail->'purchase_invoice_id',
+               'purchase_invoice_number', l.detail->'purchase_invoice_number',
+               'purchase_invoice_kind', l.detail->'purchase_invoice_kind',
+               'approved', l.amount, 'advance', l.detail->'advance', 'paid_by', l.detail->'paid_by',
+               'advance_by_person', l.detail->'advance_by_person',
+               'payable', l.detail->'payable', 'paid', l.detail->'paid', 'still_due', l.detail->'still_due',
+               'due_date', l.due_date, 'run_date', public.payment_run_for(l.due_date),
+               'bucket', public.ledger_bucket(l.due_date, v_today))
+             ORDER BY l.due_date, l.entry_at, l.line_id), '[]'::jsonb)
+    INTO   v_inv
+    FROM   public.supplier_ledger_lines() l
+    WHERE  l.supplier_id = p_supplier_id AND l.company = p_company
+      AND  l.kind = 'invoice' AND l.counts AND (l.detail->>'still_due')::numeric > 0;
+
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'id', l.line_id, 'paid_on', l.detail->'paid_on', 'amount', -l.amount,
+               'used', l.detail->'used', 'left', l.detail->'left',
+               'payment_method', l.detail->'payment_method', 'bank', l.detail->'bank', 'utr', l.detail->'utr')
+             ORDER BY l.entry_at, l.line_id), '[]'::jsonb)
+    INTO   v_adv
+    FROM   public.supplier_ledger_lines() l
+    WHERE  l.supplier_id = p_supplier_id AND l.company = p_company
+      AND  l.kind = 'advance_paid' AND (l.detail->>'left')::numeric > 0;
+
+    RETURN jsonb_build_object('invoices', v_inv, 'advances', v_adv);
+END;
+$$;
+
+
+ALTER FUNCTION public.get_supplier_payment_choices(p_company text, p_supplier_id uuid) OWNER TO postgres;
 
 --
 -- Name: get_supplier_statement(text, uuid); Type: FUNCTION; Schema: public; Owner: postgres
@@ -4653,6 +4835,57 @@ $$;
 
 
 ALTER FUNCTION public.guard_outsource_invoice_status_owners() OWNER TO postgres;
+
+--
+-- Name: guard_paid_invoice_status(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.guard_paid_invoice_status() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_hit record;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RETURN NEW;
+    END IF;
+    IF NOT (OLD.finance_payment_status IN ('Accepted', 'GST reconciled & closed', 'GST not applicable & closed')
+            AND NEW.finance_payment_status NOT IN ('Accepted', 'GST reconciled & closed', 'GST not applicable & closed')) THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT p.paid_on, p.amount_paid INTO v_hit
+    FROM   public.supplier_payment_links l
+    JOIN   public.supplier_payments p ON p.id = l.payment_id AND p.status = 'Active'
+    WHERE  l.invoice_id = OLD.id
+    ORDER  BY p.created_at
+    LIMIT  1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'Paid in the % of % — cancel that payment first.',
+            CASE WHEN v_hit.amount_paid > 0 THEN 'payment' ELSE 'Advance adjusted entry' END,
+            to_char(v_hit.paid_on, 'FMDD Mon YYYY')
+            USING HINT = 'INVOICE_PAID';
+    END IF;
+
+    SELECT r.paid_on, r.person INTO v_hit
+    FROM   public.advance_repayment_links l
+    JOIN   public.advance_repayments r ON r.id = l.repayment_id AND r.status = 'Active'
+    WHERE  l.invoice_id = OLD.id
+    ORDER  BY r.created_at
+    LIMIT  1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'The advance on this invoice was repaid to % on % — cancel that repayment first.',
+            v_hit.person, to_char(v_hit.paid_on, 'FMDD Mon YYYY')
+            USING HINT = 'INVOICE_PAID';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.guard_paid_invoice_status() OWNER TO postgres;
 
 --
 -- Name: guard_purchase_invoice_kind(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -5542,6 +5775,58 @@ ALTER FUNCTION public.labour_report_rows(p_from date, p_to date) OWNER TO postgr
 
 COMMENT ON FUNCTION public.labour_report_rows(p_from date, p_to date) IS 'MAIN-176: the rows of Analytics › Labour utilisation (MAIN-117) — per-technician labour (attributed) and pre-MAIN-116 hours with nobody attached (unattributed) on in-house work items, by activity complete date; attributed labour on items not yet Done comes with a NULL date. A NULL bound = no bound. Read by get_labour_report, labour_list_rows and analytics_labour_rows.';
 
+
+--
+-- Name: ledger_bucket(date, date); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.ledger_bucket(p_due date, p_today date) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+  select case
+             when public.payment_run_for(p_due) <  public.payment_run_for(p_today)     then 'overdue'
+             when public.payment_run_for(p_due) =  public.payment_run_for(p_today)     then 'this_wednesday'
+             when public.payment_run_for(p_due) =  public.payment_run_for(p_today) + 7 then 'next_wednesday'
+             else 'later'
+         end
+$$;
+
+
+ALTER FUNCTION public.ledger_bucket(p_due date, p_today date) OWNER TO postgres;
+
+--
+-- Name: ledger_invoice_ref(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.ledger_invoice_ref(p_invoice_id uuid) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  select coalesce('JC ' || jc.job_card_number, 'MVI-' || bs.batch_number,
+                  'PI-' || pi.purchase_number, 'invoice ' || oi.invoice_no, 'an invoice')
+  from   public.outsource_invoices oi
+  left join public.job_cards         jc on jc.id = oi.job_card_id
+  left join public.batch_services    bs on bs.id = oi.batch_service_id
+  left join public.purchase_invoices pi on pi.id = oi.purchase_invoice_id
+  where  oi.id = p_invoice_id
+$$;
+
+
+ALTER FUNCTION public.ledger_invoice_ref(p_invoice_id uuid) OWNER TO postgres;
+
+--
+-- Name: ledger_rupees(numeric); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.ledger_rupees(p numeric) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    AS $$
+  select '₹' || to_char(p, 'FM99,99,99,99,990.00')
+$$;
+
+
+ALTER FUNCTION public.ledger_rupees(p numeric) OWNER TO postgres;
 
 --
 -- Name: list_base_rows(text, date, date); Type: FUNCTION; Schema: public; Owner: postgres
@@ -6724,11 +7009,20 @@ CREATE FUNCTION public.record_advance_repayment(p_person text, p_payment jsonb) 
     SET search_path TO 'public'
     AS $$
 DECLARE
-    v_amount  numeric := coalesce(nullif(p_payment->>'amount', '')::numeric, 0);
-    v_paid_on date    := nullif(p_payment->>'paid_on', '')::date;
-    v_method  text    := nullif(p_payment->>'payment_method', '');
-    v_company text    := nullif(p_payment->>'company', '');
-    v_id      uuid;
+    v_amount   numeric := coalesce(nullif(p_payment->>'amount', '')::numeric, 0);
+    v_paid_on  date    := nullif(p_payment->>'paid_on', '')::date;
+    v_method   text    := nullif(p_payment->>'payment_method', '');
+    v_company  text    := nullif(p_payment->>'company', '');
+    v_is_adv   boolean := coalesce(nullif(p_payment->>'is_advance', '')::boolean, false);
+    v_invoices jsonb   := coalesce(p_payment->'invoices', '[]'::jsonb);
+    v_advances jsonb   := coalesce(p_payment->'advances_used', '[]'::jsonb);
+    v_open     jsonb;
+    v_inv_total numeric := 0;
+    v_adv_total numeric := 0;
+    v_due      numeric;
+    v_left     numeric;
+    v_id       uuid;
+    r          record;
 BEGIN
     PERFORM public.assert_ledger_writer();
     PERFORM public.assert_ledger_company(v_company);
@@ -6739,11 +7033,14 @@ BEGIN
     -- One repayment at a time per person and company.
     PERFORM pg_advisory_xact_lock(hashtext('advance_repayments:' || p_person || ':' || v_company));
 
+    IF jsonb_typeof(v_invoices) <> 'array' OR jsonb_typeof(v_advances) <> 'array' THEN
+        RAISE EXCEPTION 'Invoices and advances must be sent as lists.';
+    END IF;
     IF v_amount <> round(v_amount, 2) THEN
         RAISE EXCEPTION 'Amounts can have at most two decimals.';
     END IF;
-    IF v_amount <= 0 THEN
-        RAISE EXCEPTION 'Enter the amount repaid.';
+    IF v_amount < 0 THEN
+        RAISE EXCEPTION 'Amounts cannot be negative.';
     END IF;
     IF v_paid_on IS NULL THEN
         RAISE EXCEPTION 'Enter the date the repayment was made.';
@@ -6751,21 +7048,111 @@ BEGIN
     IF v_paid_on > (now() AT TIME ZONE 'Asia/Kolkata')::date THEN
         RAISE EXCEPTION 'The repayment date cannot be in the future.';
     END IF;
-    IF v_method IS NULL THEN
-        RAISE EXCEPTION 'Choose the payment method.';
-    END IF;
-    IF v_method <> 'Cash' AND (nullif(p_payment->>'bank', '') IS NULL OR nullif(btrim(p_payment->>'utr'), '') IS NULL) THEN
-        RAISE EXCEPTION 'Bank and UTR are required for every method except Cash.';
+
+    IF v_is_adv THEN
+        IF jsonb_array_length(v_invoices) > 0 OR jsonb_array_length(v_advances) > 0 THEN
+            RAISE EXCEPTION 'Money given ahead of time repays no advance and uses no other money given.';
+        END IF;
+        IF v_amount <= 0 THEN
+            RAISE EXCEPTION 'Enter the amount.';
+        END IF;
+    ELSE
+        IF jsonb_array_length(v_invoices) = 0 THEN
+            RAISE EXCEPTION 'Choose the advances this repayment covers, or record it as money given ahead of time.'
+                USING HINT = 'INVOICES_REQUIRED';
+        END IF;
+        IF (SELECT count(DISTINCT e->>'invoice_id') FROM jsonb_array_elements(v_invoices) e) <> jsonb_array_length(v_invoices)
+           OR (SELECT count(DISTINCT e->>'id') FROM jsonb_array_elements(v_advances) e) <> jsonb_array_length(v_advances) THEN
+            RAISE EXCEPTION 'An invoice or advance is listed twice.';
+        END IF;
+
+        PERFORM 1 FROM public.outsource_invoices
+        WHERE  id IN (SELECT (e->>'invoice_id')::uuid FROM jsonb_array_elements(v_invoices) e)
+        ORDER  BY id FOR UPDATE;
+        PERFORM 1 FROM public.advance_repayments
+        WHERE  id IN (SELECT (e->>'id')::uuid FROM jsonb_array_elements(v_advances) e)
+        ORDER  BY id FOR UPDATE;
+
+        SELECT coalesce(jsonb_object_agg(l.line_id::text, l.detail), '{}'::jsonb) INTO v_open
+        FROM   public.advance_ledger_lines() l
+        WHERE  l.person = p_person AND l.company = v_company
+          AND  (   (l.kind = 'advance' AND l.counts)
+                OR (l.kind = 'advance_paid'));
+
+        FOR r IN SELECT (e->>'invoice_id')::uuid AS id, nullif(e->>'amount', '')::numeric AS amount
+                 FROM jsonb_array_elements(v_invoices) e
+        LOOP
+            IF r.amount IS NULL OR r.amount <= 0 OR r.amount <> round(r.amount, 2) THEN
+                RAISE EXCEPTION 'Enter the amount repaid against %, with at most two decimals.', public.ledger_invoice_ref(r.id);
+            END IF;
+            v_due := (v_open -> r.id::text ->> 'still_due')::numeric;
+            IF v_due IS NULL OR (v_open -> r.id::text ->> 'approved') IS NULL THEN
+                RAISE EXCEPTION 'The advance on % is not open on this person''s statement for this company.', public.ledger_invoice_ref(r.id)
+                    USING HINT = 'INVOICE_NOT_OPEN';
+            END IF;
+            IF r.amount > v_due THEN
+                RAISE EXCEPTION 'Only % is still to be repaid on % — the rest would be an overpayment. Record extra money separately as an advance.',
+                    public.ledger_rupees(v_due), public.ledger_invoice_ref(r.id)
+                    USING HINT = 'OVERPAYMENT';
+            END IF;
+            v_inv_total := v_inv_total + r.amount;
+        END LOOP;
+
+        FOR r IN SELECT (e->>'id')::uuid AS id, nullif(e->>'amount', '')::numeric AS amount
+                 FROM jsonb_array_elements(v_advances) e
+        LOOP
+            IF r.amount IS NULL OR r.amount <= 0 OR r.amount <> round(r.amount, 2) THEN
+                RAISE EXCEPTION 'Enter how much of the money given to use, with at most two decimals.';
+            END IF;
+            v_left := (v_open -> r.id::text ->> 'left')::numeric;
+            IF v_left IS NULL THEN
+                RAISE EXCEPTION 'That is not money given to this person ahead of time for this company.'
+                    USING HINT = 'ADVANCE_NOT_OPEN';
+            END IF;
+            IF r.amount > v_left THEN
+                RAISE EXCEPTION 'Only % of the money given on % is left.',
+                    public.ledger_rupees(v_left), to_char((v_open -> r.id::text ->> 'paid_on')::date, 'FMDD Mon YYYY')
+                    USING HINT = 'ADVANCE_OVERUSED';
+            END IF;
+            v_adv_total := v_adv_total + r.amount;
+        END LOOP;
+
+        IF v_inv_total <> v_amount + v_adv_total THEN
+            RAISE EXCEPTION 'The advances chosen come to %, but the amount and money already given come to %.',
+                public.ledger_rupees(v_inv_total), public.ledger_rupees(v_amount + v_adv_total)
+                USING HINT = 'AMOUNTS_DONT_ADD_UP';
+        END IF;
     END IF;
 
-    INSERT INTO public.advance_repayments (person, company, paid_on, amount, payment_method, bank, utr, recorded_by)
+    IF v_amount > 0 THEN
+        IF v_method IS NULL THEN
+            RAISE EXCEPTION 'Choose the payment method.';
+        END IF;
+        IF v_method <> 'Cash' AND (nullif(p_payment->>'bank', '') IS NULL OR nullif(btrim(p_payment->>'utr'), '') IS NULL) THEN
+            RAISE EXCEPTION 'Bank and UTR are required for every method except Cash.';
+        END IF;
+    ELSE
+        v_method := NULL;
+    END IF;
+
+    INSERT INTO public.advance_repayments (person, company, paid_on, amount, payment_method, bank, utr, recorded_by, is_advance)
     VALUES (
         p_person, v_company, v_paid_on, v_amount, v_method,
-        CASE WHEN v_method = 'Cash' THEN NULL ELSE p_payment->>'bank' END,
-        CASE WHEN v_method = 'Cash' THEN NULL ELSE btrim(p_payment->>'utr') END,
-        auth.uid()
+        CASE WHEN v_method IS NULL OR v_method = 'Cash' THEN NULL ELSE p_payment->>'bank' END,
+        CASE WHEN v_method IS NULL OR v_method = 'Cash' THEN NULL ELSE btrim(p_payment->>'utr') END,
+        auth.uid(), v_is_adv
     )
     RETURNING id INTO v_id;
+
+    INSERT INTO public.advance_repayment_links (repayment_id, invoice_id, amount)
+    SELECT v_id, (e->>'invoice_id')::uuid, (e->>'amount')::numeric
+    FROM   jsonb_array_elements(v_invoices) WITH ORDINALITY AS t(e, n)
+    ORDER  BY n;
+
+    INSERT INTO public.advance_repayment_links (repayment_id, advance_id, amount)
+    SELECT v_id, (e->>'id')::uuid, (e->>'amount')::numeric
+    FROM   jsonb_array_elements(v_advances) WITH ORDINALITY AS t(e, n)
+    ORDER  BY n;
 
     RETURN v_id;
 END;
@@ -7580,12 +7967,21 @@ CREATE FUNCTION public.record_supplier_payment(p_supplier_id uuid, p_payment jso
     SET search_path TO 'public'
     AS $$
 DECLARE
-    v_amount  numeric := coalesce(nullif(p_payment->>'amount_paid', '')::numeric, 0);
-    v_tds     numeric := coalesce(nullif(p_payment->>'tds_amount', '')::numeric, 0);
-    v_paid_on date    := nullif(p_payment->>'paid_on', '')::date;
-    v_method  text    := nullif(p_payment->>'payment_method', '');
-    v_company text    := nullif(p_payment->>'company', '');
-    v_id      uuid;
+    v_amount   numeric := coalesce(nullif(p_payment->>'amount_paid', '')::numeric, 0);
+    v_tds      numeric := coalesce(nullif(p_payment->>'tds_amount', '')::numeric, 0);
+    v_paid_on  date    := nullif(p_payment->>'paid_on', '')::date;
+    v_method   text    := nullif(p_payment->>'payment_method', '');
+    v_company  text    := nullif(p_payment->>'company', '');
+    v_is_adv   boolean := coalesce(nullif(p_payment->>'is_advance', '')::boolean, false);
+    v_invoices jsonb   := coalesce(p_payment->'invoices', '[]'::jsonb);
+    v_advances jsonb   := coalesce(p_payment->'advances_used', '[]'::jsonb);
+    v_open     jsonb;
+    v_inv_total numeric := 0;
+    v_adv_total numeric := 0;
+    v_due      numeric;
+    v_left     numeric;
+    v_id       uuid;
+    r          record;
 BEGIN
     PERFORM public.assert_ledger_writer();
     PERFORM public.assert_ledger_company(v_company);
@@ -7595,14 +7991,14 @@ BEGIN
         RAISE EXCEPTION 'Supplier not found.';
     END IF;
 
+    IF jsonb_typeof(v_invoices) <> 'array' OR jsonb_typeof(v_advances) <> 'array' THEN
+        RAISE EXCEPTION 'Invoices and advances must be sent as lists.';
+    END IF;
     IF v_amount <> round(v_amount, 2) OR v_tds <> round(v_tds, 2) THEN
         RAISE EXCEPTION 'Amounts can have at most two decimals.';
     END IF;
     IF v_amount < 0 OR v_tds < 0 THEN
         RAISE EXCEPTION 'Amounts cannot be negative.';
-    END IF;
-    IF v_amount + v_tds <= 0 THEN
-        RAISE EXCEPTION 'Enter a paid value or a TDS amount.';
     END IF;
     IF v_paid_on IS NULL THEN
         RAISE EXCEPTION 'Enter the date the payment was made.';
@@ -7611,22 +8007,115 @@ BEGIN
     IF v_paid_on > (now() AT TIME ZONE 'Asia/Kolkata')::date THEN
         RAISE EXCEPTION 'The payment date cannot be in the future.';
     END IF;
-    IF v_method IS NULL THEN
-        RAISE EXCEPTION 'Choose the payment method.';
+
+    IF v_is_adv THEN
+        IF jsonb_array_length(v_invoices) > 0 OR jsonb_array_length(v_advances) > 0 THEN
+            RAISE EXCEPTION 'An advance is paid ahead of the bill, so it covers no invoice and uses no other advance.';
+        END IF;
+        IF v_amount + v_tds <= 0 THEN
+            RAISE EXCEPTION 'Enter a paid value or a TDS amount.';
+        END IF;
+    ELSE
+        IF jsonb_array_length(v_invoices) = 0 THEN
+            RAISE EXCEPTION 'Choose the invoices this payment covers, or record it as an advance.'
+                USING HINT = 'INVOICES_REQUIRED';
+        END IF;
+        IF (SELECT count(DISTINCT e->>'invoice_id') FROM jsonb_array_elements(v_invoices) e) <> jsonb_array_length(v_invoices)
+           OR (SELECT count(DISTINCT e->>'id') FROM jsonb_array_elements(v_advances) e) <> jsonb_array_length(v_advances) THEN
+            RAISE EXCEPTION 'An invoice or advance is listed twice.';
+        END IF;
+
+        -- Lock the invoices before reading what is due on them, so finance can't move one
+        -- off Accepted mid-save (guard_paid_invoice_status reads these links).
+        PERFORM 1 FROM public.outsource_invoices
+        WHERE  id IN (SELECT (e->>'invoice_id')::uuid FROM jsonb_array_elements(v_invoices) e)
+        ORDER  BY id FOR UPDATE;
+        -- And the advances, so one can't be cancelled while it is being used.
+        PERFORM 1 FROM public.supplier_payments
+        WHERE  id IN (SELECT (e->>'id')::uuid FROM jsonb_array_elements(v_advances) e)
+        ORDER  BY id FOR UPDATE;
+
+        SELECT coalesce(jsonb_object_agg(l.line_id::text, l.detail), '{}'::jsonb) INTO v_open
+        FROM   public.supplier_ledger_lines() l
+        WHERE  l.supplier_id = p_supplier_id AND l.company = v_company
+          AND  (   (l.kind = 'invoice' AND l.counts)
+                OR (l.kind = 'advance_paid'));
+
+        FOR r IN SELECT (e->>'invoice_id')::uuid AS id, nullif(e->>'amount', '')::numeric AS amount
+                 FROM jsonb_array_elements(v_invoices) e
+        LOOP
+            IF r.amount IS NULL OR r.amount <= 0 OR r.amount <> round(r.amount, 2) THEN
+                RAISE EXCEPTION 'Enter the amount paid against %, with at most two decimals.', public.ledger_invoice_ref(r.id);
+            END IF;
+            v_due := (v_open -> r.id::text ->> 'still_due')::numeric;
+            IF v_due IS NULL OR (v_open -> r.id::text ->> 'payable') IS NULL THEN
+                RAISE EXCEPTION '% is not open on this supplier''s ledger for this company — finance may not have accepted it yet.', public.ledger_invoice_ref(r.id)
+                    USING HINT = 'INVOICE_NOT_OPEN';
+            END IF;
+            IF r.amount > v_due THEN
+                RAISE EXCEPTION 'Only % is still due on % — the rest would be an overpayment. Record extra money separately as an advance.',
+                    public.ledger_rupees(v_due), public.ledger_invoice_ref(r.id)
+                    USING HINT = 'OVERPAYMENT';
+            END IF;
+            v_inv_total := v_inv_total + r.amount;
+        END LOOP;
+
+        FOR r IN SELECT (e->>'id')::uuid AS id, nullif(e->>'amount', '')::numeric AS amount
+                 FROM jsonb_array_elements(v_advances) e
+        LOOP
+            IF r.amount IS NULL OR r.amount <= 0 OR r.amount <> round(r.amount, 2) THEN
+                RAISE EXCEPTION 'Enter how much of the advance to use, with at most two decimals.';
+            END IF;
+            v_left := (v_open -> r.id::text ->> 'left')::numeric;
+            IF v_left IS NULL THEN
+                RAISE EXCEPTION 'That advance is not one of this supplier''s unadjusted advances for this company.'
+                    USING HINT = 'ADVANCE_NOT_OPEN';
+            END IF;
+            IF r.amount > v_left THEN
+                RAISE EXCEPTION 'Only % of the advance paid on % is left.',
+                    public.ledger_rupees(v_left), to_char((v_open -> r.id::text ->> 'paid_on')::date, 'FMDD Mon YYYY')
+                    USING HINT = 'ADVANCE_OVERUSED';
+            END IF;
+            v_adv_total := v_adv_total + r.amount;
+        END LOOP;
+
+        IF v_inv_total <> v_amount + v_tds + v_adv_total THEN
+            RAISE EXCEPTION 'The invoices chosen come to %, but paid value, TDS and advances used come to %.',
+                public.ledger_rupees(v_inv_total), public.ledger_rupees(v_amount + v_tds + v_adv_total)
+                USING HINT = 'AMOUNTS_DONT_ADD_UP';
+        END IF;
     END IF;
-    IF v_method <> 'Cash' AND (nullif(p_payment->>'bank', '') IS NULL OR nullif(btrim(p_payment->>'utr'), '') IS NULL) THEN
-        RAISE EXCEPTION 'Bank and UTR are required for every method except Cash.';
+
+    IF v_amount > 0 THEN
+        IF v_method IS NULL THEN
+            RAISE EXCEPTION 'Choose the payment method.';
+        END IF;
+        IF v_method <> 'Cash' AND (nullif(p_payment->>'bank', '') IS NULL OR nullif(btrim(p_payment->>'utr'), '') IS NULL) THEN
+            RAISE EXCEPTION 'Bank and UTR are required for every method except Cash.';
+        END IF;
+    ELSE
+        v_method := NULL;   -- nothing paid out: an "Advance adjusted" entry, or TDS only
     END IF;
 
     INSERT INTO public.supplier_payments
-        (supplier_id, company, paid_on, amount_paid, tds_amount, ledger, payment_method, bank, utr, recorded_by)
+        (supplier_id, company, paid_on, amount_paid, tds_amount, ledger, payment_method, bank, utr, recorded_by, is_advance)
     VALUES (
         p_supplier_id, v_company, v_paid_on, v_amount, v_tds, 'Bill accounted', v_method,
-        CASE WHEN v_method = 'Cash' THEN NULL ELSE p_payment->>'bank' END,
-        CASE WHEN v_method = 'Cash' THEN NULL ELSE btrim(p_payment->>'utr') END,
-        auth.uid()
+        CASE WHEN v_method IS NULL OR v_method = 'Cash' THEN NULL ELSE p_payment->>'bank' END,
+        CASE WHEN v_method IS NULL OR v_method = 'Cash' THEN NULL ELSE btrim(p_payment->>'utr') END,
+        auth.uid(), v_is_adv
     )
     RETURNING id INTO v_id;
+
+    INSERT INTO public.supplier_payment_links (payment_id, invoice_id, amount)
+    SELECT v_id, (e->>'invoice_id')::uuid, (e->>'amount')::numeric
+    FROM   jsonb_array_elements(v_invoices) WITH ORDINALITY AS t(e, n)
+    ORDER  BY n;
+
+    INSERT INTO public.supplier_payment_links (payment_id, advance_id, amount)
+    SELECT v_id, (e->>'id')::uuid, (e->>'amount')::numeric
+    FROM   jsonb_array_elements(v_advances) WITH ORDINALITY AS t(e, n)
+    ORDER  BY n;
 
     RETURN v_id;
 END;
@@ -10425,6 +10914,39 @@ CREATE FUNCTION public.supplier_ledger_lines() RETURNS TABLE(supplier_id uuid, c
       left join public.purchase_invoices pi on pi.id = oi.purchase_invoice_id
       where  oi.finance_payment_status in ('Accepted', 'GST reconciled & closed', 'GST not applicable & closed')
         and  (bs.id is null or bs.status = 'Active')
+  ),
+  active_links as (
+      select l.*, p.paid_on, p.amount_paid as using_paid, p.created_at as using_created_at
+      from   public.supplier_payment_links l
+      join   public.supplier_payments p on p.id = l.payment_id and p.status = 'Active'
+  ),
+  inv_paid as (
+      select al.invoice_id as iid, sum(al.amount) as paid
+      from   active_links al where al.invoice_id is not null group by al.invoice_id
+  ),
+  adv_used as (
+      select al.advance_id as aid, sum(al.amount) as used,
+             jsonb_agg(jsonb_build_object('payment_id', al.payment_id, 'paid_on', al.paid_on,
+                                          'amount', al.amount, 'adjustment_only', al.using_paid = 0)
+                       order by al.using_created_at, al.payment_id) as used_in
+      from   active_links al where al.advance_id is not null group by al.advance_id
+  ),
+  pay_links as (
+      select l.payment_id as pid,
+             jsonb_agg(jsonb_build_object('invoice_id', l.invoice_id, 'invoice_no', oi.invoice_no,
+                                          'job_card_number', jc.job_card_number, 'batch_number', bs.batch_number,
+                                          'purchase_invoice_number', pi.purchase_number, 'purchase_invoice_kind', pi.kind,
+                                          'amount', l.amount)
+                       order by l.created_at, l.id) filter (where l.invoice_id is not null) as paid_against,
+             jsonb_agg(jsonb_build_object('advance_id', l.advance_id, 'paid_on', ap.paid_on, 'amount', l.amount)
+                       order by l.created_at, l.id) filter (where l.advance_id is not null) as advances_used
+      from   public.supplier_payment_links l
+      left join public.outsource_invoices oi on oi.id = l.invoice_id
+      left join public.job_cards         jc on jc.id = oi.job_card_id
+      left join public.batch_services    bs on bs.id = oi.batch_service_id
+      left join public.purchase_invoices pi on pi.id = oi.purchase_invoice_id
+      left join public.supplier_payments ap on ap.id = l.advance_id
+      group  by l.payment_id
   )
   select inv.sup_id, inv.company, inv.entered_at, 1, inv.id, 'invoice',
          inv.approved_amount, true,
@@ -10440,7 +10962,12 @@ CREATE FUNCTION public.supplier_ledger_lines() RETURNS TABLE(supplier_id uuid, c
              'purchase_invoice_id', inv.purchase_invoice_id,
              'purchase_invoice_number', inv.purchase_invoice_number,
              'purchase_invoice_kind', inv.purchase_invoice_kind)
+         || jsonb_build_object(
+             'payable',   coalesce(inv.approved_amount, 0) - coalesce(inv.advance_amount, 0),
+             'paid',      coalesce(ip.paid, 0),
+             'still_due', coalesce(inv.approved_amount, 0) - coalesce(inv.advance_amount, 0) - coalesce(ip.paid, 0))
   from   inv join public.suppliers s on s.id = inv.sup_id
+  left join inv_paid ip on ip.iid = inv.id
 
   union all
 
@@ -10457,7 +10984,9 @@ CREATE FUNCTION public.supplier_ledger_lines() RETURNS TABLE(supplier_id uuid, c
   union all
 
   select p.supplier_id, p.company, p.created_at, 3, p.id,
-         case when p.status = 'Cancelled' then 'cancelled' else 'payment' end,
+         case when p.status = 'Cancelled' then 'cancelled'
+              when p.is_advance          then 'advance_paid'
+              else 'payment' end,
          -(p.amount_paid + p.tds_amount),
          p.status = 'Active',
          null, null, null, null, null,
@@ -10466,9 +10995,18 @@ CREATE FUNCTION public.supplier_ledger_lines() RETURNS TABLE(supplier_id uuid, c
              'payment_method', p.payment_method, 'bank', p.bank, 'utr', p.utr,
              'recorded_by', ru.name, 'cancelled_at', p.cancelled_at,
              'cancelled_by', cu.name, 'cancel_reason', p.cancel_reason)
+         || jsonb_build_object(
+             'is_advance',    p.is_advance,
+             'paid_against',  coalesce(pl.paid_against, '[]'::jsonb),
+             'advances_used', coalesce(pl.advances_used, '[]'::jsonb),
+             'used',          coalesce(au.used, 0),
+             'left',          case when p.is_advance then p.amount_paid + p.tds_amount - coalesce(au.used, 0) end,
+             'used_in',       coalesce(au.used_in, '[]'::jsonb))
   from   public.supplier_payments p
   left join public.users ru on ru.id = p.recorded_by
   left join public.users cu on cu.id = p.cancelled_by
+  left join pay_links pl on pl.pid = p.id
+  left join adv_used  au on au.aid = p.id
 
   union all
 
@@ -10499,33 +11037,45 @@ CREATE FUNCTION public.supplier_open_items(p_today date) RETURNS TABLE(supplier_
   with lines as (
       select * from public.supplier_ledger_lines() where counts
   ),
-  owed as (
-      select l.supplier_id, l.company, l.line_id, l.kind, l.entry_at, l.due_date, l.amount,
-             l.invoice_no, l.job_card_number, l.batch_number,
-             sum(l.amount) over (partition by l.supplier_id, l.company
-                                 order by l.due_date, l.entry_at, l.line_id) as cum
+  -- `amount` is what the item asks for (an invoice's approved − advance), `open` what its
+  -- own payments leave of it.
+  items as (
+      select l.supplier_id, l.company, l.line_id, l.kind, l.entry_at, l.due_date,
+             (l.detail->>'payable')::numeric as amount,
+             greatest(0, (l.detail->>'still_due')::numeric) as open,
+             l.invoice_no, l.job_card_number, l.batch_number
       from   lines l
-      where  l.amount > 0
+      where  l.kind = 'invoice'
+      union all
+      select l.supplier_id, l.company, l.line_id, l.kind, l.entry_at, l.due_date,
+             l.amount, l.amount,
+             l.invoice_no, l.job_card_number, l.batch_number
+      from   lines l
+      where  l.kind = 'adjustment' and l.amount > 0
   ),
+  -- Credit tied to no invoice: payments and negative adjustments, less what payments paid
+  -- against invoices still on the ledger. An invoice's own advance is netted in `payable`.
   credit as (
-      select supplier_id, company, -sum(amount) as total
-      from   lines
-      where  amount < 0
-      group  by supplier_id, company
+      select l.supplier_id, l.company,
+             coalesce(-sum(l.amount) filter (where l.amount < 0 and l.kind <> 'advance'), 0)
+             - coalesce(sum((l.detail->>'paid')::numeric) filter (where l.kind = 'invoice'), 0) as total
+      from   lines l
+      group  by l.supplier_id, l.company
+  ),
+  ranked as (
+      select i.*, sum(i.open) over (partition by i.supplier_id, i.company
+                                    order by i.due_date, i.entry_at, i.line_id) as cum
+      from   items i
+      where  i.open > 0
   ),
   open_items as (
-      select o.*, greatest(0, least(o.amount, o.cum - coalesce(c.total, 0))) as remaining
-      from   owed o
-      left join credit c on c.supplier_id = o.supplier_id and c.company = o.company
+      select r.*, greatest(0, least(r.open, r.cum - greatest(coalesce(c.total, 0), 0))) as remaining
+      from   ranked r
+      left join credit c on c.supplier_id = r.supplier_id and c.company = r.company
   )
   select o.supplier_id, o.company, o.line_id, o.kind, o.entry_at, o.due_date,
          public.payment_run_for(o.due_date), o.amount, o.remaining,
-         case
-             when public.payment_run_for(o.due_date) <  public.payment_run_for(p_today)     then 'overdue'
-             when public.payment_run_for(o.due_date) =  public.payment_run_for(p_today)     then 'this_wednesday'
-             when public.payment_run_for(o.due_date) =  public.payment_run_for(p_today) + 7 then 'next_wednesday'
-             else 'later'
-         end,
+         public.ledger_bucket(o.due_date, p_today),
          o.invoice_no, o.job_card_number, o.batch_number
   from   open_items o
   where  o.remaining > 0
@@ -15011,6 +15561,32 @@ CREATE TABLE auth.webauthn_credentials (
 ALTER TABLE auth.webauthn_credentials OWNER TO supabase_auth_admin;
 
 --
+-- Name: advance_repayment_links; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.advance_repayment_links (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    repayment_id uuid NOT NULL,
+    invoice_id uuid,
+    advance_id uuid,
+    amount numeric(12,2) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT advance_repayment_links_amount_check CHECK ((amount > (0)::numeric)),
+    CONSTRAINT advance_repayment_links_not_self_check CHECK ((advance_id IS DISTINCT FROM repayment_id)),
+    CONSTRAINT advance_repayment_links_one_target_check CHECK ((num_nonnulls(invoice_id, advance_id) = 1))
+);
+
+
+ALTER TABLE public.advance_repayment_links OWNER TO postgres;
+
+--
+-- Name: TABLE advance_repayment_links; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.advance_repayment_links IS 'MAIN-178: which invoices'' advances a repayment repaid (invoice_id) and which money already given it used (advance_id), with how much. Written only by record_advance_repayment.';
+
+
+--
 -- Name: advance_repayments; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -15019,7 +15595,7 @@ CREATE TABLE public.advance_repayments (
     person text NOT NULL,
     paid_on date NOT NULL,
     amount numeric(12,2) NOT NULL,
-    payment_method text NOT NULL,
+    payment_method text,
     bank text,
     utr text,
     status text DEFAULT 'Active'::text NOT NULL,
@@ -15029,12 +15605,14 @@ CREATE TABLE public.advance_repayments (
     cancelled_by uuid,
     cancel_reason text,
     company text DEFAULT 'nvs_travels'::text NOT NULL,
-    CONSTRAINT advance_repayments_amount_check CHECK ((amount > (0)::numeric)),
+    is_advance boolean DEFAULT false NOT NULL,
+    CONSTRAINT advance_repayments_amount_check CHECK (((amount >= (0)::numeric) AND ((amount > (0)::numeric) OR (NOT is_advance)))),
     CONSTRAINT advance_repayments_bank_check CHECK (((bank IS NULL) OR (bank = ANY (ARRAY['Union Bank of India'::text, 'Kotak Mahindra'::text])))),
     CONSTRAINT advance_repayments_bank_trail_check CHECK (((payment_method = 'Cash'::text) OR ((bank IS NOT NULL) AND (NULLIF(btrim(utr), ''::text) IS NOT NULL)))),
     CONSTRAINT advance_repayments_cancel_reason_check CHECK (((status = 'Active'::text) OR ((cancelled_at IS NOT NULL) AND (NULLIF(btrim(cancel_reason), ''::text) IS NOT NULL)))),
     CONSTRAINT advance_repayments_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
     CONSTRAINT advance_repayments_method_check CHECK ((payment_method = ANY (ARRAY['UPI'::text, 'NEFT'::text, 'RTGS'::text, 'IMPS'::text, 'Cash'::text]))),
+    CONSTRAINT advance_repayments_method_needed_check CHECK (((payment_method IS NOT NULL) OR ((amount = (0)::numeric) AND (bank IS NULL) AND (utr IS NULL)))),
     CONSTRAINT advance_repayments_person_check CHECK ((person = ANY (public.advance_people()))),
     CONSTRAINT advance_repayments_status_check CHECK ((status = ANY (ARRAY['Active'::text, 'Cancelled'::text])))
 );
@@ -15047,6 +15625,13 @@ ALTER TABLE public.advance_repayments OWNER TO postgres;
 --
 
 COMMENT ON COLUMN public.advance_repayments.company IS 'MAIN-162: which company repaid the advance. Fixed once recorded — a wrong one is cancelled and recorded again.';
+
+
+--
+-- Name: COLUMN advance_repayments.is_advance; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.advance_repayments.is_advance IS 'MAIN-178: money handed to the person ahead of time (e.g. a float). Repays no advance; later repayments use it through advance_repayment_links.advance_id.';
 
 
 --
@@ -16344,6 +16929,32 @@ COMMENT ON COLUMN public.supplier_ledger_adjustments.company IS 'MAIN-162: whose
 
 
 --
+-- Name: supplier_payment_links; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.supplier_payment_links (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    payment_id uuid NOT NULL,
+    invoice_id uuid,
+    advance_id uuid,
+    amount numeric(12,2) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT supplier_payment_links_amount_check CHECK ((amount > (0)::numeric)),
+    CONSTRAINT supplier_payment_links_not_self_check CHECK ((advance_id IS DISTINCT FROM payment_id)),
+    CONSTRAINT supplier_payment_links_one_target_check CHECK ((num_nonnulls(invoice_id, advance_id) = 1))
+);
+
+
+ALTER TABLE public.supplier_payment_links OWNER TO postgres;
+
+--
+-- Name: TABLE supplier_payment_links; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.supplier_payment_links IS 'MAIN-178: which invoices a supplier payment paid (invoice_id) and which advances it used (advance_id), with how much. Written only by record_supplier_payment.';
+
+
+--
 -- Name: supplier_payments; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -16354,7 +16965,7 @@ CREATE TABLE public.supplier_payments (
     amount_paid numeric(12,2) DEFAULT 0 NOT NULL,
     tds_amount numeric(12,2) DEFAULT 0 NOT NULL,
     ledger text DEFAULT 'Bill accounted'::text NOT NULL,
-    payment_method text NOT NULL,
+    payment_method text,
     bank text,
     utr text,
     status text DEFAULT 'Active'::text NOT NULL,
@@ -16364,13 +16975,15 @@ CREATE TABLE public.supplier_payments (
     cancelled_by uuid,
     cancel_reason text,
     company text DEFAULT 'nvs_travels'::text NOT NULL,
-    CONSTRAINT supplier_payments_amounts_check CHECK (((amount_paid >= (0)::numeric) AND (tds_amount >= (0)::numeric) AND ((amount_paid + tds_amount) > (0)::numeric))),
+    is_advance boolean DEFAULT false NOT NULL,
+    CONSTRAINT supplier_payments_amounts_check CHECK (((amount_paid >= (0)::numeric) AND (tds_amount >= (0)::numeric) AND (((amount_paid + tds_amount) > (0)::numeric) OR (NOT is_advance)))),
     CONSTRAINT supplier_payments_bank_check CHECK (((bank IS NULL) OR (bank = ANY (ARRAY['Union Bank of India'::text, 'Kotak Mahindra'::text])))),
     CONSTRAINT supplier_payments_bank_trail_check CHECK (((payment_method = 'Cash'::text) OR ((bank IS NOT NULL) AND (NULLIF(btrim(utr), ''::text) IS NOT NULL)))),
     CONSTRAINT supplier_payments_cancel_reason_check CHECK (((status = 'Active'::text) OR ((cancelled_at IS NOT NULL) AND (NULLIF(btrim(cancel_reason), ''::text) IS NOT NULL)))),
     CONSTRAINT supplier_payments_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
     CONSTRAINT supplier_payments_ledger_check CHECK ((ledger = 'Bill accounted'::text)),
     CONSTRAINT supplier_payments_method_check CHECK ((payment_method = ANY (ARRAY['UPI'::text, 'NEFT'::text, 'RTGS'::text, 'IMPS'::text, 'Cash'::text]))),
+    CONSTRAINT supplier_payments_method_needed_check CHECK (((payment_method IS NOT NULL) OR ((amount_paid = (0)::numeric) AND (bank IS NULL) AND (utr IS NULL)))),
     CONSTRAINT supplier_payments_status_check CHECK ((status = ANY (ARRAY['Active'::text, 'Cancelled'::text])))
 );
 
@@ -16382,6 +16995,13 @@ ALTER TABLE public.supplier_payments OWNER TO postgres;
 --
 
 COMMENT ON COLUMN public.supplier_payments.company IS 'MAIN-162: whose supplier ledger the payment is in. Fixed once recorded — a wrong one is cancelled and recorded again.';
+
+
+--
+-- Name: COLUMN supplier_payments.is_advance; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.supplier_payments.is_advance IS 'MAIN-178: paid before the bill. Covers no invoice; later payments use it through supplier_payment_links.advance_id.';
 
 
 --
@@ -17301,6 +17921,14 @@ ALTER TABLE ONLY auth.webauthn_credentials
 
 
 --
+-- Name: advance_repayment_links advance_repayment_links_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.advance_repayment_links
+    ADD CONSTRAINT advance_repayment_links_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: advance_repayments advance_repayments_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -17746,6 +18374,14 @@ ALTER TABLE ONLY public.stock_transfers
 
 ALTER TABLE ONLY public.supplier_ledger_adjustments
     ADD CONSTRAINT supplier_ledger_adjustments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: supplier_payment_links supplier_payment_links_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.supplier_payment_links
+    ADD CONSTRAINT supplier_payment_links_pkey PRIMARY KEY (id);
 
 
 --
@@ -18554,6 +19190,34 @@ CREATE INDEX webauthn_credentials_user_id_idx ON auth.webauthn_credentials USING
 
 
 --
+-- Name: advance_repayment_links_advance_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX advance_repayment_links_advance_idx ON public.advance_repayment_links USING btree (advance_id) WHERE (advance_id IS NOT NULL);
+
+
+--
+-- Name: advance_repayment_links_advance_key; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX advance_repayment_links_advance_key ON public.advance_repayment_links USING btree (repayment_id, advance_id) WHERE (advance_id IS NOT NULL);
+
+
+--
+-- Name: advance_repayment_links_invoice_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX advance_repayment_links_invoice_idx ON public.advance_repayment_links USING btree (invoice_id) WHERE (invoice_id IS NOT NULL);
+
+
+--
+-- Name: advance_repayment_links_invoice_key; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX advance_repayment_links_invoice_key ON public.advance_repayment_links USING btree (repayment_id, invoice_id) WHERE (invoice_id IS NOT NULL);
+
+
+--
 -- Name: advance_repayments_person_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -19121,6 +19785,34 @@ CREATE INDEX supplier_ledger_adjustments_supplier_id_idx ON public.supplier_ledg
 
 
 --
+-- Name: supplier_payment_links_advance_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX supplier_payment_links_advance_idx ON public.supplier_payment_links USING btree (advance_id) WHERE (advance_id IS NOT NULL);
+
+
+--
+-- Name: supplier_payment_links_advance_key; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX supplier_payment_links_advance_key ON public.supplier_payment_links USING btree (payment_id, advance_id) WHERE (advance_id IS NOT NULL);
+
+
+--
+-- Name: supplier_payment_links_invoice_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX supplier_payment_links_invoice_idx ON public.supplier_payment_links USING btree (invoice_id) WHERE (invoice_id IS NOT NULL);
+
+
+--
+-- Name: supplier_payment_links_invoice_key; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX supplier_payment_links_invoice_key ON public.supplier_payment_links USING btree (payment_id, invoice_id) WHERE (invoice_id IS NOT NULL);
+
+
+--
 -- Name: supplier_payments_supplier_id_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -19335,6 +20027,13 @@ CREATE TRIGGER batch_services_set_updated_at BEFORE UPDATE ON public.batch_servi
 --
 
 CREATE TRIGGER batch_services_sync_invoice_company AFTER UPDATE OF billed_to ON public.batch_services FOR EACH ROW WHEN ((old.billed_to IS DISTINCT FROM new.billed_to)) EXECUTE FUNCTION public.sync_invoice_company_from_owner();
+
+
+--
+-- Name: outsource_invoices guard_paid_invoice_status; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER guard_paid_invoice_status BEFORE UPDATE OF finance_payment_status ON public.outsource_invoices FOR EACH ROW EXECUTE FUNCTION public.guard_paid_invoice_status();
 
 
 --
@@ -20059,6 +20758,30 @@ ALTER TABLE ONLY auth.webauthn_challenges
 
 ALTER TABLE ONLY auth.webauthn_credentials
     ADD CONSTRAINT webauthn_credentials_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: advance_repayment_links advance_repayment_links_advance_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.advance_repayment_links
+    ADD CONSTRAINT advance_repayment_links_advance_id_fkey FOREIGN KEY (advance_id) REFERENCES public.advance_repayments(id);
+
+
+--
+-- Name: advance_repayment_links advance_repayment_links_invoice_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.advance_repayment_links
+    ADD CONSTRAINT advance_repayment_links_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES public.outsource_invoices(id);
+
+
+--
+-- Name: advance_repayment_links advance_repayment_links_repayment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.advance_repayment_links
+    ADD CONSTRAINT advance_repayment_links_repayment_id_fkey FOREIGN KEY (repayment_id) REFERENCES public.advance_repayments(id);
 
 
 --
@@ -20798,6 +21521,30 @@ ALTER TABLE ONLY public.supplier_ledger_adjustments
 
 
 --
+-- Name: supplier_payment_links supplier_payment_links_advance_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.supplier_payment_links
+    ADD CONSTRAINT supplier_payment_links_advance_id_fkey FOREIGN KEY (advance_id) REFERENCES public.supplier_payments(id);
+
+
+--
+-- Name: supplier_payment_links supplier_payment_links_invoice_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.supplier_payment_links
+    ADD CONSTRAINT supplier_payment_links_invoice_id_fkey FOREIGN KEY (invoice_id) REFERENCES public.outsource_invoices(id);
+
+
+--
+-- Name: supplier_payment_links supplier_payment_links_payment_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.supplier_payment_links
+    ADD CONSTRAINT supplier_payment_links_payment_id_fkey FOREIGN KEY (payment_id) REFERENCES public.supplier_payments(id);
+
+
+--
 -- Name: supplier_payments supplier_payments_cancelled_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -21186,6 +21933,13 @@ CREATE POLICY "Exec and finance manage parts" ON public.parts USING ((EXISTS ( S
 
 
 --
+-- Name: advance_repayment_links Exec and finance read advance repayment links; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY "Exec and finance read advance repayment links" ON public.advance_repayment_links FOR SELECT USING ((public.is_maintenance_exec() OR public.is_finance()));
+
+
+--
 -- Name: advance_repayments Exec and finance read advance repayments; Type: POLICY; Schema: public; Owner: postgres
 --
 
@@ -21204,6 +21958,13 @@ CREATE POLICY "Exec and finance read company ledger adjustments" ON public.compa
 --
 
 CREATE POLICY "Exec and finance read ledger adjustments" ON public.supplier_ledger_adjustments FOR SELECT USING ((public.is_maintenance_exec() OR public.is_finance()));
+
+
+--
+-- Name: supplier_payment_links Exec and finance read supplier payment links; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY "Exec and finance read supplier payment links" ON public.supplier_payment_links FOR SELECT USING ((public.is_maintenance_exec() OR public.is_finance()));
 
 
 --
@@ -21984,6 +22745,12 @@ CREATE POLICY "View issue parts" ON public.issue_parts FOR SELECT USING ((EXISTS
 
 
 --
+-- Name: advance_repayment_links; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.advance_repayment_links ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: advance_repayments; Type: ROW SECURITY; Schema: public; Owner: postgres
 --
 
@@ -22228,6 +22995,12 @@ ALTER TABLE public.stock_transfers ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE public.supplier_ledger_adjustments ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: supplier_payment_links; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.supplier_payment_links ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: supplier_payments; Type: ROW SECURITY; Schema: public; Owner: postgres
@@ -23485,6 +24258,15 @@ GRANT ALL ON FUNCTION public.get_advance_open_items(p_company text, p_person tex
 
 
 --
+-- Name: FUNCTION get_advance_repayment_choices(p_company text, p_person text); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.get_advance_repayment_choices(p_company text, p_person text) TO anon;
+GRANT ALL ON FUNCTION public.get_advance_repayment_choices(p_company text, p_person text) TO authenticated;
+GRANT ALL ON FUNCTION public.get_advance_repayment_choices(p_company text, p_person text) TO service_role;
+
+
+--
 -- Name: FUNCTION get_advance_statement(p_company text, p_person text); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -23612,6 +24394,15 @@ GRANT ALL ON FUNCTION public.get_supplier_open_items(p_company text, p_supplier_
 
 
 --
+-- Name: FUNCTION get_supplier_payment_choices(p_company text, p_supplier_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.get_supplier_payment_choices(p_company text, p_supplier_id uuid) TO anon;
+GRANT ALL ON FUNCTION public.get_supplier_payment_choices(p_company text, p_supplier_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.get_supplier_payment_choices(p_company text, p_supplier_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION get_supplier_statement(p_company text, p_supplier_id uuid); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -23735,6 +24526,16 @@ GRANT ALL ON FUNCTION public.guard_locked_invoice_details() TO service_role;
 GRANT ALL ON FUNCTION public.guard_outsource_invoice_status_owners() TO anon;
 GRANT ALL ON FUNCTION public.guard_outsource_invoice_status_owners() TO authenticated;
 GRANT ALL ON FUNCTION public.guard_outsource_invoice_status_owners() TO service_role;
+
+
+--
+-- Name: FUNCTION guard_paid_invoice_status(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.guard_paid_invoice_status() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.guard_paid_invoice_status() TO anon;
+GRANT ALL ON FUNCTION public.guard_paid_invoice_status() TO authenticated;
+GRANT ALL ON FUNCTION public.guard_paid_invoice_status() TO service_role;
 
 
 --
@@ -23996,6 +24797,34 @@ GRANT ALL ON FUNCTION public.labour_list_rows(p_from date, p_to date) TO service
 REVOKE ALL ON FUNCTION public.labour_report_rows(p_from date, p_to date) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.labour_report_rows(p_from date, p_to date) TO authenticated;
 GRANT ALL ON FUNCTION public.labour_report_rows(p_from date, p_to date) TO service_role;
+
+
+--
+-- Name: FUNCTION ledger_bucket(p_due date, p_today date); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.ledger_bucket(p_due date, p_today date) TO anon;
+GRANT ALL ON FUNCTION public.ledger_bucket(p_due date, p_today date) TO authenticated;
+GRANT ALL ON FUNCTION public.ledger_bucket(p_due date, p_today date) TO service_role;
+
+
+--
+-- Name: FUNCTION ledger_invoice_ref(p_invoice_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.ledger_invoice_ref(p_invoice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.ledger_invoice_ref(p_invoice_id uuid) TO anon;
+GRANT ALL ON FUNCTION public.ledger_invoice_ref(p_invoice_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.ledger_invoice_ref(p_invoice_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION ledger_rupees(p numeric); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.ledger_rupees(p numeric) TO anon;
+GRANT ALL ON FUNCTION public.ledger_rupees(p numeric) TO authenticated;
+GRANT ALL ON FUNCTION public.ledger_rupees(p numeric) TO service_role;
 
 
 --
@@ -25408,6 +26237,15 @@ GRANT ALL ON TABLE extensions.pg_stat_statements_info TO dashboard_user;
 
 
 --
+-- Name: TABLE advance_repayment_links; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.advance_repayment_links TO anon;
+GRANT ALL ON TABLE public.advance_repayment_links TO authenticated;
+GRANT ALL ON TABLE public.advance_repayment_links TO service_role;
+
+
+--
 -- Name: TABLE advance_repayments; Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -25801,6 +26639,15 @@ GRANT ALL ON TABLE public.supervisor_dashboard_stats TO service_role;
 GRANT ALL ON TABLE public.supplier_ledger_adjustments TO anon;
 GRANT ALL ON TABLE public.supplier_ledger_adjustments TO authenticated;
 GRANT ALL ON TABLE public.supplier_ledger_adjustments TO service_role;
+
+
+--
+-- Name: TABLE supplier_payment_links; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.supplier_payment_links TO anon;
+GRANT ALL ON TABLE public.supplier_payment_links TO authenticated;
+GRANT ALL ON TABLE public.supplier_payment_links TO service_role;
 
 
 --

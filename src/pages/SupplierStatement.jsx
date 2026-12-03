@@ -8,7 +8,7 @@ import ReasonModal from '../components/supplier-ledger/ReasonModal'
 import { LedgerTable, OpenItems, Tile } from '../components/supplier-ledger/LedgerParts'
 import { useAuth } from '../hooks/useAuth'
 import {
-    useSupplierBalance, useSupplierStatement, useSupplierOpenItems,
+    useSupplierBalance, useSupplierStatement, useSupplierOpenItems, useSupplierPaymentChoices,
     useRecordSupplierPayment, useCancelSupplierPayment, useReverseAdjustment,
 } from '../hooks/useSupplierLedger'
 import { LEDGER_WRITE_ROLES, advancePeopleNames } from '../constants/supplierLedger'
@@ -44,10 +44,11 @@ export default function SupplierStatement() {
     const isLoading = resolving || loadingBalance
     const { data: lines = [], isLoading: linesLoading } = useSupplierStatement(company, supplierId)
     const { data: openItems = [] } = useSupplierOpenItems(company, supplierId)
+    const [dialog, setDialog] = useState(null)
+    const paymentChoices = useSupplierPaymentChoices(company, supplierId, dialog?.type === 'payment')
     const recordPayment = useRecordSupplierPayment()
     const cancelPayment = useCancelSupplierPayment()
     const reverseAdjustment = useReverseAdjustment()
-    const [dialog, setDialog] = useState(null)
     const today = todayLocal()
 
     if (isLoading) return <Page company={company}><div className="p-8 text-center text-sm text-gray-500">Loading…</div></Page>
@@ -58,7 +59,7 @@ export default function SupplierStatement() {
     const close = () => setDialog(null)
     const actionFor = line => {
         if (!canWrite) return null
-        if (line.kind === 'payment') return { label: 'Cancel', onClick: () => setDialog({ type: 'cancel', line }) }
+        if (line.kind === 'payment' || line.kind === 'advance_paid') return { label: 'Cancel', onClick: () => setDialog({ type: 'cancel', line }) }
         if (line.kind === 'adjustment') return { label: 'Reverse', onClick: () => setDialog({ type: 'reverse', line }) }
         return null
     }
@@ -125,12 +126,13 @@ export default function SupplierStatement() {
                     subtitle={`${supplier.entity_name} · Bill accounted`}
                     company={company}
                     balance={supplier.outstanding}
-                    withTds
+                    side="supplier"
+                    choices={paymentChoices}
                     mutation={recordPayment}
-                    onSubmit={p => recordPayment.mutate({
+                    onSubmit={({ paid, tds, ...p }) => recordPayment.mutate({
                         company,
                         supplierId: supplier.supplier_id,
-                        payment: { amount_paid: p.amount, tds_amount: p.tds, paid_on: p.paid_on, payment_method: p.payment_method, bank: p.bank, utr: p.utr },
+                        payment: { ...p, amount_paid: paid, tds_amount: tds },
                     }, { onSuccess: close })}
                     onClose={close}
                 />
@@ -140,11 +142,11 @@ export default function SupplierStatement() {
             )}
             {dialog?.type === 'cancel' && (
                 <ReasonModal
-                    title="Cancel payment"
+                    title={dialog.line.kind === 'advance_paid' ? 'Cancel advance' : 'Cancel payment'}
                     subtitle={`${describeLine(dialog.line).title} · ${fmtMoney(-Number(dialog.line.amount))}`}
-                    intro="For a transaction that failed and was refunded. The payment stays on the statement, marked cancelled."
-                    keepLabel="Keep payment"
-                    confirmLabel="Cancel payment"
+                    intro="For a transaction that failed and was refunded, or one recorded wrongly. It stays on the statement, marked cancelled; the invoices it paid and any advance it used are open again."
+                    keepLabel={dialog.line.kind === 'advance_paid' ? 'Keep advance' : 'Keep payment'}
+                    confirmLabel={dialog.line.kind === 'advance_paid' ? 'Cancel advance' : 'Cancel payment'}
                     mutation={cancelPayment}
                     onConfirm={reason => cancelPayment.mutate({ paymentId: dialog.line.line_id, reason }, { onSuccess: close })}
                     onClose={close}

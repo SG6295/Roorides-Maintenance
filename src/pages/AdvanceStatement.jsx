@@ -6,7 +6,7 @@ import ReasonModal from '../components/supplier-ledger/ReasonModal'
 import { LedgerTable, OpenItems, Tile } from '../components/supplier-ledger/LedgerParts'
 import { useAuth } from '../hooks/useAuth'
 import {
-    useAdvanceBalances, useAdvanceStatement, useAdvanceOpenItems,
+    useAdvanceBalances, useAdvanceStatement, useAdvanceOpenItems, useAdvanceRepaymentChoices,
     useRecordAdvanceRepayment, useCancelAdvanceRepayment,
 } from '../hooks/useSupplierLedger'
 import { ADVANCE_PEOPLE, LEDGER_WRITE_ROLES } from '../constants/supplierLedger'
@@ -39,9 +39,10 @@ export default function AdvanceStatement() {
     const { data: balances = [], isLoading } = useAdvanceBalances(company)
     const { data: lines = [], isLoading: linesLoading } = useAdvanceStatement(company, person?.ledger)
     const { data: openItems = [] } = useAdvanceOpenItems(company, person?.ledger)
+    const [dialog, setDialog] = useState(null)
+    const repaymentChoices = useAdvanceRepaymentChoices(company, person?.ledger, dialog?.type === 'repay')
     const record = useRecordAdvanceRepayment()
     const cancel = useCancelAdvanceRepayment()
-    const [dialog, setDialog] = useState(null)
     const today = todayLocal()
     const { thisRun } = upcomingRuns(today)
 
@@ -91,7 +92,7 @@ export default function AdvanceStatement() {
                 lines={lines}
                 loading={linesLoading}
                 describe={describeAdvanceLine}
-                actionFor={line => (canWrite && line.kind === 'repayment' ? { label: 'Cancel', onClick: () => setDialog({ type: 'cancel', line }) } : null)}
+                actionFor={line => (canWrite && (line.kind === 'repayment' || line.kind === 'advance_paid') ? { label: 'Cancel', onClick: () => setDialog({ type: 'cancel', line }) } : null)}
                 hasActions={canWrite}
                 emptyText={`No advances by ${person.name} on ${possessive(companyName)} accepted invoices yet.`}
             />
@@ -102,22 +103,25 @@ export default function AdvanceStatement() {
                     subtitle={`${person.name} · ${person.ledger}`}
                     company={company}
                     balance={bal.owed}
+                    side="person"
+                    personName={person.name}
+                    choices={repaymentChoices}
                     mutation={record}
-                    onSubmit={p => record.mutate({
+                    onSubmit={({ paid, ...p }) => record.mutate({
                         company,
                         person: person.ledger,
-                        payment: { amount: p.amount, paid_on: p.paid_on, payment_method: p.payment_method, bank: p.bank, utr: p.utr },
+                        payment: { ...p, tds: undefined, amount: paid },   // a repayment has no TDS
                     }, { onSuccess: close })}
                     onClose={close}
                 />
             )}
             {dialog?.type === 'cancel' && (
                 <ReasonModal
-                    title="Cancel repayment"
+                    title={dialog.line.kind === 'advance_paid' ? 'Cancel money given ahead' : 'Cancel repayment'}
                     subtitle={`${person.name} · ${fmtMoney(-Number(dialog.line.amount))}`}
-                    intro="For a transaction that failed and was refunded. The repayment stays on the statement, marked cancelled."
-                    keepLabel="Keep repayment"
-                    confirmLabel="Cancel repayment"
+                    intro="For a transaction that failed and was refunded, or one recorded wrongly. It stays on the statement, marked cancelled; the advances it repaid and any money given it used are open again."
+                    keepLabel={dialog.line.kind === 'advance_paid' ? 'Keep it' : 'Keep repayment'}
+                    confirmLabel={dialog.line.kind === 'advance_paid' ? 'Cancel money given' : 'Cancel repayment'}
                     mutation={cancel}
                     onConfirm={reason => cancel.mutate({ repaymentId: dialog.line.line_id, reason }, { onSuccess: close })}
                     onClose={close}

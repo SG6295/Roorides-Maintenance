@@ -14,6 +14,56 @@ export type Database = {
   }
   public: {
     Tables: {
+      advance_repayment_links: {
+        Row: {
+          advance_id: string | null
+          amount: number
+          created_at: string
+          id: string
+          invoice_id: string | null
+          repayment_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          advance_id?: string | null
+          amount: number
+          created_at?: string
+          id?: string
+          invoice_id?: string | null
+          repayment_id: string
+        }
+        Update: {
+          advance_id?: string | null
+          amount?: number
+          created_at?: string
+          id?: string
+          invoice_id?: string | null
+          repayment_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "advance_repayment_links_advance_id_fkey"
+            columns: ["advance_id"]
+            isOneToOne: false
+            referencedRelation: "advance_repayments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "advance_repayment_links_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "outsource_invoices"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "advance_repayment_links_repayment_id_fkey"
+            columns: ["repayment_id"]
+            isOneToOne: false
+            referencedRelation: "advance_repayments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       advance_repayments: {
         Row: {
           amount: number
@@ -24,8 +74,9 @@ export type Database = {
           company: string
           created_at: string
           id: string
+          is_advance: boolean
           paid_on: string
-          payment_method: string
+          payment_method: string | null
           person: string
           recorded_by: string | null
           status: string
@@ -41,8 +92,9 @@ export type Database = {
           company?: string
           created_at?: string
           id?: string
+          is_advance?: boolean
           paid_on: string
-          payment_method: string
+          payment_method?: string | null
           person: string
           recorded_by?: string | null
           status?: string
@@ -57,8 +109,9 @@ export type Database = {
           company?: string
           created_at?: string
           id?: string
+          is_advance?: boolean
           paid_on?: string
-          payment_method?: string
+          payment_method?: string | null
           person?: string
           recorded_by?: string | null
           status?: string
@@ -2527,6 +2580,56 @@ export type Database = {
           },
         ]
       }
+      supplier_payment_links: {
+        Row: {
+          advance_id: string | null
+          amount: number
+          created_at: string
+          id: string
+          invoice_id: string | null
+          payment_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          advance_id?: string | null
+          amount: number
+          created_at?: string
+          id?: string
+          invoice_id?: string | null
+          payment_id: string
+        }
+        Update: {
+          advance_id?: string | null
+          amount?: number
+          created_at?: string
+          id?: string
+          invoice_id?: string | null
+          payment_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "supplier_payment_links_advance_id_fkey"
+            columns: ["advance_id"]
+            isOneToOne: false
+            referencedRelation: "supplier_payments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "supplier_payment_links_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "outsource_invoices"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "supplier_payment_links_payment_id_fkey"
+            columns: ["payment_id"]
+            isOneToOne: false
+            referencedRelation: "supplier_payments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       supplier_payments: {
         Row: {
           amount_paid: number
@@ -2537,9 +2640,10 @@ export type Database = {
           company: string
           created_at: string
           id: string
+          is_advance: boolean
           ledger: string
           paid_on: string
-          payment_method: string
+          payment_method: string | null
           recorded_by: string | null
           status: string
           supplier_id: string
@@ -2556,9 +2660,10 @@ export type Database = {
           company?: string
           created_at?: string
           id?: string
+          is_advance?: boolean
           ledger?: string
           paid_on: string
-          payment_method: string
+          payment_method?: string | null
           recorded_by?: string | null
           status?: string
           supplier_id: string
@@ -2574,9 +2679,10 @@ export type Database = {
           company?: string
           created_at?: string
           id?: string
+          is_advance?: boolean
           ledger?: string
           paid_on?: string
-          payment_method?: string
+          payment_method?: string | null
           recorded_by?: string | null
           status?: string
           supplier_id?: string
@@ -3482,6 +3588,10 @@ export type Database = {
           supplier: string
         }[]
       }
+      get_advance_repayment_choices: {
+        Args: { p_company: string; p_person: string }
+        Returns: Json
+      }
       get_advance_statement: {
         Args: { p_company: string; p_person: string }
         Returns: {
@@ -3589,6 +3699,10 @@ export type Database = {
           remaining: number
           run_date: string
         }[]
+      }
+      get_supplier_payment_choices: {
+        Args: { p_company: string; p_supplier_id: string }
+        Returns: Json
       }
       get_supplier_statement: {
         Args: { p_company: string; p_supplier_id: string }
@@ -3699,6 +3813,12 @@ export type Database = {
           vehicle_number: string
         }[]
       }
+      ledger_bucket: {
+        Args: { p_due: string; p_today: string }
+        Returns: string
+      }
+      ledger_invoice_ref: { Args: { p_invoice_id: string }; Returns: string }
+      ledger_rupees: { Args: { p: number }; Returns: string }
       list_base_rows: {
         Args: { p_from: string; p_list: string; p_to: string }
         Returns: Json[]

@@ -43,7 +43,10 @@ export function OpenItems({ items, showSupplier = false }) {
     return (
         <section className="bg-white rounded-xl border border-gray-200 shadow-sm p-4">
             <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-1">Still open</h2>
-            <p className="text-xs text-gray-500 mb-3">Payments clear the earliest-due items first. This is how the balance splits across Wednesday runs.</p>
+            <p className="text-xs text-gray-500 mb-3">
+                Each item counts what has been paid against it. Credit not tied to an invoice — unadjusted advances and
+                reconciliation differences — clears the earliest-due items first. This is how the balance splits across Wednesday runs.
+            </p>
             <div className="overflow-x-auto">
                 <table className="min-w-full text-sm">
                     <thead>
@@ -155,8 +158,8 @@ export function LedgerTable({ lines, loading, describe, actionFor, hasActions, e
 }
 
 function Row({ line, describe, action, hasActions }) {
-    const { title, sub } = describe(line)
-    const tag = LINE_TAGS[line.kind]
+    const { title, sub, status, tag: ownTag } = describe(line)
+    const tag = ownTag ?? LINE_TAGS[line.kind]
     const amount = Number(line.amount)
     const voided = isVoided(line)
     const showOwner = line.kind === 'invoice' || line.kind === 'advance'
@@ -169,6 +172,7 @@ function Row({ line, describe, action, hasActions }) {
                 <span className={voided ? 'line-through' : ''}>{title}</span>
                 {showOwner && invoiceOwner(line) && <> · <OwnerLink line={line} /></>}
                 {sub && <span className="block text-xs text-gray-500 mt-0.5">{sub}</span>}
+                {status && !voided && <span className="block text-xs font-medium text-gray-700 mt-0.5">{status}</span>}
             </td>
             <td className={`px-3 py-3 text-right tabular-nums whitespace-nowrap align-top ${voided ? 'line-through text-gray-400' : ''}`}>{amount > 0 ? fmtMoney(amount) : ''}</td>
             <td className={`px-3 py-3 text-right tabular-nums whitespace-nowrap align-top ${voided ? 'line-through text-gray-400' : ''}`}>{amount < 0 ? fmtMoney(-amount) : ''}</td>
