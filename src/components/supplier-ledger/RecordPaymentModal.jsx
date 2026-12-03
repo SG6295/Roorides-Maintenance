@@ -70,6 +70,7 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
             invoicesHeading: 'Invoices this pays',
             invoicesNote: 'Accepted by finance, earliest due first.',
             advancesHeading: 'Unadjusted advances — tick to use against the invoices above',
+            advancesNote: 'The Wednesday figures on the statement already count these against the earliest-due invoices. Tick them here to record which invoice they settle.',
             none: 'No invoices are open. To pay ahead of the bill, tick Is advance.',
             amountLabel: 'Paid value (₹)',
             ticked: 'Invoices ticked',
@@ -81,6 +82,7 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
             invoicesHeading: 'Advances this repays',
             invoicesNote: `${personName}'s advance on each accepted invoice, earliest due first.`,
             advancesHeading: `Money already given to ${personName} — tick to use against the advances above`,
+            advancesNote: `The Wednesday figures on the statement already count this against ${personName}'s earliest-due advances. Tick it here to record which advance it settles.`,
             none: `No advances are open. To give ${personName} money ahead of time, tick Is advance.`,
             amountLabel: 'Amount (₹)',
             ticked: 'Advances ticked',
@@ -152,7 +154,10 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
 
                     {r.advanceRows.length > 0 && (
                         <section className="space-y-2">
-                            <h4 className="text-sm font-semibold text-gray-800">{words.advancesHeading}</h4>
+                            <div>
+                                <h4 className="text-sm font-semibold text-gray-800">{words.advancesHeading}</h4>
+                                <p className="text-xs text-gray-500">{words.advancesNote}</p>
+                            </div>
                             {r.advanceRows.map(row => (
                                 <ChoiceRow
                                     key={row.id}

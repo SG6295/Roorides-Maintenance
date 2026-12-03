@@ -10,7 +10,7 @@ import {
     useRecordAdvanceRepayment, useCancelAdvanceRepayment,
 } from '../hooks/useSupplierLedger'
 import { ADVANCE_PEOPLE, LEDGER_WRITE_ROLES } from '../constants/supplierLedger'
-import { describeAdvanceLine } from '../utils/supplierLedger'
+import { describeAdvanceLine, WEDNESDAY_TIP } from '../utils/supplierLedger'
 import { upcomingRuns } from '../utils/paymentRuns'
 import { exportAdvanceStatement } from '../utils/supplierLedgerExport'
 import { todayLocal } from '../utils/datetime'
@@ -59,7 +59,8 @@ export default function AdvanceStatement() {
                     <h1 className="text-2xl font-bold text-gray-900">Advances to repay — {person.name}</h1>
                     <p className="text-sm text-gray-600 mt-1">
                         <span className="font-medium text-gray-800">{companyName}</span> · ledger <span className="font-medium">{person.ledger}</span> · advances paid to suppliers upfront on {possessive(companyName)} accepted invoices.
-                        Each is due on the first Wednesday after the invoice reached finance.
+                        Money given to {person.name} ahead of time is here too.
+                        Each advance is due on the first Wednesday on or after its invoice reached finance.
                     </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -81,9 +82,9 @@ export default function AdvanceStatement() {
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <Tile label="Owed" value={fmtMoney(bal.owed)} note={bal.owed < 0 ? 'Repaid more than advanced' : null} />
-                <Tile label="Overdue" value={fmtMoney(bal.overdue)} tone={bal.overdue > 0 ? 'text-red-700' : ''} />
-                <Tile label="Due this Wednesday" value={fmtMoney(bal.due_this_wednesday)} tone={bal.due_this_wednesday > 0 ? 'text-amber-700' : ''} note={`Run of ${fmtDate(thisRun)}`} highlight />
-                <Tile label="Next Wednesday" value={fmtMoney(bal.due_next_wednesday)} note={bal.later > 0 ? `+ ${fmtMoney(bal.later)} later` : 'Nothing later'} />
+                <Tile label="Overdue" value={fmtMoney(bal.overdue)} tone={bal.overdue > 0 ? 'text-red-700' : ''} tip={WEDNESDAY_TIP.person} />
+                <Tile label="Due this Wednesday" value={fmtMoney(bal.due_this_wednesday)} tone={bal.due_this_wednesday > 0 ? 'text-amber-700' : ''} note={`Run of ${fmtDate(thisRun)}`} tip={WEDNESDAY_TIP.person} highlight />
+                <Tile label="Next Wednesday" value={fmtMoney(bal.due_next_wednesday)} note={bal.later > 0 ? `+ ${fmtMoney(bal.later)} later` : 'Nothing later'} tip={WEDNESDAY_TIP.person} />
             </div>
 
             <OpenItems items={openItems} showSupplier />

@@ -23,7 +23,7 @@ export function usePurchaseInvoiceForm(invoice) {
     // Finance reviews purchase invoices but does not edit them.
     const isFinanceRole = userProfile?.role === 'finance'
     // Once finance has accepted it, only the notes can change; finance moving it back to
-    // Hold lifts that.
+    // Hold lifts that (refused while a payment covers it, MAIN-178).
     const accepted = isLockedByFinance(finance)
     const frozen = isFinanceRole || accepted
     // A rejected invoice is saved only by resubmitting it (MAIN-120): Save becomes

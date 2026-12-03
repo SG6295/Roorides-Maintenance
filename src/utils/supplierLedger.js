@@ -50,6 +50,16 @@ function trail(d) {
 }
 
 /** The tag for an "Advance adjusted" entry: a payment or repayment with nothing paid out (MAIN-178). */
+/**
+ * The ⓘ on the Overdue / Wednesday tiles (MAIN-178): those figures take money not yet tied
+ * to an invoice off the earliest-due items, while Record payment shows each item's full
+ * amount until that money is ticked against it — so the two can differ.
+ */
+export const WEDNESDAY_TIP = {
+    supplier: 'Each invoice counts the payments recorded against it. Money not yet tied to an invoice — an advance not yet adjusted, or a reconciliation difference — is taken off the earliest-due invoices first. So this can be lower than the Still due shown in Record payment, until that advance is ticked against an invoice there.',
+    person: 'Each advance counts the repayments recorded against it. Money given ahead of time and not yet tied to an advance is taken off the earliest-due advances first. So this can be lower than the Still to repay shown in Record repayment, until that money is ticked against an advance there.',
+}
+
 export const ADJUSTED_TAG = { label: 'Advance adjusted', className: 'bg-teal-100 text-teal-800' }
 
 const paidOut = (line, d) => Number(d.amount_paid ?? d.amount ?? -Number(line.amount)) > 0

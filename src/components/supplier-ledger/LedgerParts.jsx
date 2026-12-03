@@ -5,16 +5,20 @@ import { batchPath } from '../../utils/batchNumber'
 import { purchaseInvoicePath } from '../../utils/purchaseInvoice'
 import { todayLocal } from '../../utils/datetime'
 import { fmtMoney, fmtDate, fmtDateTime } from '../outsource-invoices/format'
+import FormulaTip from '../shared/FormulaTip'
 
 /**
  * The pieces a supplier's statement and a person's advances statement share (MAIN-119):
  * the figure tiles, the "still open" table and the statement itself.
  */
 
-export function Tile({ label, value, note, tone = '', highlight = false }) {
+export function Tile({ label, value, note, tip, tone = '', highlight = false }) {
     return (
         <div className={`bg-white rounded-xl shadow-sm p-4 ${highlight ? 'border-2 border-amber-400' : 'border border-gray-200'}`}>
-            <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">{label}</p>
+            <p className="flex items-center gap-1 text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">
+                {label}
+                {tip && <FormulaTip text={tip} title="How this is worked out" label={`How ${label} is worked out`} />}
+            </p>
             <p className={`text-2xl font-bold text-gray-900 ${tone}`}>{value}</p>
             {note && <p className="text-xs text-gray-500 mt-0.5">{note}</p>}
         </div>
@@ -44,8 +48,9 @@ export function OpenItems({ items, showSupplier = false }) {
         <section className="bg-white rounded-xl border border-gray-200 shadow-sm p-4">
             <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-1">Still open</h2>
             <p className="text-xs text-gray-500 mb-3">
-                Each item counts what has been paid against it. Credit not tied to an invoice — unadjusted advances and
-                reconciliation differences — clears the earliest-due items first. This is how the balance splits across Wednesday runs.
+                Each item counts what has been paid against it. Money not yet tied to an item — paid or given ahead of time,
+                or a reconciliation difference — is taken off the earliest-due items first; that is how the balance splits
+                across Wednesday runs. Record payment still shows each item's full amount until that money is ticked against it.
             </p>
             <div className="overflow-x-auto">
                 <table className="min-w-full text-sm">
