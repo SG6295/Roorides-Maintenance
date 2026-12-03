@@ -2,6 +2,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import Navigation from '../components/shared/Navigation'
 import CreditDaysEditor from '../components/supplier-ledger/CreditDaysEditor'
 import { Tile } from '../components/supplier-ledger/LedgerParts'
+import { WEDNESDAY_TIP } from '../utils/supplierLedger'
 import { useAuth } from '../hooks/useAuth'
 import { useSupplierBalances, useAdvanceBalances } from '../hooks/useSupplierLedger'
 import { LEDGER_WRITE_ROLES, ADVANCE_PEOPLE, advancePeopleNames } from '../constants/supplierLedger'
@@ -183,9 +184,9 @@ function Ledger({ company }) {
 
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                     <Tile label="Total outstanding" value={fmtMoney(totals.outstanding)} />
-                    <Tile label="Overdue" value={fmtMoney(totals.overdue)} tone={totals.overdue > 0 ? 'text-red-700' : ''} note="Missed a past Wednesday run" />
-                    <Tile label="Due this Wednesday" value={fmtMoney(totals.thisWed)} tone={totals.thisWed > 0 ? 'text-amber-700' : ''} note={`Run of ${fmtDate(thisRun)}`} highlight />
-                    <Tile label="Due next Wednesday" value={fmtMoney(totals.nextWed)} note={`Run of ${fmtDate(nextRun)}`} />
+                    <Tile label="Overdue" value={fmtMoney(totals.overdue)} tone={totals.overdue > 0 ? 'text-red-700' : ''} note="Missed a past Wednesday run" tip={WEDNESDAY_TIP.supplier} />
+                    <Tile label="Due this Wednesday" value={fmtMoney(totals.thisWed)} tone={totals.thisWed > 0 ? 'text-amber-700' : ''} note={`Run of ${fmtDate(thisRun)}`} tip={WEDNESDAY_TIP.supplier} highlight />
+                    <Tile label="Due next Wednesday" value={fmtMoney(totals.nextWed)} note={`Run of ${fmtDate(nextRun)}`} tip={WEDNESDAY_TIP.supplier} />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
@@ -226,8 +227,9 @@ function Ledger({ company }) {
 
                 <p className="text-xs text-gray-500">
                     An invoice is due its submission date plus the supplier's credit days (blank counts as 0) and goes
-                    in the first Wednesday run on or after that; it is overdue once that run has passed. The due figures
-                    assume payments clear the oldest invoices first — nothing is stored against an invoice.
+                    in the first Wednesday run on or after that; it is overdue once that run has passed. Payments count
+                    against the invoices they were recorded for; money not tied to an invoice — advances not yet adjusted
+                    and reconciliation differences — is taken off the earliest-due invoices first.
                     {totals.awaiting > 0 && <> {totals.awaiting} submitted invoice{totals.awaiting === 1 ? ' is' : 's are'} waiting for finance to accept {totals.awaiting === 1 ? 'it' : 'them'} and {totals.awaiting === 1 ? 'is' : 'are'} not counted — see <Link to={invoicesHref({ financeStatuses: AWAITING_ACCEPTANCE, company })} className="text-blue-600 hover:underline">Invoices</Link>.</>}
                 </p>
             </div>
@@ -286,7 +288,7 @@ function AdvancesPanel({ company, thisRun, nextRun }) {
         <section id="advances" className="space-y-2">
             <div>
                 <h2 className="text-lg font-semibold text-gray-900">Advances to repay</h2>
-                <p className="text-sm text-gray-500">Advances {advancePeopleNames()} paid to suppliers on {possessive(companyLabel(company))} accepted invoices, less what it has repaid them.</p>
+                <p className="text-sm text-gray-500">Advances {advancePeopleNames()} paid to suppliers on {possessive(companyLabel(company))} accepted invoices, less what it has repaid them, including money given to them ahead of time.</p>
             </div>
             <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
             {error ? (

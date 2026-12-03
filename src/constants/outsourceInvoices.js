@@ -83,7 +83,8 @@ export function financeStatusMoves(invoice) {
 /**
  * Once finance has accepted an invoice it is in the supplier ledger, so the exec can no
  * longer change it, reopen its job card or cancel its multi-vehicle invoice. Finance
- * moving it back to Hold, or on to Reject, lifts the lock.
+ * moving it back to Hold lifts the lock — refused while a payment covers it (MAIN-178);
+ * Reject keeps it locked until resubmission (MAIN-120).
  */
 export const FINANCE_LOCKED_STATUSES = ['Accepted', 'GST reconciled & closed', 'GST not applicable & closed']
 

@@ -61,7 +61,7 @@ export function useSupplierStatement(company, supplierId) {
     })
 }
 
-/** What is still open, oldest payments clearing the oldest invoices first. */
+/** What is still open: each invoice after its own payments; untied credit clears the earliest-due first. */
 export function useSupplierOpenItems(company, supplierId) {
     return useQuery({
         queryKey: ['supplier_ledger', 'open', company, supplierId],
@@ -165,7 +165,7 @@ export function useReverseAdjustment() {
 
 // ── Advances to repay ───────────────────────────────────────────────────────────
 
-/** One row per person who pays suppliers upfront: owed, and the Wednesday buckets. */
+/** One row per person who pays suppliers upfront (or is given money ahead): owed, and the Wednesday buckets. */
 export function useAdvanceBalances(company) {
     return useQuery({
         queryKey: ['supplier_ledger', 'advances', company],

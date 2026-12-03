@@ -778,7 +778,7 @@ function BatchReadOnly({ batch, lockedByFinance, canRestore }) {
             {lockedByFinance && (
                 <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                     Finance has accepted this invoice, so it can no longer be edited or cancelled.
-                    To change it, finance must first move it back to Hold.
+                    To change it, finance must first move it back to Hold; if it has been paid, that payment has to be cancelled first.
                 </p>
             )}
             {canRestore && <RestoreInvoice batch={batch} />}

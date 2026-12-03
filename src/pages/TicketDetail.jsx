@@ -1097,7 +1097,7 @@ function JobCardsTab({ ticket, issues }) {
 
       {jobCards.length === 0 ? (
         <div className="bg-white p-12 text-center text-gray-600 rounded-lg border border-dashed border-gray-300">
-          No Job Cards created. Go to "Issues" tab to select issues and assign them.
+          No job cards yet. Select issues in the Issues section above to create one.
         </div>
       ) : (
         <div className="grid gap-6">

@@ -212,7 +212,7 @@ export function PurchaseInvoiceFields({ form, workshop }) {
                     )}
                     {accepted && !isFinanceRole && (
                         <p className="text-xs text-gray-500 mt-2">
-                            Finance has accepted this invoice, so only its notes can be changed. Finance moving it back to Hold lifts this.
+                            Finance has accepted this invoice, so only its notes can be changed. Finance moving it back to Hold lifts this; if it has been paid, that payment has to be cancelled first.
                         </p>
                     )}
                 </div>

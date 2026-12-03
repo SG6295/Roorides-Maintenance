@@ -323,7 +323,7 @@ export default function JobCardDetail() {
     const hasSupplier = isOutsource ? !!jobCard.supplier_id : true
     const supplierMissing = canAct && jobCard.status === 'Open' && !hasSupplier
     // Once finance has accepted the invoice it is in the supplier ledger (MAIN-118);
-    // finance moving it back to Hold, or on to Reject, lifts the lock.
+    // finance moving it back to Hold lifts the lock (refused while a payment covers it, MAIN-178).
     const lockedByFinance = isOutsource && jobCard.status === 'Completed' && isLockedByFinance(existingInvoice)
     // A rejected invoice is locked too, until it is resubmitted (MAIN-120).
     const rejectedByFinance = isOutsource && jobCard.status === 'Completed' && isRejectedInvoice(existingInvoice)
@@ -945,7 +945,7 @@ export default function JobCardDetail() {
                     <>
                         {lockedByFinance && (
                             <p className="text-sm text-red-600 text-center px-4">
-                                Cannot reopen — finance has accepted this invoice. Ask finance to move it back to Hold first.
+                                Cannot reopen — finance has accepted this invoice. Ask finance to move it back to Hold first; if it has been paid, that payment has to be cancelled before it can go to Hold.
                             </p>
                         )}
                         {rejectedByFinance && (
