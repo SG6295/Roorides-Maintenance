@@ -119,3 +119,54 @@ describe('balanceAsOf', () => {
         expect(balanceAsOf(lines, '2026-11-01')).toBe(0)
     })
 })
+
+// MAIN-178 — what a payment paid, and how much of each invoice and advance is used.
+describe('choosing invoices (MAIN-178)', () => {
+    it('says what a payment paid and which advance it used', () => {
+        const line = {
+            kind: 'payment', amount: -3500,
+            detail: {
+                paid_on: '2026-12-03', payment_method: 'UPI', bank: 'Kotak Mahindra', amount_paid: 3500, tds_amount: 0,
+                paid_against: [
+                    { job_card_number: 3412, amount: 3000 },
+                    { batch_number: 12, amount: 1500 },
+                    { purchase_invoice_number: 257, purchase_invoice_kind: 'purchase', amount: 0.5 },
+                ],
+                advances_used: [{ paid_on: '2026-11-20', amount: 1000.5 }],
+            },
+        }
+        expect(describeLine(line).status).toBe(
+            'Against Job card #3412 ₹3,000.00 · MVI-12 ₹1,500.00 · Purchase PI-257 ₹0.50 · advance of 20 Nov 2026 ₹1,000.50 used',
+        )
+    })
+
+    it('calls a payment with nothing paid out Advance adjusted', () => {
+        const line = { kind: 'payment', amount: 0, detail: { paid_on: '2026-12-03', amount_paid: 0, tds_amount: 0, paid_against: [{ job_card_number: 1, amount: 200 }], advances_used: [{ paid_on: '2026-12-01', amount: 200 }] } }
+        const d = describeLine(line)
+        expect(d.title).toBe('Advance adjusted — nothing paid out')
+        expect(d.tag.label).toBe('Advance adjusted')
+    })
+
+    it('shows how much of an invoice is paid', () => {
+        const base = { kind: 'invoice', invoice_no: '1', due_date: '2026-11-04', detail: { submitted_on: '2026-11-01', to_supplier: 500, advance: 0, payable: 500 } }
+        expect(describeLine({ ...base, detail: { ...base.detail, paid: 0, still_due: 500 } }).status).toBe('Unpaid')
+        expect(describeLine({ ...base, detail: { ...base.detail, paid: 200, still_due: 300 } }).status).toBe('Part paid ₹200.00 of ₹500.00')
+        expect(describeLine({ ...base, detail: { ...base.detail, paid: 500, still_due: 0 } }).status).toBe('Paid')
+    })
+
+    it('shows what is left of an advance paid before the bill', () => {
+        const base = { kind: 'advance_paid', amount: -1000, detail: { paid_on: '2026-11-20', payment_method: 'NEFT', bank: 'Union Bank of India', amount_paid: 1000, tds_amount: 0 } }
+        expect(describeLine({ ...base, detail: { ...base.detail, left: 1000, used_in: [] } }).status).toBe('₹1,000.00 not yet adjusted')
+        expect(describeLine({ ...base, detail: { ...base.detail, left: 400, used_in: [{ paid_on: '2026-12-03', amount: 600, adjustment_only: false }] } }).status)
+            .toBe('Adjusted — payment of 03 Dec 2026 ₹600.00; ₹400.00 left')
+        expect(describeLine({ ...base, detail: { ...base.detail, left: 0, used_in: [{ paid_on: '2026-12-03', amount: 1000, adjustment_only: true }] } }).status)
+            .toBe('Fully adjusted — Advance adjusted entry of 03 Dec 2026 ₹1,000.00')
+    })
+
+    it('shows how much of a person’s advance is repaid, and money given ahead', () => {
+        const adv = { kind: 'advance', amount: 300, invoice_no: '678', due_date: '2026-11-28', detail: { supplier: 'HKGN', approved: 1390, to_supplier: 1090, paid: 100, still_due: 200 } }
+        expect(describeAdvanceLine(adv).status).toBe('Part repaid ₹100.00 of ₹300.00')
+        const given = { kind: 'advance_paid', amount: -100, detail: { paid_on: '2026-12-03', payment_method: 'Cash', amount: 100, left: 100, used_in: [] } }
+        expect(describeAdvanceLine(given)).toMatchObject({ title: 'Given ahead of time · Cash', status: '₹100.00 not yet adjusted' })
+    })
+})

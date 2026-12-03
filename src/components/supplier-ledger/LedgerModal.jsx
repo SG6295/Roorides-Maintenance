@@ -5,14 +5,14 @@ import { companyLabel } from '../../constants/vehicleCompanies'
 /**
  * The frame every supplier-ledger dialog shares (MAIN-119): title, close button, body
  * and a footer of actions. Rendered in a portal so a table's no-wrap cells cannot reach
- * it.
+ * it. `wide` for the Record payment popup's invoice list (MAIN-178).
  */
-export default function LedgerModal({ title, subtitle, onClose, footer, children }) {
+export default function LedgerModal({ title, subtitle, onClose, footer, children, wide = false }) {
     return createPortal(
         <div className="fixed inset-0 z-50 overflow-y-auto whitespace-normal">
             <div className="fixed inset-0 bg-black bg-opacity-50" onClick={onClose} />
             <div className="flex min-h-full items-end justify-center sm:items-center sm:p-4">
-                <div role="dialog" aria-labelledby="ledger-modal-title" className="relative bg-white rounded-t-2xl sm:rounded-2xl shadow-xl w-full max-w-lg">
+                <div role="dialog" aria-labelledby="ledger-modal-title" className={`relative bg-white rounded-t-2xl sm:rounded-2xl shadow-xl w-full ${wide ? 'max-w-2xl' : 'max-w-lg'}`}>
                     <div className="flex items-start justify-between p-5 border-b">
                         <div>
                             <h3 id="ledger-modal-title" className="text-lg font-semibold text-gray-900">{title}</h3>

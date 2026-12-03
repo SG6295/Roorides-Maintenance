@@ -30,14 +30,15 @@ export function exportSupplierBalances(rows, { company, thisRun, nextRun, today 
 
 function statementSheet(lines, describe) {
     return lines.map(l => {
-        const { title, sub } = describe(l)
+        const { title, sub, status, tag } = describe(l)
         const owner = invoiceOwner(l)?.label ?? ''
         const amount = Number(l.amount)
         return {
             'Entered':  formatAs(l.entry_at, 'dd MMM yyyy HH:mm', ''),
-            'Type':     LINE_TAGS[l.kind]?.label ?? l.kind,
+            'Type':     (tag ?? LINE_TAGS[l.kind])?.label ?? l.kind,
             'Entry':    [title, owner].filter(Boolean).join(' · '),
             'Detail':   sub,
+            'Paid against / status': status ?? '',
             'Owed':     amount > 0 ? amount : '',
             'Paid':     amount < 0 ? -amount : '',
             'Counts':   l.counts ? 'Yes' : 'No',
