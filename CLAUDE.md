@@ -38,6 +38,7 @@ Set by the project owner on 2026-12-03, after a session that shipped stale on-sc
 2. **Ticket and approved plan before any change.** No code edit, migration, data change or commit until there is both a ticket key and a plan the owner approved. Work that grows out of a conversation, or a follow-up to a shipped ticket, still gets its own ticket first.
 3. **Test the words, not just the figures.** When testing, read every text a user would see on the screens the change touches: headings, notes, hints, tooltips, empty states, error and confirm messages. Each must be up to date, correct and meaningful. Search the app for any text describing the rule being changed, and explain on screen any two figures that can legitimately differ.
 4. **Review the session before closing.** A session usually ends with "merged", then "shall we close this chat". In between, first confirm on GitHub that the PR shows as merged, then list every mistake, delay or miss from the session, why it happened, and what would prevent it, and offer the rule or ticket updates for approval.
+5. **Name every ticket a PR carries.** Parallel sessions all commit to `staging`, so a staging→main PR ships whatever is there. Before opening a PR, and again before the merge, list the commits (`git log origin/main..origin/staging`) and the tickets they belong to. If any belongs to another session or isn't finished, say so and ask whether to ship them together or wait. (Added 2026-12-03 after PR #82, opened for MAIN-199, also shipped MAIN-196.)
 
 ## Architecture
 
