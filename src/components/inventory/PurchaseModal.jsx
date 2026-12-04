@@ -24,12 +24,14 @@ import {
 } from '../../lib/invoiceDiscount'
 import { gstRateOptions } from '../../constants/gstRates'
 import { partLabel } from '../../utils/codeLabels'
+import LinePart from '../parts/LinePart'
+import { stampPicturesWithPurchase } from '../../hooks/usePartPictures'
 
 const NEW_PART_SENTINEL = '__NEW__'
 // Line-item columns. Qty needs more than a 12th of the row so 2-decimal
 // quantities aren't clipped by the in-field unit suffix; the trailing
 // remove-button column needs less.
-const LINE_GRID = 'grid gap-2 grid-cols-[minmax(0,3fr)_minmax(0,1.5fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.5fr)]'
+const LINE_GRID = 'grid gap-2 grid-cols-[minmax(0,4.5fr)_minmax(0,1.5fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.5fr)]'
 const emptyLine = () => ({ part_id: '', quantity: '', unit_price: '', gst_rate: 0, discount_amount: '', discount_pct: '', discount_mode: 'amount' })
 
 export default function PurchaseModal({ onClose }) {
@@ -41,6 +43,9 @@ export default function PurchaseModal({ onClose }) {
 
     // keyed by line index: true while that line is showing the new-part form
     const [newPartForms, setNewPartForms] = useState({})
+    // Picture history entries added in this form (MAIN-177), given the PI number once saved.
+    const [pictureEvents, setPictureEvents] = useState([])
+    const notePictures = eventId => eventId && setPictureEvents(prev => [...prev, eventId])
 
     const [invoice, setInvoice] = useState({
         supplier_id: '',
@@ -151,7 +156,7 @@ export default function PurchaseModal({ onClose }) {
 
         const { invoice_no, date_of_activity, ...finance } = invoiceFormToRow(invoiceForm)
         try {
-            await recordPurchase.mutateAsync({
+            const saved = await recordPurchase.mutateAsync({
                 invoice: {
                     ...invoice,
                     invoice_number: invoice_no,
@@ -170,6 +175,9 @@ export default function PurchaseModal({ onClose }) {
                     discount_amount: lineDiscount(l),
                 })),
             })
+            // Only labels Picture history ("Record Purchase PI-257"); the purchase is saved
+            // either way, so a failure here is not worth an error.
+            await stampPicturesWithPurchase(pictureEvents, saved?.id).catch(() => {})
             onClose()
         } catch (err) {
             setError(err.message)
@@ -290,11 +298,15 @@ export default function PurchaseModal({ onClose }) {
                                     const discountInvalid = (parseFloat(line.discount_amount) || 0) > sub + 1e-9
                                     return (
                                         <div key={i} className={`${LINE_GRID} items-start`}>
-                                            <div>
+                                            {/* While the new-part form is open it spans the whole row, as in the
+                                                MAIN-177 design, so its pictures have room (on a phone too). */}
+                                            <div className={npf ? 'col-span-full' : ''}>
                                                 {npf ? (
                                                     /* ── Inline new-part form ── */
                                                     <NewPartInlineForm
                                                         parts={parts}
+                                                        where="record_purchase"
+                                                        onPicturesAdded={notePictures}
                                                         onCreated={part => {
                                                             updateLine(i, 'part_id', part.id)
                                                             cancelNewPart(i)
@@ -302,20 +314,24 @@ export default function PurchaseModal({ onClose }) {
                                                         onCancel={() => cancelNewPart(i)}
                                                     />
                                                 ) : (
-                                                    /* ── Part dropdown ── */
-                                                    <SearchableSelect
-                                                        value={line.part_id}
-                                                        onChange={val => handlePartSelect(i, val)}
-                                                        options={parts.map(p => ({
-                                                            value: p.id,
-                                                            label: `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''} · ${p.unit}`,
-                                                        }))}
-                                                        placeholder="Select part or type its PRT code…"
-                                                        showAllOnFocus={true}
-                                                        pinnedOption={{ value: NEW_PART_SENTINEL, label: '+ Create new part…' }}
-                                                    />
+                                                    /* ── Part dropdown, with the part's picture beside it (MAIN-177) ── */
+                                                    <LinePart part={selectedPart} where="record_purchase" onAdded={notePictures}>
+                                                        <SearchableSelect
+                                                            value={line.part_id}
+                                                            onChange={val => handlePartSelect(i, val)}
+                                                            options={parts.map(p => ({
+                                                                value: p.id,
+                                                                label: `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''} · ${p.unit}`,
+                                                            }))}
+                                                            placeholder="Select part or type its PRT code…"
+                                                            showAllOnFocus={true}
+                                                            pinnedOption={{ value: NEW_PART_SENTINEL, label: '+ Create new part…' }}
+                                                        />
+                                                    </LinePart>
                                                 )}
                                             </div>
+                                            {/* Keeps Qty, Unit Price… under their headings below the open form */}
+                                            {npf && <div />}
                                             <div className="pt-1">
                                                 <div className="relative">
                                                     <input
@@ -457,3 +473,4 @@ export default function PurchaseModal({ onClose }) {
         </div>
     )
 }
+

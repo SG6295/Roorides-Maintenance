@@ -22,6 +22,7 @@ import PartPriceModal from './PartPriceModal'
 import TransferSpareModal from './TransferSpareModal'
 import { partLabel } from '../../utils/codeLabels'
 import { PartName } from '../shared/CodeName'
+import PartThumb, { PartPictureTile } from '../parts/PartThumb'
 
 /**
  * IssueWorkCard - displays a single issue within a Job Card with labour, parts, and status controls
@@ -382,6 +383,8 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                             <div className="flex flex-wrap gap-1.5 mb-2">
                                 {issue.issue_parts.map(ip => (
                                     <span key={ip.id} className="inline-flex items-center gap-1.5 text-sm text-gray-700 bg-gray-50 border border-gray-300 rounded-lg px-2 py-1">
+                                        {/* The part's picture, if it has one; tapping it opens its pictures (MAIN-177). */}
+                                        <PartThumb part={ip.part} size="xs" hideEmpty />
                                         <PartName name={ip.part?.name} code={ip.part?.part_code} /> &times; {ip.quantity_used} {ip.part?.unit}
                                         {ip.transfer && (
                                             <span
@@ -430,6 +433,8 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                                 onChange={handlePartSelect}
                                 options={parts.map(p => ({
                                     value: p.id,
+                                    // Each part's Main picture, or "No picture" (MAIN-177).
+                                    leading: <PartPictureTile partId={p.id} />,
                                     label: isOutsource
                                         ? `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''}`
                                         : `${partLabel(p.name, p.part_code)}${p.part_number ? ` (${p.part_number})` : ''} — ${p.quantity_here ?? 0} ${p.unit} here`,

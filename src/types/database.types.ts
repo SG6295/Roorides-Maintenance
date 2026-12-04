@@ -940,6 +940,137 @@ export type Database = {
           },
         ]
       }
+      part_picture_events: {
+        Row: {
+          action: string
+          created_at: string
+          detail: NonNullable<Json>
+          id: string
+          part_id: string
+          performed_by: string | null
+          performed_by_name: string | null
+          picture_ids: string[]
+          purchase_invoice_id: string | null
+          reason: string | null
+          where_kind: string
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          created_at?: string
+          detail?: NonNullable<Json>
+          id?: string
+          part_id: string
+          performed_by?: string | null
+          performed_by_name?: string | null
+          picture_ids?: string[]
+          purchase_invoice_id?: string | null
+          reason?: string | null
+          where_kind?: string
+        }
+        Update: {
+          action?: string
+          created_at?: string
+          detail?: NonNullable<Json>
+          id?: string
+          part_id?: string
+          performed_by?: string | null
+          performed_by_name?: string | null
+          picture_ids?: string[]
+          purchase_invoice_id?: string | null
+          reason?: string | null
+          where_kind?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "part_picture_events_part_id_fkey"
+            columns: ["part_id"]
+            isOneToOne: false
+            referencedRelation: "parts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "part_picture_events_purchase_invoice_id_fkey"
+            columns: ["purchase_invoice_id"]
+            isOneToOne: false
+            referencedRelation: "purchase_invoices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      part_pictures: {
+        Row: {
+          added_at: string
+          added_by: string | null
+          added_by_name: string | null
+          added_where: string
+          caption: string | null
+          drive_file_id: string
+          drive_url: string
+          id: string
+          in_use: boolean
+          is_main: boolean
+          part_id: string
+          purchase_invoice_id: string | null
+          taken_out_at: string | null
+          taken_out_by: string | null
+          taken_out_by_name: string | null
+          taken_out_reason: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          added_at?: string
+          added_by?: string | null
+          added_by_name?: string | null
+          added_where?: string
+          caption?: string | null
+          drive_file_id: string
+          drive_url: string
+          id?: string
+          in_use?: boolean
+          is_main?: boolean
+          part_id: string
+          purchase_invoice_id?: string | null
+          taken_out_at?: string | null
+          taken_out_by?: string | null
+          taken_out_by_name?: string | null
+          taken_out_reason?: string | null
+        }
+        Update: {
+          added_at?: string
+          added_by?: string | null
+          added_by_name?: string | null
+          added_where?: string
+          caption?: string | null
+          drive_file_id?: string
+          drive_url?: string
+          id?: string
+          in_use?: boolean
+          is_main?: boolean
+          part_id?: string
+          purchase_invoice_id?: string | null
+          taken_out_at?: string | null
+          taken_out_by?: string | null
+          taken_out_by_name?: string | null
+          taken_out_reason?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "part_pictures_part_id_fkey"
+            columns: ["part_id"]
+            isOneToOne: false
+            referencedRelation: "parts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "part_pictures_purchase_invoice_id_fkey"
+            columns: ["purchase_invoice_id"]
+            isOneToOne: false
+            referencedRelation: "purchase_invoices"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       part_stock: {
         Row: {
           company: string
@@ -3382,6 +3513,10 @@ export type Database = {
         Args: { p_part_id: string; p_price: Json }
         Returns: Json
       }
+      add_part_pictures: {
+        Args: { p_change: Json; p_part_id: string }
+        Returns: Json
+      }
       add_spare: { Args: { p_spare: Json }; Returns: Json }
       add_working_days: {
         Args: {
@@ -3517,6 +3652,10 @@ export type Database = {
       }
       cancel_supplier_payment: {
         Args: { p_payment_id: string; p_reason: string }
+        Returns: undefined
+      }
+      change_part_picture: {
+        Args: { p_change: Json; p_picture_id: string }
         Returns: undefined
       }
       check_pan_exists: { Args: { p_pan: string }; Returns: boolean }
@@ -3934,6 +4073,15 @@ export type Database = {
       }
       part_latest_unit_cost: { Args: { p_part_id: string }; Returns: number }
       part_name_key: { Args: { p_name: string }; Returns: string }
+      part_picture_actor_name: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      part_picture_assert_writer: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      part_picture_where: { Args: { p_where: string }; Returns: string }
       payment_run_for: { Args: { p_date: string }; Returns: string }
       post_backfill_spare_transfers: {
         Args: { p_registration: string }
@@ -4153,6 +4301,10 @@ export type Database = {
         Returns: Json
       }
       spare_transfer_quote: { Args: { p_issue_part_id: string }; Returns: Json }
+      stamp_part_picture_purchase: {
+        Args: { p_change: Json }
+        Returns: undefined
+      }
       start_stock_audit: {
         Args: { p_location_id: string; p_notes?: string }
         Returns: string

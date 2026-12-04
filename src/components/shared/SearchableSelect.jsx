@@ -24,6 +24,7 @@ function classNames(...classes) {
  *   badge    — short muted text on the right saying why, e.g. "Inactive".
  *   searchText — extra text the search also matches but the row does not show, e.g. a
  *              job card's issue descriptions (MAIN-112).
+ *   leading  — a small element drawn before the label, e.g. a part's picture (MAIN-177).
  * All are ignored when absent, so callers that pass plain { value, label } are
  * unaffected.
  * showAllOnFocus: open the full list on click/focus (empty input = all options visible)
@@ -139,6 +140,7 @@ export default function SearchableSelect({
                 {({ selected, active, disabled }) => (
                   <>
                     <span className="flex items-center gap-2">
+                      {opt.leading && <span className="shrink-0">{opt.leading}</span>}
                       <span
                         className={classNames(
                           selected ? 'font-semibold' : 'font-normal',
