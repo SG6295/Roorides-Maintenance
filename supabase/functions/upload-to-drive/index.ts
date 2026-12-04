@@ -32,6 +32,12 @@ serve(async (req) => {
     // Get the uploaded file from the request
     const formData = await req.formData()
     const file = formData.get('file') as File
+    // Optional (MAIN-177): a readable file name, so a part picture can be found by searching
+    // Drive, and `share=link` to make the file open for anyone with its link, which a
+    // thumbnail inside the app needs. Every other caller sends neither and keeps today's
+    // behaviour: a timestamped name and no link sharing.
+    const requestedName = formData.get('name')
+    const shareByLink = formData.get('share') === 'link'
 
     if (!file) {
       return new Response(
@@ -98,7 +104,9 @@ serve(async (req) => {
 
     // Read file as ArrayBuffer
     const fileBuffer = await file.arrayBuffer()
-    const fileName = `${Date.now()}-${file.name}`
+    const fileName = typeof requestedName === 'string' && cleanFileName(requestedName)
+      ? cleanFileName(requestedName)
+      : `${Date.now()}-${file.name}`
 
     // Upload to Google Drive using proper binary multipart
     const boundary = '-------314159265358979323846'
@@ -190,30 +198,34 @@ serve(async (req) => {
       )
     }
 
-    // Make file publicly accessible
-    const permResponse = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${fileId}/permissions`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          role: 'reader',
-          type: 'anyone',
-        }),
+    // Only on request (MAIN-177). Before MAIN-177 every upload tried this without
+    // supportsAllDrives, which Drive answers with 404 for a file in a shared drive, so no
+    // other file was ever shared by link; they keep that.
+    let shared = false
+    if (shareByLink) {
+      const permResponse = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${fileId}/permissions?supportsAllDrives=true`,
+        {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+        }
+      )
+      if (permResponse.ok) {
+        shared = true
+      } else {
+        console.error('Failed to share file by link:', {
+          status: permResponse.status,
+          error: await permResponse.text(),
+        })
+        return new Response(
+          JSON.stringify({ error: 'The picture was uploaded but could not be shared. Please try again.' }),
+          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
       }
-    )
-
-    if (!permResponse.ok) {
-      const permError = await permResponse.text()
-      console.error('Failed to set file permissions:', {
-        status: permResponse.status,
-        error: permError
-      })
-      // Don't fail the upload, but log the warning
-      console.warn('File uploaded but permissions not set. File may not be publicly accessible.')
     }
 
     // Return the shareable link
@@ -224,7 +236,8 @@ serve(async (req) => {
         success: true,
         fileId,
         url: shareableLink,
-        fileName
+        fileName,
+        shared
       }),
       {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
@@ -341,4 +354,10 @@ function base64UrlEncode(str: string): string {
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=/g, '')
+}
+
+// A file name Drive and people can both read: no slashes or control characters, at most
+// 150 characters. Returns '' when nothing usable is left.
+function cleanFileName(name: string): string {
+  return name.replace(/[\\/\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150)
 }

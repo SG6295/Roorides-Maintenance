@@ -48,6 +48,9 @@ import {
 import { useToast } from '../hooks/useFeedback'
 import { STOCK_COMPANIES } from '../constants/vehicleCompanies'
 import { exclusionReasonLabel } from '../constants/scrapExclusion'
+import PartThumb from '../components/parts/PartThumb'
+import { usePartPictureSummary } from '../hooks/usePartPictures'
+import { partPath } from '../utils/partPictures'
 
 const EMPTY_ROWS = []
 
@@ -139,8 +142,22 @@ const NOT_EXCLUDED = 'no'
 const scrapDefaultValue = p => (p.default_exclude_from_scrap ? (p.default_exclusion_reason || NOT_EXCLUDED) : NOT_EXCLUDED)
 const companyKey = c => `co_${c.value}`
 
+const HAS_PICTURE = 'yes'
+const NO_PICTURE = 'no'
+
+/** Each part with its number of pictures in use (MAIN-177), for the Picture column's sort and filter. */
+function useWithPictureCounts(parts) {
+    const { data: summary } = usePartPictureSummary()
+    return useMemo(
+        () => (summary ? parts.map(p => ({ ...p, picture_count: summary.get(p.id)?.count ?? 0 })) : parts),
+        [parts, summary],
+    )
+}
+
 const PARTS_OPTIONS = {
     fields: {
+        picture_count: p => Number(p.picture_count ?? 0),
+        has_picture: p => (p.picture_count > 0 ? HAS_PICTURE : NO_PICTURE),
         ...Object.fromEntries(STOCK_COMPANIES.map(c => [companyKey(c), p => Number(p.by_company?.[c.value] ?? 0)])),
         quantity_in_stock: p => Number(p.quantity_in_stock ?? 0),
         scrap_default: scrapDefaultValue,
@@ -157,9 +174,21 @@ function partColumns({ stockColumns, onEdit, selectColumn }) {
             key: 'part_code', label: 'Code', sortKey: 'part_code', filter: 'values', formatValue: formatPartCode,
             render: p => <PartCode code={p.part_code} />,
         },
+        // The Main picture and the number in use (MAIN-177). Pictures are added on purchases and the Part page.
+        {
+            key: 'picture', label: 'Picture', sortKey: 'picture_count', filter: 'values', filterKey: 'has_picture',
+            formatValue: v => (v === HAS_PICTURE ? 'Has picture' : 'No picture'),
+            sortLabels: ['Fewest pictures first', 'Most pictures first'],
+            render: p => <PartThumb part={p} size="sm" />,
+        },
+        // The name opens the Part page (MAIN-177).
         {
             key: 'name', label: 'Part Name', sortKey: 'name',
-            render: p => <span className="font-medium text-gray-900">{p.name}</span>,
+            render: p => (
+                <Link to={partPath(p.part_code)} className="font-medium text-gray-900 hover:text-blue-600 hover:underline">
+                    {p.name}
+                </Link>
+            ),
         },
         {
             key: 'part_number', label: 'Part Number', sortKey: 'part_number',
@@ -204,7 +233,7 @@ function partColumns({ stockColumns, onEdit, selectColumn }) {
  */
 function LocationPartsTable({ location, locations, canMove }) {
     const { data, isLoading } = usePartStock(location.id)
-    const parts = data ?? EMPTY_ROWS
+    const parts = useWithPictureCounts(data ?? EMPTY_ROWS)
     const local = useLocalList(parts, PARTS_DEFAULTS, PARTS_OPTIONS)
     const [editingPart, setEditingPart] = useState(null)
     const [selectedIds, setSelectedIds] = useState(new Set())
@@ -335,7 +364,7 @@ function LocationPartsTable({ location, locations, canMove }) {
  */
 function AllLocationsTable() {
     const { data, isLoading } = useParts()
-    const parts = data ?? EMPTY_ROWS
+    const parts = useWithPictureCounts(data ?? EMPTY_ROWS)
     const local = useLocalList(parts, PARTS_DEFAULTS, PARTS_OPTIONS)
     const [editingPart, setEditingPart] = useState(null)
 

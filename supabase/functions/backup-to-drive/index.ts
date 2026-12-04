@@ -11,7 +11,7 @@ const TABLES = [
   // Vehicle Registration Master history (MAIN-155)
   'vehicle_company_changes',
   'tickets', 'issues', 'job_cards', 'issue_parts', 'issue_labour',
-  'parts', 'part_units', 'purchase_invoices', 'purchase_invoice_items',
+  'parts', 'part_units', 'part_pictures', 'part_picture_events', 'purchase_invoices', 'purchase_invoice_items',
   'finance_entries', 'sla_events',
   'holidays', 'system_settings', 'suppliers', 'audit_logs',
   // SLA versions and holiday changes (MAIN-136; sla_versions replaced sla_rules_config)
