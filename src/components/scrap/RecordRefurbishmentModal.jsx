@@ -4,6 +4,8 @@ import CustomSelect from '../shared/CustomSelect'
 import SearchableSelect from '../shared/SearchableSelect'
 import MultiFileAttach from '../shared/MultiFileAttach'
 import NewPartInlineForm from '../inventory/NewPartInlineForm'
+import LinePart from '../parts/LinePart'
+import { stampPicturesWithPurchase } from '../../hooks/usePartPictures'
 import BilledToField from '../inventory/BilledToField'
 import SupplierPicker from '../suppliers/SupplierPicker'
 import InvoiceDetailsFields from '../outsource-invoices/InvoiceDetailsFields'
@@ -56,6 +58,9 @@ const rupees = paise => `₹${(paise / 100).toLocaleString('en-IN', { minimumFra
 
 export default function RecordRefurbishmentModal({ onClose }) {
     const { data: parts = [] } = useParts()
+    // Picture history entries added in this form (MAIN-177), given the PI number once saved.
+    const [pictureEvents, setPictureEvents] = useState([])
+    const notePictures = eventId => eventId && setPictureEvents(prev => [...prev, eventId])
     const { data: locations = [] } = useWorkshopLocations()
     const record = useRecordRefurbishment()
     const confirm = useConfirm()
@@ -201,7 +206,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
 
         const { invoice_no, date_of_activity, ...details } = invoiceFormToRow(invoiceForm)
         try {
-            await record.mutateAsync({
+            const invoiceId = await record.mutateAsync({
                 invoice: {
                     ...invoice,
                     ...details,
@@ -214,6 +219,8 @@ export default function RecordRefurbishmentModal({ onClose }) {
                     transfer: !l.notFound && isScrapTransfer(scrapById[l.scrap_id], invoice.billed_to),
                 })),
             })
+            // Only labels Picture history; the refurbishment is saved either way.
+            await stampPicturesWithPurchase(pictureEvents, invoiceId).catch(() => {})
             onClose()
         } catch (err) {
             setError(err.message)
@@ -334,6 +341,10 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                     const originalPart = parts.find(p => p.id === line.original_part_id)
                                     const unit = scrap?.unit_snapshot ?? originalPart?.unit
                                     const sourceName = scrap?.part_name_snapshot ?? originalPart?.name
+                                    // The part being refurbished, for its picture (MAIN-177).
+                                    const linePart = scrap?.part_id_snapshot
+                                        ? { id: scrap.part_id_snapshot, name: scrap.part_name_snapshot, part_code: scrap.part_code }
+                                        : originalPart
                                     const available = scrap ? Number(scrap.quantity_snapshot) : null
                                     const quantity = Number(line.quantity)
                                     const tooMuch = available !== null && quantity > available
@@ -369,6 +380,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                         <div key={line.key} className="space-y-2">
                                             <div className={`${LINE_GRID} items-start`}>
                                                 <div>
+                                                    <LinePart part={linePart} where="record_refurbishment" onAdded={notePictures}>
                                                     {line.notFound ? (
                                                         <div className="border border-amber-200 bg-amber-50 rounded-lg px-3 py-2 text-sm text-amber-800 flex items-center justify-between gap-2">
                                                             <span>Not in the scrap list</span>
@@ -391,6 +403,7 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                                             pinnedOption={{ value: NOT_FOUND_SENTINEL, label: "Couldn't find it in the list" }}
                                                         />
                                                     )}
+                                                    </LinePart>
                                                 </div>
                                                 <div className="pt-1">
                                                     <div className="relative">
@@ -454,6 +467,8 @@ export default function RecordRefurbishmentModal({ onClose }) {
                                                         {line.creatingPart ? (
                                                             <NewPartInlineForm
                                                                 parts={parts}
+                                                                where="record_refurbishment"
+                                                                onPicturesAdded={notePictures}
                                                                 onCreated={part => updateLine(line.key, { creatingPart: false, original_part_id: part.id })}
                                                                 onCancel={() => updateLine(line.key, { creatingPart: false })}
                                                             />

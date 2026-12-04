@@ -8,6 +8,7 @@ import { invoiceTotal as calcInvoiceTotal } from '../../lib/invoiceDiscount'
 import { PurchaseInvoiceModal, PurchaseInvoiceFields, InvoiceTotal } from './PurchaseInvoiceShared'
 import BilledToField from './BilledToField'
 import { PartName } from '../shared/CodeName'
+import PartThumb from '../parts/PartThumb'
 
 const SOURCE_BADGE = {
     job_card: 'bg-blue-50 text-blue-700',
@@ -105,6 +106,11 @@ export default function EditRefurbishmentModal({ invoice, onClose }) {
                                 return (
                                     <tr key={line.id} className="align-top">
                                         <td className="px-3 py-2">
+                                          <div className="flex items-start gap-2">
+                                            {/* The refurbished part's picture (MAIN-177); finance sees it without the camera. */}
+                                            <PartThumb part={line.part_id ? { id: line.part_id, name: line.part?.name, part_code: line.part?.part_code } : null}
+                                                size="sm" canAdd={!form.isFinanceRole} where="edit_purchase" purchaseInvoiceId={invoice.id} />
+                                            <div>
                                             <div className="text-gray-500 text-xs">
                                                 {refurb?.original ? <PartName name={refurb.original.name} code={refurb.original.part_code} /> : '—'}
                                                 {refurb?.original?.part_number && (
@@ -112,6 +118,8 @@ export default function EditRefurbishmentModal({ invoice, onClose }) {
                                                 )}
                                             </div>
                                             <div className="text-gray-900">→ <PartName name={line.part?.name} code={line.part?.part_code} /></div>
+                                            </div>
+                                          </div>
                                         </td>
                                         <td className="px-3 py-2">
                                             <span className={`px-2 py-0.5 rounded-full text-xs whitespace-nowrap ${SOURCE_BADGE[source.kind]}`}>

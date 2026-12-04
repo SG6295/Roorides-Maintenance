@@ -27,6 +27,7 @@ import OutsourceInvoices, { LegacyInvoicesRedirect } from './pages/OutsourceInvo
 import BatchServiceDetail, { LegacyBatchRedirect } from './pages/BatchServiceDetail'
 import Suppliers from './pages/Suppliers'
 import SupplierDetail from './pages/SupplierDetail'
+import PartDetail from './pages/PartDetail'
 import SupplierRegistration from './pages/SupplierRegistration'
 import SupplierLedger from './pages/SupplierLedger'
 import SupplierStatement from './pages/SupplierStatement'
@@ -345,6 +346,15 @@ function App() {
               element={
                 <ProtectedRoute allowedRoles={['maintenance_exec', 'super_admin', 'finance']}>
                   <SupplierDetail />
+                </ProtectedRoute>
+              }
+            />
+            {/* The Part page (MAIN-177), addressed by its code: /parts/PRT-57 */}
+            <Route
+              path="/parts/:partCode"
+              element={
+                <ProtectedRoute allowedRoles={['maintenance_exec', 'super_admin', 'finance']}>
+                  <PartDetail />
                 </ProtectedRoute>
               }
             />

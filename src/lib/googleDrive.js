@@ -9,9 +9,13 @@ import { supabase } from './supabase';
  * registration form is a public unauthenticated route, and the edge function
  * accepts anonymous uploads.
  */
-export const uploadToDrive = async (file) => {
+export const uploadToDrive = async (file, options = {}) => {
     const formData = new FormData();
     formData.append('file', file);
+    // MAIN-177: part pictures name their file and are shared by link, so the app can show
+    // them as thumbnails. No other upload passes these.
+    if (options.name) formData.append('name', options.name);
+    if (options.shareByLink) formData.append('share', 'link');
 
     const { data: { session } } = await supabase.auth.getSession();
     const headers = {};
@@ -33,7 +37,7 @@ export const uploadToDrive = async (file) => {
     }
 
     const result = await response.json();
-    return result.url;
+    return options.withFileId ? { url: result.url, fileId: result.fileId } : result.url;
 };
 
 export const getDriveFileId = (url) => {

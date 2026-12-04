@@ -8,6 +8,7 @@ import {
 import CustomSelect from '../shared/CustomSelect'
 import SearchableSelect from '../shared/SearchableSelect'
 import NewPartInlineForm from './NewPartInlineForm'
+import LinePart from '../parts/LinePart'
 import BilledToField from './BilledToField'
 import { companyLabel } from '../../constants/vehicleCompanies'
 import { PurchaseInvoiceModal, PurchaseInvoiceFields, InvoiceTotal } from './PurchaseInvoiceShared'
@@ -29,7 +30,7 @@ const NEW_PART_SENTINEL = '__NEW__'
 // Line-item columns. Qty needs more than a 12th of the row so 2-decimal
 // quantities aren't clipped by the in-field unit suffix; the trailing
 // remove-button column needs less.
-const LINE_GRID = 'grid gap-2 grid-cols-[minmax(0,3fr)_minmax(0,1.5fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.5fr)]'
+const LINE_GRID = 'grid gap-2 grid-cols-[minmax(0,4.5fr)_minmax(0,1.5fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.5fr)]'
 const emptyNewLine = () => ({ id: null, part_id: '', quantity: '', unit_price: '', gst_rate: 0, discount_amount: '', discount_pct: '', discount_mode: 'amount' })
 
 /**
@@ -303,10 +304,17 @@ export default function EditPurchaseModal({ invoice, onClose }) {
 
                         return (
                             <div key={line.id || `new-${i}`} className={`${LINE_GRID} items-start`}>
-                                {/* Part cell */}
-                                <div>
+                                {/* Part cell; the new-part form spans the whole row while open (MAIN-177) */}
+                                <div className={npf ? 'col-span-full' : ''}>
                                     {isExisting ? (
-                                        /* Existing item — part is locked, shown as read-only */
+                                        /* Existing item — part is locked, shown as read-only. Its picture
+                                           beside it; finance sees it but gets no camera (MAIN-177). */
+                                        <LinePart
+                                            part={{ id: line.part_id, name: line.part_name, part_code: line.part_code }}
+                                            where="edit_purchase"
+                                            purchaseInvoiceId={invoice.id}
+                                            canAdd={!isFinanceRole}
+                                        >
                                         <div className="border border-gray-200 rounded-lg px-3 py-2 text-sm bg-gray-50 text-gray-700 truncate">
                                             <PartName name={line.part_name} code={line.part_code} />
                                             {line.part_number && (
@@ -316,10 +324,13 @@ export default function EditPurchaseModal({ invoice, onClose }) {
                                                 <span className="text-gray-400 text-xs ml-1">· {line.part_unit}</span>
                                             )}
                                         </div>
+                                        </LinePart>
                                     ) : npf ? (
                                         /* Inline new-part form */
                                         <NewPartInlineForm
                                             parts={parts}
+                                            where="edit_purchase"
+                                            purchaseInvoiceId={invoice.id}
                                             onCreated={part => {
                                                 updateLine(i, 'part_id', part.id)
                                                 cancelNewPart(i)
@@ -328,6 +339,7 @@ export default function EditPurchaseModal({ invoice, onClose }) {
                                         />
                                     ) : (
                                         /* Part dropdown for new lines */
+                                        <LinePart part={selectedPart} where="edit_purchase" purchaseInvoiceId={invoice.id} canAdd={!isFinanceRole}>
                                         <SearchableSelect
                                             value={line.part_id}
                                             onChange={val => handlePartSelect(i, val)}
@@ -339,8 +351,11 @@ export default function EditPurchaseModal({ invoice, onClose }) {
                                             showAllOnFocus={true}
                                             pinnedOption={{ value: NEW_PART_SENTINEL, label: '+ Create new part…' }}
                                         />
+                                        </LinePart>
                                     )}
                                 </div>
+                                {/* Keeps Qty, Unit Price… under their headings below the open form */}
+                                {npf && <div />}
 
                                 {/* Qty */}
                                 <div className="pt-1">

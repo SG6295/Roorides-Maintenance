@@ -124,6 +124,7 @@ export function useScrapInventory(filters = {}) {
                 .from('scrap_inventory')
                 .select(`
                     id,
+                    part_id_snapshot,
                     part_name_snapshot,
                     part_code,
                     part_number_snapshot,
