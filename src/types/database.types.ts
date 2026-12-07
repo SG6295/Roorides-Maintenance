@@ -637,6 +637,7 @@ export type Database = {
           added_at: string | null
           added_by: string | null
           id: string
+          invoice_line_id: string | null
           issue_id: string
           outsource_part_disposition:
             | Database["public"]["Enums"]["outsource_part_disposition"]
@@ -653,6 +654,7 @@ export type Database = {
           added_at?: string | null
           added_by?: string | null
           id?: string
+          invoice_line_id?: string | null
           issue_id: string
           outsource_part_disposition?:
             | Database["public"]["Enums"]["outsource_part_disposition"]
@@ -666,6 +668,7 @@ export type Database = {
           added_at?: string | null
           added_by?: string | null
           id?: string
+          invoice_line_id?: string | null
           issue_id?: string
           outsource_part_disposition?:
             | Database["public"]["Enums"]["outsource_part_disposition"]
@@ -804,9 +807,10 @@ export type Database = {
           supplier_id: string | null
           type: Database["public"]["Enums"]["work_type_enum"]
           vehicle_number: string
+          job_card_scrap_pending: number | null
           job_card_value: number | null
         }
-        ComputedFields: "job_card_value"
+        ComputedFields: "job_card_scrap_pending" | "job_card_value"
         Insert: {
           assigned_mechanic_id?: string | null
           completed_at?: string | null
@@ -4113,6 +4117,15 @@ export type Database = {
       job_card_list_rows: {
         Args: { p_from: string; p_to: string }
         Returns: Json[]
+      }
+      job_card_scrap_pending: {
+        Args: {
+          p_job_card: Omit<
+            Database["public"]["Tables"]["job_cards"]["Row"],
+            Database["public"]["Tables"]["job_cards"]["ComputedFields"]
+          >
+        }
+        Returns: number
       }
       job_card_site_accessible_to_user: {
         Args: { p_job_card_id: string }
