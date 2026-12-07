@@ -12,7 +12,7 @@ import {
     useRecordSupplierPayment, useCancelSupplierPayment, useReverseAdjustment, useReconcileSupplierBalance,
 } from '../hooks/useSupplierLedger'
 import { LEDGER_WRITE_ROLES, RECONCILE_SOURCES, advancePeopleNames } from '../constants/supplierLedger'
-import { describeLine, WEDNESDAY_TIP } from '../utils/supplierLedger'
+import { describeLine, fmtBalance, WEDNESDAY_TIP } from '../utils/supplierLedger'
 import { formatSupplierNumber } from '../utils/supplierNumber'
 import { useSupplierIdByNumber } from '../hooks/useSuppliers'
 import { exportSupplierStatement } from '../utils/supplierLedgerExport'
@@ -98,7 +98,7 @@ export default function SupplierStatement() {
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <Tile label="Outstanding" value={fmtMoney(supplier.outstanding)} note={supplier.outstanding < 0 ? 'In credit with us' : null} />
+                <Tile label="Outstanding" value={fmtBalance(supplier.outstanding, 'supplier')} />
                 <Tile label="Overdue" value={fmtMoney(supplier.overdue)} tone={supplier.overdue > 0 ? 'text-red-700' : ''} tip={WEDNESDAY_TIP.supplier} />
                 <Tile label="Due this Wednesday" value={fmtMoney(supplier.due_this_wednesday)} tone={supplier.due_this_wednesday > 0 ? 'text-amber-700' : ''} note={`Run of ${fmtDate(supplier.this_wednesday)}`} tip={WEDNESDAY_TIP.supplier} highlight />
                 <Tile label="Next Wednesday" value={fmtMoney(supplier.due_next_wednesday)} note={supplier.later > 0 ? `+ ${fmtMoney(supplier.later)} later` : 'Nothing later'} tip={WEDNESDAY_TIP.supplier} />
@@ -169,7 +169,7 @@ export default function SupplierStatement() {
             {dialog?.type === 'reverse' && (
                 <ReasonModal
                     title="Reverse adjustment"
-                    subtitle={`As of ${fmtDate(dialog.line.detail?.as_of)} · ${fmtMoney(dialog.line.amount)}`}
+                    subtitle={`As of ${fmtDate(dialog.line.detail?.as_of)} · ${Number(dialog.line.amount) < 0 ? '−' : '+'} ${fmtMoney(Math.abs(Number(dialog.line.amount)))}`}
                     intro="For an adjustment posted in error. It stays on the statement, struck through, and the balance goes back to what it was without it."
                     keepLabel="Keep adjustment"
                     confirmLabel="Reverse adjustment"

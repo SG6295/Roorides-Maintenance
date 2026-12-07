@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { describeLine, describeAdvanceLine, invoiceOwner, invoiceSplit, balanceAsOf, isVoided, signedConfirmedPaise, balanceWords } from '../supplierLedger'
+import { describeLine, describeAdvanceLine, invoiceOwner, invoiceSplit, balanceAsOf, isVoided, signedConfirmedPaise, balanceWords, fmtBalance } from '../supplierLedger'
 
 // MAIN-119 — how ledger lines read, from get_supplier_statement / get_advance_statement rows.
 describe('invoiceSplit', () => {
@@ -245,5 +245,26 @@ describe('paying or using a reconciliation entry (MAIN-209)', () => {
         }
         expect(describeLine({ kind: 'payment', amount: -3000, detail }).status)
             .toBe('Against Job card #3412 ₹6,000.00 · Reconciliation of 07 Dec 2026 ₹2,000.00 · reconciliation of 01 Dec 2026 ₹5,000.00 used')
+    })
+})
+
+describe('balances in words, never with a minus sign (MAIN-210)', () => {
+    it('reads a balance in the company\'s favour by whose it is', () => {
+        expect(fmtBalance(-750.5, 'supplier')).toBe('₹750.50 in credit')
+        expect(fmtBalance('-5000.00', 'person')).toBe('₹5,000.00 held')
+    })
+
+    it('leaves zero and what the company owes as a plain amount', () => {
+        expect(fmtBalance(0, 'supplier')).toBe('₹0.00')
+        expect(fmtBalance(-0.001, 'person')).toBe('₹0.00')
+        expect(fmtBalance(3200, 'supplier')).toBe('₹3,200.00')
+        expect(fmtBalance(null, 'person')).toBe('—')
+    })
+
+    it("words a supplier's reconciliation line the same way", () => {
+        const detail = { as_of: '2026-12-07', confirmed_against: 'Vendor statement', system_balance: '0.00', confirmed_balance: '-750.50', reason: 'Overpaid', created_by: 'Vijay' }
+        const sub = describeLine({ kind: 'adjustment', amount: -750.5, detail }).sub
+        expect(sub).toBe('As of 07 Dec 2026 · app showed ₹0.00 · confirmed ₹750.50 in credit · Overpaid · by Vijay')
+        expect(sub).not.toContain('-')
     })
 })

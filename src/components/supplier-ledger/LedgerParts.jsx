@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { invoiceOwner, LINE_TAGS, isVoided, entryDay } from '../../utils/supplierLedger'
+import { invoiceOwner, LINE_TAGS, isVoided, entryDay, fmtBalance, ADJUSTMENT_TOTALS_NOTE } from '../../utils/supplierLedger'
 import { batchPath } from '../../utils/batchNumber'
 import { purchaseInvoicePath } from '../../utils/purchaseInvoice'
 import { todayLocal } from '../../utils/datetime'
@@ -94,7 +94,7 @@ export function OpenItems({ items, showSupplier = false }) {
  * The statement, in recording order with its running balance. Date filter and a switch
  * to hide cancelled/reversed lines run here; `actionFor(line)` gives a row's button.
  */
-export function LedgerTable({ lines, loading, describe, actionFor, hasActions, emptyText }) {
+export function LedgerTable({ lines, loading, describe, actionFor, hasActions, emptyText, side = 'supplier' }) {
     const [from, setFrom] = useState('')
     const [to, setTo] = useState('')
     const [showVoided, setShowVoided] = useState(true)
@@ -142,7 +142,7 @@ export function LedgerTable({ lines, loading, describe, actionFor, hasActions, e
                         </thead>
                         <tbody className="divide-y divide-gray-100">
                             {visible.map(l => (
-                                <Row key={l.kind + l.line_id} line={l} describe={describe} action={actionFor?.(l)} hasActions={hasActions} />
+                                <Row key={l.kind + l.line_id} line={l} describe={describe} action={actionFor?.(l)} hasActions={hasActions} side={side} />
                             ))}
                         </tbody>
                         <tfoot>
@@ -150,7 +150,7 @@ export function LedgerTable({ lines, loading, describe, actionFor, hasActions, e
                                 <td className="px-3 py-3" colSpan={2}>Closing balance{to ? `, end of ${fmtDate(to)}` : ''}</td>
                                 <td className="px-3 py-3 text-right tabular-nums">{fmtMoney(owedTotal)}</td>
                                 <td className="px-3 py-3 text-right tabular-nums">{fmtMoney(paidTotal)}</td>
-                                <td className="px-3 py-3 text-right tabular-nums font-bold">{fmtMoney(closing)}</td>
+                                <td className="px-3 py-3 text-right tabular-nums font-bold whitespace-nowrap">{fmtBalance(closing, side)}</td>
                                 {hasActions && <td />}
                             </tr>
                         </tfoot>
@@ -158,11 +158,12 @@ export function LedgerTable({ lines, loading, describe, actionFor, hasActions, e
                 )}
             </div>
             {from && <p className="text-xs text-gray-500">Owed and Paid totals cover the entries shown; Balance is the running balance.</p>}
+            {visible.some(l => l.kind === 'adjustment') && <p className="text-xs text-gray-500">{ADJUSTMENT_TOTALS_NOTE}</p>}
         </>
     )
 }
 
-function Row({ line, describe, action, hasActions }) {
+function Row({ line, describe, action, hasActions, side }) {
     const { title, sub, status, tag: ownTag } = describe(line)
     const tag = ownTag ?? LINE_TAGS[line.kind]
     const amount = Number(line.amount)
@@ -181,7 +182,7 @@ function Row({ line, describe, action, hasActions }) {
             </td>
             <td className={`px-3 py-3 text-right tabular-nums whitespace-nowrap align-top ${voided ? 'line-through text-gray-400' : ''}`}>{amount > 0 ? fmtMoney(amount) : ''}</td>
             <td className={`px-3 py-3 text-right tabular-nums whitespace-nowrap align-top ${voided ? 'line-through text-gray-400' : ''}`}>{amount < 0 ? fmtMoney(-amount) : ''}</td>
-            <td className={`px-3 py-3 text-right tabular-nums whitespace-nowrap align-top ${voided ? '' : 'font-semibold text-gray-900'}`}>{fmtMoney(line.balance)}</td>
+            <td className={`px-3 py-3 text-right tabular-nums whitespace-nowrap align-top ${voided ? '' : 'font-semibold text-gray-900'}`}>{fmtBalance(line.balance, side)}</td>
             {hasActions && (
                 <td className="px-3 py-3 whitespace-nowrap align-top">
                     {action && <button type="button" onClick={action.onClick} className="text-xs text-red-700 hover:underline">{action.label}</button>}
