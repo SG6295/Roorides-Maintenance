@@ -69,6 +69,9 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
     const { data: partUnits = [] } = usePartUnits()
 
     const isOutsource = jobCardType === 'Outsource'
+    // MAIN-216: a part mirrored from an invoice Part line is shown once, as its line
+    // (billedLines), not again as a part added here.
+    const ownParts = (issue.issue_parts || []).filter(ip => !ip.invoice_line_id)
     // MAIN-155: `blocked` = the vehicle is Unknown, so nothing here can change.
     const isExec = ['maintenance_exec', 'super_admin'].includes(userProfile?.role) && !blocked
 
@@ -400,15 +403,15 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                             </p>
                         )
                     )}
-                    {isOutsource && issue.issue_parts?.length > 0 && (
+                    {isOutsource && ownParts.length > 0 && (
                         <p className="text-xs text-gray-500 mb-1">Parts added here before invoice lines were entered:</p>
                     )}
 
                     {/* Existing parts list */}
-                    {issue.issue_parts && issue.issue_parts.length > 0 ? (
+                    {ownParts.length > 0 ? (
                         <>
                             <div className="flex flex-wrap gap-1.5 mb-2">
-                                {issue.issue_parts.map(ip => (
+                                {ownParts.map(ip => (
                                     <span key={ip.id} className="inline-flex items-center gap-1.5 text-sm text-gray-700 bg-gray-50 border border-gray-300 rounded-lg px-2 py-1">
                                         {/* The part's picture, if it has one; tapping it opens its pictures (MAIN-177). */}
                                         <PartThumb part={ip.part} size="xs" hideEmpty />

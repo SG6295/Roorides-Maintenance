@@ -67,7 +67,7 @@ export default function JobCardDetail() {
     const { id } = useParams()
     const { userProfile } = useAuth()
 
-    const { data: jobCard, isLoading } = useJobCard(id)
+    const { data: jobCard, isLoading, refetch: refetchJobCard } = useJobCard(id)
     const updateJobCard = useUpdateJobCard()
     // In-house work draws from this card's workshop, so the picker must show that
     // workshop's stock rather than every workshop's total.
@@ -106,6 +106,9 @@ export default function JobCardDetail() {
     const [showQuickAddModal, setShowQuickAddModal] = useState(false)
     const [showScrapModal, setShowScrapModal] = useState(false)
     const [invoicePendingMode, setInvoicePendingMode] = useState(false)
+    // MAIN-216: the popup also finalizes an Invoice Pending card and takes the scrap
+    // decision again on a Completed one — 'close' | 'finalize' | 'redecide'.
+    const [scrapMode, setScrapMode] = useState('close')
     const [resubmitting, setResubmitting] = useState(false)
     const [scrapRaceError, setScrapRaceError] = useState(null)
 
@@ -142,6 +145,9 @@ export default function JobCardDetail() {
     if (!jobCard) return <div className="p-8 text-center">Job Card not found</div>
 
     // ── Handlers ──────────────────────────────────────────────────────────────
+
+    // A Part line must name its work item when the card has several (MAIN-216).
+    const invoiceRules = { lines: true, issueCount: jobCard.issues?.length ?? 0 }
 
 
     const handleSaveJobLocation = async () => {
@@ -236,10 +242,13 @@ export default function JobCardDetail() {
     }
 
     // The invoice details are optional, but once started they must be complete — a half
-    // invoice is never saved. Returns false when the form is incomplete or the save failed.
+    // invoice is never saved. Returns false when the form is incomplete or the save failed;
+    // otherwise the job card as it is after the save. Saving the invoice puts its Part
+    // lines on the work items as parts (MAIN-216), so the card is read again before the
+    // scrap decision is asked.
     const saveInvoiceIfEntered = async () => {
-        if (isInvoiceFormEmpty(invoiceForm)) return true
-        if (Object.keys(validateInvoiceForm(invoiceForm, todayStr, { lines: true })).length > 0) {
+        if (isInvoiceFormEmpty(invoiceForm)) return jobCard
+        if (Object.keys(validateInvoiceForm(invoiceForm, todayStr, invoiceRules)).length > 0) {
             setShowInvoiceErrors(true)
             return false
         }
@@ -249,7 +258,8 @@ export default function JobCardDetail() {
                 userId: userProfile?.id,
                 data: invoiceFormToRow(invoiceForm, { lines: true }),
             })
-            return true
+            const { data: fresh } = await refetchJobCard()
+            return fresh ?? jobCard
         } catch (e) {
             toast.error('Failed to save invoice details: ' + e.message)
             return false
@@ -259,16 +269,32 @@ export default function JobCardDetail() {
     const handleCompleteJobCard = async () => {
         if (jobCard.type === 'Outsource' && !(await saveInvoiceIfEntered())) return
         setInvoicePendingMode(closesAsInvoicePending)
+        setScrapMode('close')
         setShowScrapModal(true)
     }
 
     const handleFinalizeInvoice = async () => {
-        if (!(await saveInvoiceIfEntered())) return
+        const fresh = await saveInvoiceIfEntered()
+        if (!fresh) return
+        // The invoice's parts get their scrap decision before the card is fully closed;
+        // the popup finalizes with it. With no parts there is nothing to decide.
+        if ((fresh.issues || []).some(i => (i.issue_parts || []).length > 0)) {
+            setInvoicePendingMode(false)
+            setScrapMode('finalize')
+            setShowScrapModal(true)
+            return
+        }
         try {
             await finalizeInvoice.mutateAsync({ jobCardId: jobCard.id })
         } catch (e) {
             toast.error('Failed to finalize invoice: ' + e.message)
         }
+    }
+
+    const handleDecideScrap = () => {
+        setInvoicePendingMode(false)
+        setScrapMode('redecide')
+        setShowScrapModal(true)
     }
 
     const handleReopenJobCard = async () => {
@@ -317,7 +343,7 @@ export default function JobCardDetail() {
     const isOutsource = jobCard.type === 'Outsource'
     const labourRows = (jobCard.issues || []).flatMap(i => i.issue_labour || [])
     const cardLabourHours = isOutsource ? 0 : totalLabourHours(jobCard.issues)
-    const invoiceErrs = isOutsource ? validateInvoiceForm(invoiceForm, todayStr, { lines: true }) : {}
+    const invoiceErrs = isOutsource ? validateInvoiceForm(invoiceForm, todayStr, invoiceRules) : {}
     const invoiceValid = Object.keys(invoiceErrs).length === 0
     const invoicePartial = isOutsource && !invoiceValid && !isInvoiceFormEmpty(invoiceForm)
     const hasOwnInvoice = !!jobCard.invoice_url && invoiceValid
@@ -784,6 +810,24 @@ export default function JobCardDetail() {
                     )}
                 </div>
 
+                {/* ── Scrap decision still owed (MAIN-216): parts a resubmitted invoice
+                     brought in after the card was closed ───────────────────── */}
+                {isOutsource && canAct && jobCard.status === 'Completed' && jobCard.scrap_pending > 0 && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                        <p className="text-sm text-amber-900">
+                            <span className="font-medium">Scrap decision needed.</span>{' '}
+                            {jobCard.scrap_pending === 1 ? '1 part on the invoice has' : `${jobCard.scrap_pending} parts on the invoice have`} no scrap decision yet.
+                        </p>
+                        <button
+                            type="button"
+                            onClick={handleDecideScrap}
+                            className="text-sm px-3 py-1.5 text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+                        >
+                            Decide scrap
+                        </button>
+                    </div>
+                )}
+
                 {/* ── Invoice Details form (Outsource only) ────────────────── */}
                 {isOutsource && (
                     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
@@ -1025,6 +1069,11 @@ export default function JobCardDetail() {
                     }}
                     issues={jobCard.issues || []}
                     onClose={() => setResubmitting(false)}
+                    onResubmitted={async () => {
+                        // Changed Part lines leave parts without a scrap decision (MAIN-216).
+                        const { data: fresh } = await refetchJobCard()
+                        if (fresh?.scrap_pending > 0) handleDecideScrap()
+                    }}
                 />
             )}
 
@@ -1040,6 +1089,7 @@ export default function JobCardDetail() {
                 <ScrapDecisionModal
                     jobCard={jobCard}
                     invoicePending={invoicePendingMode}
+                    mode={scrapMode}
                     onClose={() => { setShowScrapModal(false); setInvoicePendingMode(false) }}
                     onSuccess={() => { setShowScrapModal(false); setInvoicePendingMode(false) }}
                     onRaceError={msg => { setShowScrapModal(false); setInvoicePendingMode(false); setScrapRaceError(msg) }}

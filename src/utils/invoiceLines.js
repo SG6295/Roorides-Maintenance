@@ -31,10 +31,15 @@ export const MAX_ROUND_OFF_PAISE = 100
 const QTY_PATTERN = /^\d{1,7}(\.\d{1,3})?$/
 const SIGNED_PATTERN = /^-?\d+(\.\d{1,2})?$/
 
-let nextKey = 1
+// Each line has an id that stays with it once saved: its Part line is mirrored as a part
+// on the work item under that id, for the scrap decision (MAIN-216).
+const newLineId = () => globalThis.crypto.randomUUID()
+
 export function emptyLine() {
+    const id = newLineId()
     return {
-        key: `new-${nextKey++}`,
+        id,
+        key: id,
         type: 'part', partId: '', description: '', issueId: '', hsn: '',
         quantity: '', rate: '', discount: '', gstRate: String(DEFAULT_GST_RATE), total: '',
         entered: 'rate',
@@ -113,9 +118,14 @@ export function changeLine(line, patch) {
     return next
 }
 
-/** What is wrong with one line, by box — {} when it can be saved. */
-export function lineErrors(line) {
+/**
+ * What is wrong with one line, by box — {} when it can be saved. `issueCount` is how many
+ * work items the job card has: with more than one, a Part line must name its work item,
+ * so the old part can get its scrap decision (MAIN-216).
+ */
+export function lineErrors(line, { issueCount = 0 } = {}) {
     const e = {}
+    if (line.type === 'part' && issueCount > 1 && !line.issueId) e.issueId = 'Required on a Part line'
     if (!LINE_TYPES.some(t => t.value === line.type)) e.type = 'Required'
     if (line.type === 'part' ? !line.partId : !typed(line.description)) e.description = line.type === 'part' ? 'Choose the part' : 'Required'
     else if (String(line.description ?? '').trim().length > 200) e.description = 'Max 200 characters'
@@ -213,6 +223,7 @@ export function linesToSaved(lines) {
     return filledLines(lines).map(l => {
         const p = linePaise(l)
         return {
+            id: l.id,
             type: l.type,
             ...(l.type === 'part' ? { part_id: l.partId } : {}),
             description: String(l.description ?? '').trim(),
@@ -235,7 +246,9 @@ const rupeesToPaise = v => toPaise(Number(v ?? 0).toFixed(2))
 export function savedToLines(saved) {
     if (!Array.isArray(saved)) return []
     return saved.map((s, i) => ({
-        key: `saved-${i}`,
+        // Lines saved before MAIN-216 have no id until the database gives them one.
+        id: s.id ?? newLineId(),
+        key: s.id ?? `saved-${i}`,
         type: s.type,
         partId: s.part_id ?? '',
         description: s.description ?? '',
