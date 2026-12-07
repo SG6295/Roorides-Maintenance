@@ -18,7 +18,8 @@ npm run schema:dump  # Regenerate docs/schema.sql and src/types/database.types.t
 1. **Write the migration file** in `supabase/migrations/` — this is the source of truth and goes to git.
 2. **Preview via MCP `execute_sql`** using a `BEGIN; ...; ROLLBACK;` wrapper — Claude verifies the output before anything is permanently applied. Raise it with the user only if something looks risky.
 3. **Apply via MCP `apply_migration`** with the clean SQL (no BEGIN/ROLLBACK) — recorded in migration history, atomic.
-4. **Regenerate** with `npm run schema:dump` — keeps `docs/schema.sql` and `src/types/database.types.ts` in sync.
+4. **Commit and push the migration file straight after applying it to staging**, even while the rest of the work is unfinished. Parallel sessions push to `staging`, and a deploy fails when the database holds a migration git does not have. (Added 2026-12-07 after MAIN-177's migration broke the MAIN-202 staging deploy.)
+5. **Regenerate** with `npm run schema:dump` — keeps `docs/schema.sql` and `src/types/database.types.ts` in sync.
 
 > **`execute_sql` is never used to make schema changes directly** — always go through `apply_migration` so the change is tracked. `execute_sql` is for queries, data fixes, and previews only.
 
@@ -40,6 +41,7 @@ Set by the project owner on 2026-12-03, after a session that shipped stale on-sc
 4. **Review the session before closing.** A session usually ends with "merged", then "shall we close this chat". In between, first confirm on GitHub that the PR shows as merged, then list every mistake, delay or miss from the session, why it happened, and what would prevent it, and offer the rule or ticket updates for approval.
 5. **Name every ticket a PR carries.** Parallel sessions all commit to `staging`, so a staging→main PR ships whatever is there. Before opening a PR, and again before the merge, list the commits (`git log origin/main..origin/staging`) and the tickets they belong to. If any belongs to another session or isn't finished, say so and ask whether to ship them together or wait. (Added 2026-12-03 after PR #82, opened for MAIN-199, also shipped MAIN-196.)
 6. **Test the ticket, item by item, before calling it done.** Before offering a PR, go through every acceptance criterion in the ticket and every screen, popup and export the change touches, and test each one. Then list anything not tested, and why, without being asked. (Added 2026-12-04 after MAIN-196, whose PR was first offered with popups, exports and a required column untested.)
+7. **Settle phone or desktop in the plan.** For every screen the work adds or changes, the plan says who uses it and where (for example, an exec at the workshop on a phone, or finance at a desk), recommends whether it must work well on a phone, and asks the owner to confirm. If the answer is phone, build and test at phone width first; if desktop, a phone check is not required. (Added 2026-12-07 after MAIN-177, a phone-camera feature tested on desktop first.)
 
 ## Architecture
 
