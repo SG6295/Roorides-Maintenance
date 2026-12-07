@@ -22,6 +22,26 @@ export function useOutsourceInvoice(jobCardId) {
 }
 
 /**
+ * A job card's work items, for the Work item picker on its invoice lines (MAIN-214) when
+ * the Resubmit popup opens from the Invoices list.
+ */
+export function useJobCardIssues(jobCardId, { enabled = true } = {}) {
+    return useQuery({
+        queryKey: ['job_card_issues', jobCardId],
+        queryFn: async () => {
+            const { data, error } = await supabase
+                .from('issues')
+                .select('id, issue_number, description')
+                .eq('job_card_id', jobCardId)
+                .order('issue_number')
+            if (error) throw error
+            return data || []
+        },
+        enabled: enabled && !!jobCardId,
+    })
+}
+
+/**
  * Upserts an outsource_invoices row.
  * On first save creates the row; on subsequent saves updates it.
  */

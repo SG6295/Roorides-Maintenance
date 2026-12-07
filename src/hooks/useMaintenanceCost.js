@@ -57,7 +57,7 @@ export function useVehicleWorkHistory(registration) {
                     value:job_card_value,
                     location:location_id(name),
                     supplier:supplier_id(supplier_number, entity_name),
-                    invoice:outsource_invoices(invoice_no, approved_amount, finance_payment_status, date_of_activity),
+                    invoice:outsource_invoices(invoice_no, approved_amount, finance_payment_status, date_of_activity, invoice_value, invoice_lines),
                     issues(
                         id, description, category, status, labour_hours, created_at,
                         ticket:ticket_id(ticket_number),

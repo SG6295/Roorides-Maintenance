@@ -18,8 +18,10 @@ import { partRowLabel } from '../../utils/codeLabels'
  * carries its code; `where` says which form this is, for Picture history, and
  * `onPicturesAdded(eventId)` lets the form stamp its invoice number on them once saved.
  * If the upload fails the part is still added, and its line offers the camera again.
+ * `withPictures={false}` leaves the pictures out — a job card invoice line (MAIN-214), where
+ * pictures are not added (MAIN-177).
  */
-export default function NewPartInlineForm({ parts = [], onCreated, onCancel, where = 'record_purchase', purchaseInvoiceId = null, onPicturesAdded }) {
+export default function NewPartInlineForm({ parts = [], onCreated, onCancel, where = 'record_purchase', purchaseInvoiceId = null, onPicturesAdded, withPictures = true }) {
     const { data: partUnits = [] } = usePartUnits()
     const createPart = useCreatePart()
     const addPictures = useAddPartPictures()
@@ -111,7 +113,7 @@ export default function NewPartInlineForm({ parts = [], onCreated, onCancel, whe
                     />
                 </div>
             </div>
-            <PendingPictures value={pictures} onChange={setPictures} uploading={addPictures.isPending} />
+            {withPictures && <PendingPictures value={pictures} onChange={setPictures} uploading={addPictures.isPending} />}
             {error && <p className="text-xs text-red-600">{error}</p>}
             <div className="flex gap-2 pt-0.5">
                 <button

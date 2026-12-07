@@ -21,6 +21,7 @@ import { companyLabel, companyShortLabel } from '../../constants/vehicleCompanie
 import PartPriceModal from './PartPriceModal'
 import TransferSpareModal from './TransferSpareModal'
 import { partLabel } from '../../utils/codeLabels'
+import { lineTypeLabel } from '../../utils/invoiceLines'
 import { PartName } from '../shared/CodeName'
 import PartThumb, { PartPictureTile } from '../parts/PartThumb'
 
@@ -53,7 +54,7 @@ const parseHours = (value) => {
     return h > 0 && h <= 24 ? h : null
 }
 
-export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMechanic, parts, technicians = [], userProfile, jobCardType, blocked = false }) {
+export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMechanic, parts, technicians = [], userProfile, jobCardType, blocked = false, billedLines = null }) {
     const toast = useToast()
     const confirm = useConfirm()
     const updateIssue = useUpdateIssue()
@@ -366,8 +367,10 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                 {/* Parts Used section */}
                 <div className="px-4 py-3">
                     <div className="flex items-center justify-between mb-2">
-                        <p className="text-xs font-medium text-gray-600 uppercase">Parts Used</p>
-                        {canEdit && (
+                        <p className="text-xs font-medium text-gray-600 uppercase">{isOutsource ? 'Parts and work billed' : 'Parts Used'}</p>
+                        {/* MAIN-214: on an outsourced card nothing is added here — it shows the
+                            invoice lines tagged to this work item. */}
+                        {canEdit && !isOutsource && (
                             <button
                                 onClick={() => setForm(prev => ({ ...prev, showAddPart: !prev.showAddPart }))}
                                 className="text-xs text-blue-600 hover:text-blue-800 transition-colors"
@@ -376,6 +379,30 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                             </button>
                         )}
                     </div>
+
+                    {isOutsource && (
+                        (billedLines ?? []).length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5 mb-2">
+                                {billedLines.map(line => (
+                                    <span key={line.key} className="inline-flex items-center gap-1.5 text-sm text-gray-700 bg-gray-50 border border-gray-300 rounded-lg px-2 py-1">
+                                        <span className="text-[11px] font-semibold text-gray-600 bg-gray-200 rounded px-1.5 py-0.5">{lineTypeLabel(line.type)}</span>
+                                        {line.label || <span className="text-gray-400 italic">Not filled in yet</span>}
+                                        {line.quantity && <> &times; {line.quantity}{line.unit ? ` ${line.unit}` : ''}</>}
+                                        {showCosts && line.total != null && (
+                                            <span className="text-xs text-gray-500 tabular-nums" title="Line total on the invoice, incl. GST">· {rupees(line.total / 100)}</span>
+                                        )}
+                                    </span>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="text-xs text-gray-500 italic mb-2">
+                                Nothing billed to this work item yet. Pick it as the Work item on a line in Invoice Details below.
+                            </p>
+                        )
+                    )}
+                    {isOutsource && issue.issue_parts?.length > 0 && (
+                        <p className="text-xs text-gray-500 mb-1">Parts added here before invoice lines were entered:</p>
+                    )}
 
                     {/* Existing parts list */}
                     {issue.issue_parts && issue.issue_parts.length > 0 ? (
@@ -420,7 +447,7 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                             )}
                         </>
                     ) : (
-                        !form.showAddPart && (
+                        !form.showAddPart && !isOutsource && (
                             <p className="text-xs text-gray-500 italic">No parts added</p>
                         )
                     )}

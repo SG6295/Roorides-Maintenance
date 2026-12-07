@@ -13,6 +13,7 @@ import { usePagedRows } from '../../hooks/usePagedRows'
 import { Pagination } from '../shared/table/DataTable'
 import { partLabel, supplierLabel } from '../../utils/codeLabels'
 import { PartName, SupplierName } from '../shared/CodeName'
+import { savedIssueShares } from '../../utils/invoiceLines'
 
 const ACCEPTED = ['Accepted', 'GST reconciled & closed', 'GST not applicable & closed']
 
@@ -170,7 +171,9 @@ function JobCardRow({ row }) {
     const outsourced = jc.type === 'Outsource'
     const awaiting = outsourced && invoice?.approved_amount != null && !ACCEPTED.includes(invoice.finance_payment_status)
     const splitCount = issues.length
-    const split = outsourced && invoice?.approved_amount != null && splitCount > 1
+    // MAIN-214: an invoice entered line by line is shared by its lines, not equally.
+    const shares = outsourced ? savedIssueShares(invoice, issues.map(i => i.id)) : null
+    const split = outsourced && !shares && invoice?.approved_amount != null && splitCount > 1
         ? { approved: Number(invoice.approved_amount), count: splitCount, share: Number(invoice.approved_amount) / splitCount, jobCardNumber: jc.job_card_number }
         : null
 
@@ -238,6 +241,17 @@ function JobCardRow({ row }) {
                                 <div className="flex items-center gap-1.5 text-xs text-blue-800 mt-1">
                                     <FormulaTip title="How the categories were split" label="How the categories were split" text={explainSplit(split)} align="left" />
                                     Split across {split.count} categories
+                                </div>
+                            )}
+                            {shares && issues.length > 1 && (
+                                <div className="text-xs text-gray-700 mt-1" title="Each work item's invoice lines, plus an even share of the lines with no work item and the Round off, scaled to the Approved Amount.">
+                                    <div className="text-gray-500">By work item, from the invoice lines:</div>
+                                    {issues.map(i => (
+                                        <div key={i.id} className="flex justify-between gap-3">
+                                            <span>{i.description || 'No description'}</span>
+                                            <span className="whitespace-nowrap">{inrExact((shares.get(i.id) ?? 0) / 100)}</span>
+                                        </div>
+                                    ))}
                                 </div>
                             )}
                         </>
