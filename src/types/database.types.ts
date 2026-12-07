@@ -14,6 +14,76 @@ export type Database = {
   }
   public: {
     Tables: {
+      advance_ledger_adjustments: {
+        Row: {
+          amount: number | null
+          as_of: string
+          company: string
+          confirmed_against: string
+          confirmed_balance: number
+          created_at: string
+          created_by: string | null
+          id: string
+          person: string
+          reason: string
+          reverse_reason: string | null
+          reversed_at: string | null
+          reversed_by: string | null
+          status: string
+          system_balance: number
+        }
+        ComputedFields: never
+        Insert: {
+          amount?: never
+          as_of: string
+          company?: string
+          confirmed_against: string
+          confirmed_balance: number
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          person: string
+          reason: string
+          reverse_reason?: string | null
+          reversed_at?: string | null
+          reversed_by?: string | null
+          status?: string
+          system_balance: number
+        }
+        Update: {
+          amount?: never
+          as_of?: string
+          company?: string
+          confirmed_against?: string
+          confirmed_balance?: number
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          person?: string
+          reason?: string
+          reverse_reason?: string | null
+          reversed_at?: string | null
+          reversed_by?: string | null
+          status?: string
+          system_balance?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "advance_ledger_adjustments_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "advance_ledger_adjustments_reversed_by_fkey"
+            columns: ["reversed_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       advance_repayment_links: {
         Row: {
           advance_id: string | null
@@ -3555,6 +3625,7 @@ export type Database = {
           entry_at: string
           invoice_no: string
           job_card_number: number
+          kind: string
           line_id: string
           person: string
           remaining: number
@@ -3710,6 +3781,7 @@ export type Database = {
         Returns: {
           due_next_wednesday: number
           due_this_wednesday: number
+          last_reconciled_on: string
           last_repaid_on: string
           later: number
           overdue: number
@@ -3727,6 +3799,7 @@ export type Database = {
           entry_at: string
           invoice_no: string
           job_card_number: number
+          kind: string
           line_id: string
           remaining: number
           run_date: string
@@ -4096,6 +4169,10 @@ export type Database = {
         Args: { p_company: string; p_part_id: string }
         Returns: undefined
       }
+      reconcile_advance_balance: {
+        Args: { p_person: string; p_reconciliation: Json }
+        Returns: string
+      }
       reconcile_company_ledger: {
         Args: { p_company: string; p_reconciliation: Json }
         Returns: string
@@ -4146,6 +4223,10 @@ export type Database = {
       }
       resubmit_outsource_invoice: {
         Args: { p_invoice_id: string; p_resubmission: Json }
+        Returns: undefined
+      }
+      reverse_advance_adjustment: {
+        Args: { p_adjustment_id: string; p_reason: string }
         Returns: undefined
       }
       reverse_company_ledger_adjustment: {
