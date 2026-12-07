@@ -931,6 +931,7 @@ export type Database = {
           finance_remark: string | null
           gst_breakdown: Json | null
           id: string
+          invoice_lines: Json | null
           invoice_no: string | null
           invoice_value: number | null
           job_card_id: string | null
@@ -938,6 +939,7 @@ export type Database = {
           paid_by: string | null
           payby_date: string | null
           purchase_invoice_id: string | null
+          round_off: number
           submitted_on: string | null
           updated_at: string
           invoice_submitted_day: string | null
@@ -956,6 +958,7 @@ export type Database = {
           finance_remark?: string | null
           gst_breakdown?: Json | null
           id?: string
+          invoice_lines?: Json | null
           invoice_no?: string | null
           invoice_value?: number | null
           job_card_id?: string | null
@@ -963,6 +966,7 @@ export type Database = {
           paid_by?: string | null
           payby_date?: string | null
           purchase_invoice_id?: string | null
+          round_off?: number
           submitted_on?: string | null
           updated_at?: string
         }
@@ -979,6 +983,7 @@ export type Database = {
           finance_remark?: string | null
           gst_breakdown?: Json | null
           id?: string
+          invoice_lines?: Json | null
           invoice_no?: string | null
           invoice_value?: number | null
           job_card_id?: string | null
@@ -986,6 +991,7 @@ export type Database = {
           paid_by?: string | null
           payby_date?: string | null
           purchase_invoice_id?: string | null
+          round_off?: number
           submitted_on?: string | null
           updated_at?: string
         }
@@ -4055,6 +4061,11 @@ export type Database = {
         Args: { p_job_card_id: string }
         Returns: boolean
       }
+      invoice_lines_gst_breakdown: { Args: { p_lines: Json }; Returns: Json }
+      invoice_lines_problem: {
+        Args: { p_invoice_value: number; p_lines: Json; p_round_off: number }
+        Returns: string
+      }
       invoice_list_rows: {
         Args: { p_from: string; p_to: string }
         Returns: Json[]
@@ -4090,6 +4101,14 @@ export type Database = {
       job_card_invoice_company: {
         Args: { p_job_card_id: string }
         Returns: string
+      }
+      job_card_invoice_shares: {
+        Args: { p_invoice_id: string }
+        Returns: {
+          amount: number
+          from_lines: boolean
+          issue_id: string
+        }[]
       }
       job_card_list_rows: {
         Args: { p_from: string; p_to: string }
