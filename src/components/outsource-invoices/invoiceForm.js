@@ -141,3 +141,35 @@ export function validateInvoiceForm(f, today, { gst = false, lines = false } = {
     }
     return errors
 }
+
+const HEADER_BOXES = [
+    ['dateOfActivity', 'Date of Activity'],
+    ['invoiceNo', 'Invoice No'],
+    ['paidBy', 'Paid By'],
+    ['maintenancePaymentStatus', 'Payment status reported by maintenance'],
+]
+const LINE_BOXES = {
+    type: 'Type', description: 'Particulars', hsn: 'HSN / SAC', quantity: 'Qty',
+    rate: 'Rate before GST', discount: 'Discount', gstRate: 'GST', total: 'Line total',
+}
+
+/**
+ * What a job card invoice still needs, in plain words and in the order of the form, from
+ * validateInvoiceForm's `{ lines: true }` errors (MAIN-214) — shown under the job card's
+ * Complete button, which stays off while the invoice is half filled. A box that is only
+ * empty is named; one filled in wrongly says why.
+ */
+export function invoiceMissingList(errors) {
+    const say = (label, msg) => (['Required', 'Must be > 0', 'Must be ≥ 0'].includes(msg) ? label : `${label} (${msg})`)
+    const out = HEADER_BOXES.filter(([f]) => errors[f]).map(([f, label]) => say(label, errors[f]))
+    if (errors.linesMessage) out.push('At least one invoice line')
+    ;(errors.lines ?? []).forEach((e, i) => {
+        const boxes = Object.entries(e).map(([box, msg]) => say(LINE_BOXES[box] ?? box, msg === 'Choose the part' ? 'Required' : msg))
+        if (boxes.length) out.push(`Line ${i + 1}: ${boxes.join(', ')}`)
+    })
+    if (errors.roundOff) out.push(`Round off (${errors.roundOff})`)
+    else if (errors.invoiceValue && !errors.linesMessage && !errors.lines) out.push(say('Invoice Value', errors.invoiceValue))
+    if (errors.approvedAmount && !errors.linesMessage && !errors.lines) out.push(say('Approved Amount', errors.approvedAmount))
+    if (errors.advanceAmount) out.push(say('Advance Amount', errors.advanceAmount))
+    return out
+}

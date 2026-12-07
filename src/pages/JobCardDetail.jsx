@@ -28,6 +28,7 @@ import {
     EMPTY_JOB_CARD_INVOICE_FORM,
     invoiceFormFromRow,
     invoiceFormToRow,
+    invoiceMissingList,
     isInvoiceFormEmpty,
     validateInvoiceForm,
 } from '../components/outsource-invoices/invoiceForm'
@@ -362,6 +363,26 @@ export default function JobCardDetail() {
     const canAddGst = isOutsource && canAct && jobCard.status === 'Completed'
         && !!existingInvoice && !existingInvoice.gst_breakdown
         && !lockedByFinance && !rejectedByFinance
+
+    // MAIN-214: the buttons stay off while the invoice is half filled, so what it still
+    // needs is listed under them without being asked for.
+    const invoiceMissing = invoicePartial ? invoiceMissingList(invoiceErrs) : []
+    const missingInvoiceNote = invoiceMissing.length > 0 && (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+            <p className="font-medium">The invoice still needs:</p>
+            <ul className="list-disc pl-5 mt-1 space-y-0.5">
+                {invoiceMissing.map(m => <li key={m}>{m}</li>)}
+            </ul>
+            <p className="mt-1.5 text-xs text-amber-800">
+                Fill these in, or clear the invoice details to close without an invoice.
+                {!showInvoiceErrors && (
+                    <button type="button" onClick={() => setShowInvoiceErrors(true)} className="ml-2 text-blue-700 hover:underline">
+                        Mark them in red above
+                    </button>
+                )}
+            </p>
+        </div>
+    )
 
     const jobLocationLabel = jobCard.type === 'InHouse' ? 'In-house' : 'Outsource'
 
@@ -931,17 +952,9 @@ export default function JobCardDetail() {
                                 : 'Complete Job Card'}
                         </button>
                         {completeBlockedReason && (
-                            <p className="mt-2 text-sm text-center text-gray-500">
-                                {completeBlockedReason}
-                                {/* The button stays off while the invoice is half filled, so the red
-                                    text is asked for here (MAIN-214). */}
-                                {invoicePartial && !showInvoiceErrors && (
-                                    <button type="button" onClick={() => setShowInvoiceErrors(true)} className="ml-2 text-blue-600 hover:underline">
-                                        Show what is missing
-                                    </button>
-                                )}
-                            </p>
+                            <p className="mt-2 text-sm text-center text-gray-500">{completeBlockedReason}</p>
                         )}
+                        {missingInvoiceNote && <div className="mt-3">{missingInvoiceNote}</div>}
                     </div>
                 )}
 
@@ -968,17 +981,9 @@ export default function JobCardDetail() {
                             {upsertInvoice.isPending || finalizeInvoice.isPending ? 'Saving…' : 'Finalize Invoice'}
                         </button>
                         {finalizeBlockedReason && (
-                            <p className="-mt-1 text-sm text-center text-gray-500">
-                                {finalizeBlockedReason}
-                                {/* The button stays off while the invoice is half filled, so the red
-                                    text is asked for here (MAIN-214). */}
-                                {invoicePartial && !showInvoiceErrors && (
-                                    <button type="button" onClick={() => setShowInvoiceErrors(true)} className="ml-2 text-blue-600 hover:underline">
-                                        Show what is missing
-                                    </button>
-                                )}
-                            </p>
+                            <p className="-mt-1 text-sm text-center text-gray-500">{finalizeBlockedReason}</p>
                         )}
+                        {missingInvoiceNote}
                     </>
                 )}
 
