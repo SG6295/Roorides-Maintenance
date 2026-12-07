@@ -22,6 +22,8 @@ const TABLES = [
   'scrap_refurbishments', 'refurbished_part_links',
   // Outsource invoices (per-invoice payments went in MAIN-118) and the supplier ledger (MAIN-119)
   'outsource_invoices', 'supplier_payments', 'supplier_ledger_adjustments', 'company_ledger_adjustments', 'advance_repayments',
+  // Reconciliations of a person's Advances to repay balance (MAIN-179)
+  'advance_ledger_adjustments',
   // Which invoices each payment or repayment covered, and which advances it used (MAIN-178)
   'supplier_payment_links', 'advance_repayment_links',
   // Multi-vehicle outsource invoices (MAIN-99)
