@@ -364,3 +364,19 @@ export function describeSavedLines(saved) {
     const money = `₹${(total / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     return `${saved.length} line${saved.length === 1 ? '' : 's'} · ${money}`
 }
+
+/**
+ * MAIN-216: the link shown with the database's refusal to change or remove a Part line
+ * whose scrap was sold, written off or refurbished (HINT SCRAP_BLOCKS_LINE) — the Scrap
+ * page, searched for that part. Null for any other error.
+ */
+export function scrapBlockLink(error) {
+    if (error?.hint !== 'SCRAP_BLOCKS_LINE') return null
+    let code = null
+    try {
+        code = JSON.parse(error.details)?.part_code ?? null
+    } catch {
+        code = null
+    }
+    return { href: code ? `/scrap?q=PRT-${code}` : '/scrap', label: 'View scrap' }
+}
