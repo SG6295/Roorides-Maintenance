@@ -20,13 +20,12 @@ import {
     useStockAudit,
     useStockAuditItems,
     useStartStockAudit,
-    useCancelStockAudit,
 } from '../../../hooks/useStockAudits'
 import { buildCountSheet } from '../../../utils/auditSheet'
 import UploadCountSheetModal from './UploadCountSheetModal'
 import AuditReviewTable from './AuditReviewTable'
+import CancelAuditButton from './CancelAuditButton'
 import AuditSummary from './AuditSummary'
-import { useConfirm } from '../../../hooks/useFeedback'
 import { useLocalList } from '../../../hooks/useLocalList'
 import { istDayOf } from '../../../utils/maintenanceCost'
 import { withOtherParams } from '../../../utils/listQuery'
@@ -148,27 +147,8 @@ function StartAuditCard({ location, canAudit }) {
 // ── Counting ──────────────────────────────────────────────────────────────────
 
 function CountingCard({ audit, items, parts, canAudit }) {
-    const confirm = useConfirm()
-    const cancelAudit = useCancelStockAudit()
     const [showUpload, setShowUpload] = useState(false)
     const [error, setError] = useState(null)
-
-    async function handleCancel() {
-        const reason = await confirm({
-            title: 'Cancel this count?',
-            message: 'Cancelling abandons this count without changing any stock.',
-            reason: { label: 'Why is it being cancelled?' },
-            confirmLabel: 'Cancel count',
-            cancelLabel: 'Keep counting',
-        })
-        if (reason === null) return
-        setError(null)
-        try {
-            await cancelAudit.mutateAsync({ auditId: audit.id, reason })
-        } catch (err) {
-            setError(err.message)
-        }
-    }
 
     return (
         <>
@@ -212,13 +192,7 @@ function CountingCard({ audit, items, parts, canAudit }) {
 
                 {canAudit && (
                     <div className="mt-4 pt-4 border-t flex justify-end">
-                        <button
-                            onClick={handleCancel}
-                            disabled={cancelAudit.isPending}
-                            className="text-xs text-gray-500 hover:text-red-600 disabled:opacity-50"
-                        >
-                            {cancelAudit.isPending ? 'Cancelling…' : 'Cancel this audit'}
-                        </button>
+                        <CancelAuditButton audit={audit} onError={setError} />
                     </div>
                 )}
 

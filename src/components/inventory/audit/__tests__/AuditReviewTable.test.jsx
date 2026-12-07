@@ -7,6 +7,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const saveReasons = vi.fn().mockResolvedValue(null)
+const cancelAudit = vi.fn().mockResolvedValue(null)
 
 vi.mock('../../../../hooks/useStockAudits', () => ({
     AUDIT_REASONS: [
@@ -19,6 +20,7 @@ vi.mock('../../../../hooks/useStockAudits', () => ({
     useStockAuditMovements: () => ({ data: {} }),
     useSetStockAuditReasons: () => ({ mutateAsync: saveReasons, isPending: false }),
     useCompleteStockAudit: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useCancelStockAudit: () => ({ mutateAsync: cancelAudit, isPending: false }),
 }))
 
 import AuditReviewTable from '../AuditReviewTable'
@@ -43,7 +45,7 @@ const item = over => ({
 const savedLine = (quantity, reason, sort_order = 0, notes = null) => ({ id: `l${sort_order}`, quantity, reason, notes, sort_order })
 
 const renderTable = items => render(
-    <FeedbackProvider><AuditReviewTable audit={{ id: 'audit-1' }} items={items} /></FeedbackProvider>,
+    <FeedbackProvider><AuditReviewTable audit={{ id: 'audit-1', status: 'review' }} items={items} /></FeedbackProvider>,
 )
 const completeButton = () => screen.getByRole('button', { name: /Accept losses/ })
 const quantities = () => screen.getAllByLabelText('Quantity')
@@ -102,5 +104,41 @@ describe('AuditReviewTable reason lines', () => {
             reason_lines: [savedLine(10, 'damaged')],
         })])
         expect(screen.getByText(/Will not go to scrap/)).toBeInTheDocument()
+    })
+})
+
+// MAIN-200: an audit under review can be cancelled, as one still being counted can.
+describe('AuditReviewTable cancel', () => {
+    beforeEach(() => cancelAudit.mockClear())
+
+    it('cancels the audit with the reason typed', async () => {
+        const user = userEvent.setup()
+        renderTable([item()])
+
+        await user.click(screen.getByRole('button', { name: 'Cancel this audit' }))
+        expect(screen.getByText('Cancel this audit?')).toBeInTheDocument()
+        expect(screen.getByText('The uploaded counts and any reasons entered are thrown away. No stock changes.')).toBeInTheDocument()
+
+        await user.type(screen.getByLabelText(/Why is it being cancelled/), 'Wrong sheet uploaded')
+        await user.click(screen.getByRole('button', { name: 'Cancel audit' }))
+        expect(cancelAudit).toHaveBeenCalledWith({ auditId: 'audit-1', reason: 'Wrong sheet uploaded' })
+    })
+
+    it('cancels without a reason, as the counting screen does', async () => {
+        const user = userEvent.setup()
+        renderTable([item()])
+
+        await user.click(screen.getByRole('button', { name: 'Cancel this audit' }))
+        await user.click(screen.getByRole('button', { name: 'Cancel audit' }))
+        expect(cancelAudit).toHaveBeenCalledWith({ auditId: 'audit-1', reason: '' })
+    })
+
+    it('keeps the audit when the popup is dismissed', async () => {
+        const user = userEvent.setup()
+        renderTable([item()])
+
+        await user.click(screen.getByRole('button', { name: 'Cancel this audit' }))
+        await user.click(screen.getByRole('button', { name: 'Keep reviewing' }))
+        expect(cancelAudit).not.toHaveBeenCalled()
     })
 })
