@@ -1,0 +1,259 @@
+import { describe, it, expect } from 'vitest'
+import {
+    emptyLine,
+    isLineBlank,
+    filledLines,
+    linePaise,
+    lineBoxValue,
+    changeLine,
+    lineErrors,
+    linesTotalPaise,
+    gstSummary,
+    signedPaise,
+    invoiceTotals,
+    roundOffProblem,
+    linesToSaved,
+    savedToLines,
+    sameSavedLines,
+    issueShares,
+    formIssueShares,
+    savedIssueShares,
+    billedToIssue,
+    describeSavedLines,
+} from '../invoiceLines'
+import {
+    EMPTY_JOB_CARD_INVOICE_FORM,
+    invoiceFormFromRow,
+    invoiceFormToRow,
+    isInvoiceFormEmpty,
+    resolveInvoiceForm,
+    validateInvoiceForm,
+} from '../../components/outsource-invoices/invoiceForm'
+
+const line = (over = {}) => ({ ...emptyLine(), type: 'labour', description: 'Labour', quantity: '1', gstRate: '18', ...over })
+const byRate = (over = {}) => line({ entered: 'rate', ...over })
+const byTotal = (over = {}) => line({ entered: 'total', ...over })
+
+// The bill in the approved preview: two parts, labour and towing; ₹0.50 round off.
+const A = 'aaaaaaaa-0000-0000-0000-000000000001'
+const B = 'bbbbbbbb-0000-0000-0000-000000000002'
+const bill = () => [
+    byRate({ type: 'part', partId: 'p1', description: 'Clutch Plate', issueId: A, rate: '4200', gstRate: '28' }),
+    byRate({ type: 'part', partId: 'p2', description: 'Pressure Plate', issueId: A, rate: '3100', gstRate: '28' }),
+    byRate({ description: 'Clutch overhaul labour', issueId: A, rate: '1525', gstRate: '18' }),
+    byRate({ type: 'other', description: 'Towing to workshop', issueId: B, rate: '800', gstRate: '0' }),
+]
+const form = (over = {}) => ({
+    ...EMPTY_JOB_CARD_INVOICE_FORM,
+    dateOfActivity: '2026-12-05', invoiceNo: 'SLA/0418', paidBy: 'Accounts', maintenancePaymentStatus: 'Approved',
+    advanceAmount: '5000', lines: bill(), roundOff: '0.50',
+    ...over,
+})
+
+describe('a line', () => {
+    it('starts blank, and its Type and GST rate do not count as typed', () => {
+        expect(isLineBlank(emptyLine())).toBe(true)
+        expect(isLineBlank({ ...emptyLine(), hsn: '8708' })).toBe(false)
+        expect(filledLines([emptyLine(), byRate({ rate: '10' })]).length).toBe(1)
+    })
+
+    it('works the Line total out from the Rate', () => {
+        expect(linePaise(byRate({ rate: '4200', gstRate: '28' }))).toEqual({ rate: 420000, discount: 0, before: 420000, gst: 117600, total: 537600 })
+        expect(linePaise(byRate({ quantity: '2.5', rate: '100', discount: '50', gstRate: '18' }))).toEqual({ rate: 10000, discount: 5000, before: 20000, gst: 3600, total: 23600 })
+    })
+
+    it('works the Rate out from the Line total', () => {
+        // ₹1,000 incl. 18% for 3 units: before = 847.46, GST 152.54, rate 282.49
+        expect(linePaise(byTotal({ quantity: '3', total: '1000', gstRate: '18' }))).toEqual({ rate: 28249, discount: 0, before: 84746, gst: 15254, total: 100000 })
+        expect(lineBoxValue(byTotal({ quantity: '3', total: '1000' }), 'rate')).toBe('282.49')
+        expect(lineBoxValue(byRate({ rate: '100' }), 'total')).toBe('118.00')
+        // the box being typed in keeps its text exactly
+        expect(lineBoxValue(byRate({ rate: '100.' }), 'rate')).toBe('100.')
+    })
+
+    it('is null until quantity and the typed amount are there', () => {
+        expect(linePaise(byRate({ quantity: '', rate: '10' }))).toBeNull()
+        expect(linePaise(byRate({ rate: '' }))).toBeNull()
+        expect(linePaise(byTotal({ total: '' }))).toBeNull()
+        expect(linePaise(byRate({ quantity: '0', rate: '10' }))).toBeNull()
+        expect(lineBoxValue(byRate({ rate: '' }), 'total')).toBe('')
+    })
+
+    it('switches the typed amount with the box that changes', () => {
+        const l = changeLine(byRate({ rate: '100' }), { total: '236' })
+        expect(l.entered).toBe('total')
+        expect(linePaise(l).rate).toBe(20000)
+        expect(changeLine(l, { rate: '50' }).entered).toBe('rate')
+        // changing the type clears what was picked
+        expect(changeLine(byRate({ type: 'part', partId: 'p1', description: 'X' }), { type: 'labour' })).toMatchObject({ partId: '', description: '' })
+    })
+
+    it('names what is missing, box by box', () => {
+        expect(lineErrors(byRate({ rate: '100' }))).toEqual({})
+        expect(lineErrors({ ...emptyLine(), hsn: 'x' })).toEqual({ description: 'Choose the part', quantity: 'Required', rate: 'Required' })
+        expect(lineErrors(byRate({ description: ' ', rate: '100' }))).toEqual({ description: 'Required' })
+        expect(lineErrors(byRate({ quantity: '0', rate: '100' })).quantity).toBe('Must be > 0')
+        expect(lineErrors(byRate({ rate: '100', discount: '150' })).discount).toBe('More than Qty × Rate')
+        expect(lineErrors(byRate({ rate: '0' })).total).toBe('Must be > 0')
+        expect(lineErrors(byTotal({ total: '' })).total).toBe('Required')
+        expect(lineErrors(byRate({ rate: '100', hsn: 'x'.repeat(21) })).hsn).toBe('Max 20 characters')
+        // HSN / SAC and Work item may be left empty
+        expect(lineErrors(byRate({ rate: '100', hsn: '', issueId: '' }))).toEqual({})
+    })
+})
+
+describe('the bill', () => {
+    it('adds up to the lines total and a GST summary per rate, highest first', () => {
+        expect(linesTotalPaise(bill())).toBe(1194350)
+        expect(gstSummary(bill())).toEqual({
+            rows: [
+                { rate: 28, before: 730000, gst: 204400, incl: 934400 },
+                { rate: 18, before: 152500, gst: 27450, incl: 179950 },
+                { rate: 0, before: 80000, gst: 0, incl: 80000 },
+            ],
+            total: { before: 962500, gst: 231850, incl: 1194350 },
+        })
+    })
+
+    it('reads a signed Round off', () => {
+        expect(signedPaise('')).toBe(0)
+        expect(signedPaise('0.5')).toBe(50)
+        expect(signedPaise('-0.50')).toBe(-50)
+        expect(signedPaise('abc')).toBeNaN()
+    })
+
+    it('fills Invoice Value from the lines and the Round off, and Approved follows it', () => {
+        expect(invoiceTotals(form())).toEqual({ linesTotal: 1194350, roundOff: 50, invoiceValue: 1194400, approved: 1194400 })
+        expect(invoiceTotals(form({ approvedEntered: true, approvedAmount: '11000' })).approved).toBe(1100000)
+        expect(resolveInvoiceForm(form())).toMatchObject({ invoiceValue: '11944.00', approvedAmount: '11944.00', roundOff: '0.50' })
+    })
+
+    it('works the Round off out when the printed total is typed instead', () => {
+        const f = form({ roundEntered: 'value', invoiceValue: '11943', roundOff: '' })
+        expect(invoiceTotals(f)).toMatchObject({ roundOff: -50, invoiceValue: 1194300, approved: 1194300 })
+        expect(roundOffProblem(f)).toBeNull()
+        expect(resolveInvoiceForm(f).roundOff).toBe('-0.50')
+    })
+
+    it('refuses a Round off beyond one rupee', () => {
+        expect(roundOffProblem(form({ roundOff: '1' }))).toBeNull()
+        expect(roundOffProblem(form({ roundOff: '1.01' }))).toBe('The Round off can be ₹1 at most, either way.')
+        expect(roundOffProblem(form({ roundOff: 'x' }))).toBe('Not an amount')
+        expect(roundOffProblem(form({ roundEntered: 'value', invoiceValue: '12000' }))).toMatch(/lines add up to ₹11943.50/)
+    })
+})
+
+describe('saving', () => {
+    it('saves the lines in rupees and opens them again unchanged', () => {
+        const saved = linesToSaved(bill())
+        expect(saved[0]).toEqual({
+            type: 'part', part_id: 'p1', description: 'Clutch Plate', issue_id: A, hsn: null,
+            quantity: 1, rate: 4200, discount: 0, gst_rate: 28, before_gst: 4200, gst: 1176, total: 5376,
+        })
+        expect(saved[2]).not.toHaveProperty('part_id')
+        const back = savedToLines(saved)
+        expect(back.every(l => l.entered === 'saved')).toBe(true)
+        expect(sameSavedLines(linesToSaved(back), saved)).toBe(true)
+        expect(linesTotalPaise(back)).toBe(1194350)
+    })
+
+    it('keeps a line typed by its total exactly as saved, and re-works it once a box changes', () => {
+        const saved = linesToSaved([byTotal({ quantity: '3', total: '1000' })])
+        const [l] = savedToLines(saved)
+        expect(linePaise(l)).toEqual({ rate: 28249, discount: 0, before: 84746, gst: 15254, total: 100000 })
+        const changed = changeLine(l, { quantity: '4' })
+        expect(changed.entered).toBe('rate')
+        expect(linePaise(changed).before).toBe(112996)
+    })
+
+    it('tells changed lines from the same lines', () => {
+        const saved = linesToSaved(bill())
+        expect(sameSavedLines(saved, linesToSaved(bill()))).toBe(true)
+        const other = bill(); other[3].issueId = A
+        expect(sameSavedLines(saved, linesToSaved(other))).toBe(false)
+        // the database stamps a part line's name, code and unit — not a change
+        expect(sameSavedLines(saved, saved.map(l => (l.type === 'part' ? { ...l, description: 'Renamed', part_code: 7, unit: 'Nos' } : l)))).toBe(true)
+        expect(describeSavedLines(saved)).toBe('4 lines · ₹11,943.50')
+        expect(describeSavedLines(null)).toBe('—')
+    })
+
+    it('makes the invoice row from the form', () => {
+        const f = form()
+        expect(validateInvoiceForm(f, '2026-12-07', { lines: true })).toEqual({})
+        const row = invoiceFormToRow(f, { lines: true })
+        expect(row).toMatchObject({ invoice_value: 11944, approved_amount: 11944, advance_amount: 5000, round_off: 0.5 })
+        expect(row.invoice_lines).toHaveLength(4)
+        expect(row).not.toHaveProperty('gst_breakdown')
+    })
+
+    it('checks the lines with the rest of the form', () => {
+        expect(isInvoiceFormEmpty(EMPTY_JOB_CARD_INVOICE_FORM)).toBe(true)
+        expect(isInvoiceFormEmpty({ ...EMPTY_JOB_CARD_INVOICE_FORM, lines: [emptyLine()] })).toBe(true)
+        expect(isInvoiceFormEmpty({ ...EMPTY_JOB_CARD_INVOICE_FORM, lines: [byRate({ rate: '1' })] })).toBe(false)
+        expect(validateInvoiceForm(form({ lines: [] }), '2026-12-07', { lines: true }).linesMessage).toBe('Add at least one invoice line.')
+        const bad = validateInvoiceForm(form({ lines: [...bill(), byRate({ rate: '' })] }), '2026-12-07', { lines: true })
+        expect(bad.lines[4]).toEqual({ rate: 'Required' })
+        expect(validateInvoiceForm(form({ roundOff: '2' }), '2026-12-07', { lines: true }).roundOff).toBeTruthy()
+        expect(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '12000' }), '2026-12-07', { lines: true }).approvedAmount).toBe('Must be ≤ invoice value')
+    })
+
+    it('opens a saved invoice, and one from before lines were entered', () => {
+        const row = { ...invoiceFormToRow(form(), { lines: true }) }
+        const f = invoiceFormFromRow(row)
+        expect(f).toMatchObject({ roundOff: '0.50', roundEntered: 'round', approvedEntered: false })
+        expect(invoiceTotals(f).invoiceValue).toBe(1194400)
+        const old = invoiceFormFromRow({ invoice_value: 5000, approved_amount: 4500, advance_amount: 0, gst_breakdown: [] })
+        expect(old).toMatchObject({ lines: [], roundEntered: 'value', invoiceValue: '5000', approvedEntered: true })
+    })
+})
+
+describe('cost per work item', () => {
+    const lines = () => bill().map(l => ({ issueId: l.issueId, total: linePaise(l).total }))
+
+    it('charges tagged lines to their work item and splits the Round off evenly', () => {
+        const shares = issueShares({ lines: lines(), invoiceValue: 1194400, approved: 1194400, issueIds: [A, B] })
+        expect([...shares]).toEqual([[A, 1114375], [B, 80025]])
+        expect(formIssueShares(form(), [A, B]).get(A)).toBe(1114375)
+    })
+
+    it('splits untagged lines evenly, and everything when nothing is tagged', () => {
+        const untagged = lines().map(l => ({ ...l, issueId: '' }))
+        expect([...issueShares({ lines: untagged, invoiceValue: 1194400, approved: 1194400, issueIds: [A, B] }).values()]).toEqual([597200, 597200])
+        const mixed = lines(); mixed[3].issueId = ''
+        const shares = issueShares({ lines: mixed, invoiceValue: 1194400, approved: 1194400, issueIds: [A, B] })
+        expect(shares.get(B)).toBe(40025)
+        expect(shares.get(A) + shares.get(B)).toBe(1194400)
+    })
+
+    it('scales every share to a lower Approved Amount, and still adds up to the paisa', () => {
+        const shares = issueShares({ lines: lines(), invoiceValue: 1194400, approved: 1000000, issueIds: [A, B] })
+        expect(shares.get(A) + shares.get(B)).toBe(1000000)
+        expect(shares.get(B)).toBe(67000) // 800.25 × 10000 ÷ 11944 = 670.00
+        // three equal shares of ₹100: the odd paisa goes to the lowest id
+        const three = issueShares({ lines: [], invoiceValue: 10000, approved: 10000, issueIds: ['c', 'a', 'b'] })
+        expect([three.get('a'), three.get('b'), three.get('c')]).toEqual([3334, 3333, 3333])
+    })
+
+    it('counts a line tagged to a work item no longer on the card as untagged', () => {
+        const shares = issueShares({ lines: lines(), invoiceValue: 1194400, approved: 1194400, issueIds: [A] })
+        expect([...shares]).toEqual([[A, 1194400]])
+    })
+
+    it('has nothing to share without work items, a value or lines', () => {
+        expect(issueShares({ lines: lines(), invoiceValue: 1194400, approved: 1194400, issueIds: [] })).toBeNull()
+        expect(issueShares({ lines: lines(), invoiceValue: 0, approved: 0, issueIds: [A] })).toBeNull()
+        expect(savedIssueShares({ approved_amount: 100, invoice_value: 100, invoice_lines: null }, [A])).toBeNull()
+        const saved = { invoice_lines: linesToSaved(bill()), invoice_value: 11944, approved_amount: 11944 }
+        expect(savedIssueShares(saved, [A, B]).get(B)).toBe(80025)
+    })
+
+    it('lists the lines billed to a work item for its card', () => {
+        const billed = billedToIssue(bill(), A, l => `PRT · ${l.description}`)
+        expect(billed.map(b => [b.type, b.label, b.quantity, b.total])).toEqual([
+            ['part', 'PRT · Clutch Plate', '1', 537600],
+            ['part', 'PRT · Pressure Plate', '1', 396800],
+            ['labour', 'Clutch overhaul labour', null, 179950],
+        ])
+        expect(billedToIssue(bill(), 'nobody')).toEqual([])
+    })
+})

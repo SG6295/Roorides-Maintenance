@@ -4,6 +4,7 @@ import { groupBatchLines } from './historyEntries'
 import { workTypeLabel } from '../../constants/batchWorkTypes'
 import { companyLabel } from '../../constants/vehicleCompanies'
 import { breakdownLines } from '../../utils/gstBreakdown'
+import { describeSavedLines } from '../../utils/invoiceLines'
 import { supplierLabel } from '../../utils/codeLabels'
 
 // A supplier change written since MAIN-196 carries the code; older entries keep the name only.
@@ -23,6 +24,9 @@ const FIELD_LABELS = {
     payby_date:                 'Pay-by date',
     submitted_on:               'Submitted to finance',
     gst_breakdown:              'GST breakdown',
+    // A job card invoice's lines and Round off (MAIN-214).
+    invoice_lines:              'Invoice lines',
+    round_off:                  'Round off',
 }
 
 const MONEY_FIELDS = ['invoice_value', 'approved_amount', 'advance_amount']
@@ -30,6 +34,8 @@ const MONEY_FIELDS = ['invoice_value', 'approved_amount', 'advance_amount']
 function fmtValue(field, value) {
     if (value == null || value === '') return '—'
     if (field === 'gst_breakdown') return breakdownLines(value).join('; ') || '—'
+    if (field === 'invoice_lines') return describeSavedLines(value)
+    if (field === 'round_off') return `${Number(value) < 0 ? '−' : ''}${fmtMoney(Math.abs(Number(value)).toFixed(2))}`
     if (MONEY_FIELDS.includes(field)) return fmtMoney(value)
     if (field === 'payby_date' || field === 'submitted_on' || field === 'date_of_activity') return fmtDate(value)
     if (field === 'finance_remark') return `"${value}"`
@@ -198,7 +204,9 @@ function Entry({ entry }) {
     }
 
     if (entry.action === 'INSERT') {
-        const fields = Object.keys(FIELD_LABELS).filter(f => entry.new_data?.[f] != null && entry.new_data[f] !== '')
+        // A Round off of 0 is every invoice without one — not worth a line.
+        const fields = Object.keys(FIELD_LABELS).filter(f => entry.new_data?.[f] != null && entry.new_data[f] !== ''
+            && !(f === 'round_off' && Number(entry.new_data[f]) === 0))
         return (
             <>
                 <p className="text-sm text-gray-900">{who} saved the invoice details</p>

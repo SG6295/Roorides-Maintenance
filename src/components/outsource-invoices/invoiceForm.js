@@ -4,6 +4,15 @@ import {
     gstRowsToBreakdown,
     isGstBreakdownEmpty,
 } from '../../utils/gstBreakdown'
+import {
+    filledLines,
+    invoiceTotals,
+    lineErrors,
+    linesToSaved,
+    roundOffProblem,
+    savedToLines,
+} from '../../utils/invoiceLines'
+import { paiseToInput } from '../../utils/settlement'
 
 /**
  * The outsource invoice form's values and rules — shared by the job card (one vehicle)
@@ -21,7 +30,17 @@ export const EMPTY_INVOICE_FORM = {
     // The GST breakdown (MAIN-166) — only job card and multi-vehicle invoices use it
     // (`{ gst: true }` below); purchases keep their GST on their lines.
     gstRows: [],
+    // A job card invoice's lines (MAIN-214, `{ lines: true }` below): the bill line by
+    // line, its Round off, and which of Round off / Invoice Value the exec typed. Approved
+    // Amount follows the Invoice Value until it is typed (`approvedEntered`).
+    lines: [],
+    roundOff: '',
+    roundEntered: 'round',
+    approvedEntered: true,
 }
+
+/** A job card's empty invoice form: Approved Amount starts by following the Invoice Value. */
+export const EMPTY_JOB_CARD_INVOICE_FORM = { ...EMPTY_INVOICE_FORM, approvedEntered: false }
 
 /** An outsource_invoices row as form values. */
 export function invoiceFormFromRow(row) {
@@ -34,6 +53,27 @@ export function invoiceFormFromRow(row) {
         advanceAmount: row.advance_amount != null ? String(row.advance_amount) : '',
         maintenancePaymentStatus: row.maintenance_payment_status || '',
         gstRows: breakdownToGstRows(row.gst_breakdown),
+        lines: savedToLines(row.invoice_lines),
+        roundOff: Number(row.round_off) ? Number(row.round_off).toFixed(2) : '',
+        // An invoice saved before MAIN-214 has an Invoice Value and no lines: it keeps the
+        // value as typed, so the lines entered now are checked against it.
+        roundEntered: !row.invoice_lines && row.invoice_value != null ? 'value' : 'round',
+        approvedEntered: row.approved_amount != null && Number(row.approved_amount) !== Number(row.invoice_value),
+    }
+}
+
+/**
+ * A job card invoice's form with its worked-out boxes filled in: Invoice Value and Round
+ * off from the lines, and Approved Amount where it still follows the Invoice Value.
+ */
+export function resolveInvoiceForm(f) {
+    const t = invoiceTotals(f)
+    const text = paise => (Number.isNaN(paise) ? '' : paiseToInput(paise))
+    return {
+        ...f,
+        roundOff: f.roundEntered === 'value' ? text(t.roundOff) : f.roundOff,
+        invoiceValue: f.roundEntered === 'value' ? f.invoiceValue : (filledLines(f.lines).length ? text(t.invoiceValue) : ''),
+        approvedAmount: f.approvedEntered ? f.approvedAmount : (filledLines(f.lines).length || f.roundEntered === 'value' ? text(t.approved) : ''),
     }
 }
 
@@ -41,9 +81,12 @@ export function invoiceFormFromRow(row) {
  * Form values as outsource_invoices columns. Call only once validateInvoiceForm passes.
  * `gst` adds the GST breakdown, for a job card or multi-vehicle invoice.
  */
-export function invoiceFormToRow(f, { gst = false } = {}) {
+export function invoiceFormToRow(f, { gst = false, lines = false } = {}) {
+    if (lines) f = resolveInvoiceForm(f)
     return {
-        ...(gst ? { gst_breakdown: gstRowsToBreakdown(f.gstRows) } : {}),
+        ...(gst && !lines ? { gst_breakdown: gstRowsToBreakdown(f.gstRows) } : {}),
+        // A job card invoice's GST is worked out from its lines by the database (MAIN-214).
+        ...(lines ? { invoice_lines: linesToSaved(f.lines), round_off: invoiceTotals(f).roundOff / 100 } : {}),
         date_of_activity: f.dateOfActivity,
         invoice_no: f.invoiceNo.trim(),
         paid_by: f.paidBy,
@@ -56,13 +99,28 @@ export function invoiceFormToRow(f, { gst = false } = {}) {
 
 /** True when nothing has been typed — a job card's invoice is optional until started. */
 export function isInvoiceFormEmpty(f) {
-    const { gstRows, ...fields } = f
-    return isGstBreakdownEmpty(gstRows) && Object.values(fields).every(v => String(v).trim() === '')
+    // eslint-disable-next-line no-unused-vars
+    const { gstRows, lines, roundOff, roundEntered, approvedEntered, ...fields } = f
+    return isGstBreakdownEmpty(gstRows) && filledLines(lines).length === 0 && String(roundOff ?? '').trim() === ''
+        && Object.values(fields).every(v => String(v).trim() === '')
 }
 
-/** `gst` checks the GST breakdown too, for a job card or multi-vehicle invoice. */
-export function validateInvoiceForm(f, today, { gst = false } = {}) {
+/**
+ * `gst` checks the GST breakdown too, for a multi-vehicle invoice; `lines` checks a job
+ * card invoice's lines and Round off instead (MAIN-214) — `errors.lines` is then one
+ * object per filled line, in order, and `errors.linesMessage` says when there are none.
+ */
+export function validateInvoiceForm(f, today, { gst = false, lines = false } = {}) {
     const errors = {}
+    if (lines) {
+        const filled = filledLines(f.lines)
+        if (filled.length === 0) errors.linesMessage = 'Add at least one invoice line.'
+        const perLine = filled.map(lineErrors)
+        if (perLine.some(e => Object.keys(e).length > 0)) errors.lines = perLine
+        const round = roundOffProblem(f)
+        if (round && filled.length > 0) errors.roundOff = round
+        f = resolveInvoiceForm(f)
+    }
     if (!f.dateOfActivity) errors.dateOfActivity = 'Required'
     else if (f.dateOfActivity > today) errors.dateOfActivity = 'Cannot be in the future'
     if (!f.invoiceNo.trim()) errors.invoiceNo = 'Required'
@@ -77,7 +135,7 @@ export function validateInvoiceForm(f, today, { gst = false } = {}) {
     if (f.advanceAmount === '' || isNaN(adv) || adv < 0) errors.advanceAmount = 'Must be ≥ 0'
     else if (!isNaN(aa) && adv > aa) errors.advanceAmount = 'Must be ≤ approved amount'
     if (!f.maintenancePaymentStatus) errors.maintenancePaymentStatus = 'Required'
-    if (gst) {
+    if (gst && !lines) {
         const problem = gstBreakdownProblem(f.gstRows, f.invoiceValue)
         if (problem) errors.gstBreakdown = problem
     }

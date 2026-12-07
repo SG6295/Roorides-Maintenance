@@ -15,7 +15,9 @@ import Navigation from '../components/shared/Navigation'
 import { TicketDetailSkeleton } from '../components/shared/LoadingSkeleton'
 import SearchableSelect from '../components/shared/SearchableSelect'
 import CustomSelect from '../components/shared/CustomSelect'
-import InvoiceDetailsFields, { InvoiceDetailsReadOnly } from '../components/outsource-invoices/InvoiceDetailsFields'
+import { InvoiceDetailsReadOnly } from '../components/outsource-invoices/InvoiceDetailsFields'
+import JobCardInvoiceFields, { JobCardInvoiceReadOnly } from '../components/outsource-invoices/JobCardInvoiceFields'
+import { billedToIssue, savedToLines } from '../utils/invoiceLines'
 import ResubmitInvoiceModal from '../components/outsource-invoices/ResubmitInvoiceModal'
 import AddGstBreakdown from '../components/outsource-invoices/AddGstBreakdown'
 import { isLockedByFinance, isRejectedInvoice } from '../constants/outsourceInvoices'
@@ -23,7 +25,7 @@ import { useVehicleCompany } from '../hooks/useVehicleCompany'
 import { isUnassignedVehicle } from '../constants/vehicleCompanies'
 import UnassignedVehicleBanner from '../components/vehicles/UnassignedVehicleBanner'
 import {
-    EMPTY_INVOICE_FORM,
+    EMPTY_JOB_CARD_INVOICE_FORM,
     invoiceFormFromRow,
     invoiceFormToRow,
     isInvoiceFormEmpty,
@@ -48,7 +50,7 @@ import {
 import { ChevronUpDownIcon, CheckIcon } from '@heroicons/react/20/solid'
 import { useToast, useConfirm } from '../hooks/useFeedback'
 import { canSeeCosts, jobCardValueLabel, jobCardValueBasis } from '../utils/jobCardValue'
-import { supplierLabel } from '../utils/codeLabels'
+import { supplierLabel, partLabel } from '../utils/codeLabels'
 import { SupplierName } from '../components/shared/CodeName'
 
 const JOB_LOCATION_OPTIONS = [
@@ -106,7 +108,7 @@ export default function JobCardDetail() {
     const [resubmitting, setResubmitting] = useState(false)
     const [scrapRaceError, setScrapRaceError] = useState(null)
 
-    const [invoiceForm, setInvoiceForm] = useState(EMPTY_INVOICE_FORM)
+    const [invoiceForm, setInvoiceForm] = useState(EMPTY_JOB_CARD_INVOICE_FORM)
     const [showInvoiceErrors, setShowInvoiceErrors] = useState(false)
 
     // Local, not UTC: toISOString() still says yesterday until 05:30 IST, which caps the
@@ -236,7 +238,7 @@ export default function JobCardDetail() {
     // invoice is never saved. Returns false when the form is incomplete or the save failed.
     const saveInvoiceIfEntered = async () => {
         if (isInvoiceFormEmpty(invoiceForm)) return true
-        if (Object.keys(validateInvoiceForm(invoiceForm, todayStr, { gst: true })).length > 0) {
+        if (Object.keys(validateInvoiceForm(invoiceForm, todayStr, { lines: true })).length > 0) {
             setShowInvoiceErrors(true)
             return false
         }
@@ -244,7 +246,7 @@ export default function JobCardDetail() {
             await upsertInvoice.mutateAsync({
                 jobCardId: jobCard.id,
                 userId: userProfile?.id,
-                data: invoiceFormToRow(invoiceForm, { gst: true }),
+                data: invoiceFormToRow(invoiceForm, { lines: true }),
             })
             return true
         } catch (e) {
@@ -314,7 +316,7 @@ export default function JobCardDetail() {
     const isOutsource = jobCard.type === 'Outsource'
     const labourRows = (jobCard.issues || []).flatMap(i => i.issue_labour || [])
     const cardLabourHours = isOutsource ? 0 : totalLabourHours(jobCard.issues)
-    const invoiceErrs = isOutsource ? validateInvoiceForm(invoiceForm, todayStr, { gst: true }) : {}
+    const invoiceErrs = isOutsource ? validateInvoiceForm(invoiceForm, todayStr, { lines: true }) : {}
     const invoiceValid = Object.keys(invoiceErrs).length === 0
     const invoicePartial = isOutsource && !invoiceValid && !isInvoiceFormEmpty(invoiceForm)
     const hasOwnInvoice = !!jobCard.invoice_url && invoiceValid
@@ -363,6 +365,12 @@ export default function JobCardDetail() {
 
     const jobLocationLabel = jobCard.type === 'InHouse' ? 'In-house' : 'Outsource'
 
+    // MAIN-214: the invoice lines tagged to each work item show on its card — the lines
+    // being typed while the invoice can still be edited, the saved ones after.
+    const showCosts = canSeeCosts(userProfile?.role)
+    const invoiceLines = !isOutsource ? [] : invoiceReadOnly ? savedToLines(existingInvoice?.invoice_lines) : invoiceForm.lines
+    const billedLines = issueId => billedToIssue(invoiceLines, issueId, l => partLabel(l.description, l.partCode))
+
     // Once an in-house card has issued parts, its stock has already left the current
     // workshop, so the DB refuses a move. Reflect that in the UI rather than letting
     // the exec try and hit an error.
@@ -381,7 +389,8 @@ export default function JobCardDetail() {
                 ]}
             />
 
-            <div className="max-w-2xl mx-auto px-4 py-4 space-y-4">
+            {/* An outsourced card's invoice lines need the width (MAIN-214); in-house cards keep the narrow column. */}
+            <div className={`${isOutsource ? 'max-w-6xl' : 'max-w-2xl'} mx-auto px-4 py-4 space-y-4`}>
 
                 {vehicleBlocked && <UnassignedVehicleBanner registrationNumber={jobCard.vehicle_number} />}
 
@@ -747,6 +756,7 @@ export default function JobCardDetail() {
                                     userProfile={userProfile}
                                     jobCardType={jobCard.type}
                                     blocked={vehicleBlocked}
+                                    billedLines={isOutsource ? billedLines(issue.id) : null}
                                 />
                             ))}
                         </div>
@@ -777,26 +787,38 @@ export default function JobCardDetail() {
                         )}
                         {invoiceReadOnly ? (
                             /* Read-only display after full closure, or for non-execs */
-                            <InvoiceDetailsReadOnly invoice={existingInvoice} gst={!!existingInvoice}>
-                                {canAddGst && <AddGstBreakdown invoice={existingInvoice} />}
-                            </InvoiceDetailsReadOnly>
+                            existingInvoice?.invoice_lines ? (
+                                <JobCardInvoiceReadOnly invoice={existingInvoice} issues={jobCard.issues || []} showCosts={showCosts} />
+                            ) : (
+                                /* An invoice from before MAIN-214, or none: totals and GST breakdown only */
+                                <InvoiceDetailsReadOnly invoice={existingInvoice} gst={!!existingInvoice}>
+                                    {existingInvoice && (
+                                        <div>
+                                            <p className="text-xs text-gray-500 mb-0.5">Invoice lines</p>
+                                            <p className="font-medium text-gray-400">Not recorded — this invoice was saved before lines were entered.</p>
+                                        </div>
+                                    )}
+                                    {canAddGst && <AddGstBreakdown invoice={existingInvoice} />}
+                                </InvoiceDetailsReadOnly>
+                            )
                         ) : (
                             /* Editable form — shown while Open or Completed - Invoice Pending */
-                            <InvoiceDetailsFields
+                            <JobCardInvoiceFields
                                 form={invoiceForm}
                                 setForm={setInvoiceForm}
                                 errors={invoiceErrs}
                                 showErrors={showInvoiceErrors}
                                 todayStr={todayStr}
                                 optional
-                                gst
+                                issues={jobCard.issues || []}
+                                parts={parts}
                             >
                                 {showInvoiceErrors && !jobCard.supplier_id && (
                                     <p className="text-xs text-red-600">
                                         A supplier must be assigned before completing this job card.
                                     </p>
                                 )}
-                            </InvoiceDetailsFields>
+                            </JobCardInvoiceFields>
                         )}
                     </div>
                 )}
@@ -909,7 +931,16 @@ export default function JobCardDetail() {
                                 : 'Complete Job Card'}
                         </button>
                         {completeBlockedReason && (
-                            <p className="mt-2 text-sm text-center text-gray-500">{completeBlockedReason}</p>
+                            <p className="mt-2 text-sm text-center text-gray-500">
+                                {completeBlockedReason}
+                                {/* The button stays off while the invoice is half filled, so the red
+                                    text is asked for here (MAIN-214). */}
+                                {invoicePartial && !showInvoiceErrors && (
+                                    <button type="button" onClick={() => setShowInvoiceErrors(true)} className="ml-2 text-blue-600 hover:underline">
+                                        Show what is missing
+                                    </button>
+                                )}
+                            </p>
                         )}
                     </div>
                 )}
@@ -937,7 +968,16 @@ export default function JobCardDetail() {
                             {upsertInvoice.isPending || finalizeInvoice.isPending ? 'Saving…' : 'Finalize Invoice'}
                         </button>
                         {finalizeBlockedReason && (
-                            <p className="-mt-1 text-sm text-center text-gray-500">{finalizeBlockedReason}</p>
+                            <p className="-mt-1 text-sm text-center text-gray-500">
+                                {finalizeBlockedReason}
+                                {/* The button stays off while the invoice is half filled, so the red
+                                    text is asked for here (MAIN-214). */}
+                                {invoicePartial && !showInvoiceErrors && (
+                                    <button type="button" onClick={() => setShowInvoiceErrors(true)} className="ml-2 text-blue-600 hover:underline">
+                                        Show what is missing
+                                    </button>
+                                )}
+                            </p>
                         )}
                     </>
                 )}
@@ -978,6 +1018,7 @@ export default function JobCardDetail() {
                             supplier: jobCard.supplier && { id: jobCard.supplier.id, entity_name: jobCard.supplier.entity_name, supplier_number: jobCard.supplier.supplier_number },
                         },
                     }}
+                    issues={jobCard.issues || []}
                     onClose={() => setResubmitting(false)}
                 />
             )}

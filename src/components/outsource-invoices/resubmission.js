@@ -1,7 +1,9 @@
-import { invoiceFormFromRow, invoiceFormToRow } from './invoiceForm'
+import { invoiceFormFromRow, invoiceFormToRow, resolveInvoiceForm } from './invoiceForm'
 import { fmtMoney, fmtDate, fmtPaise } from './format'
 import { toPaise } from '../../utils/settlement'
 import { breakdownLines, gstRowsToBreakdown, sameBreakdown } from '../../utils/gstBreakdown'
+import { describeSavedLines, invoiceTotals, linesToSaved, sameSavedLines } from '../../utils/invoiceLines'
+import { paiseToInput } from '../../utils/settlement'
 
 /**
  * The Resubmit popup's rules (MAIN-120), for a row of the Invoices list. The
@@ -46,10 +48,15 @@ const show = (field, v) => {
 
 /**
  * What has changed so far, one line each, for the popup's list. `supplierName` names a
- * supplier id.
+ * supplier id. `lines` is a job card invoice (MAIN-214): its lines and Round off are
+ * compared, and Invoice Value and Approved Amount as worked out from them.
  */
-export function resubmissionChanges(start, current, supplierName = id => id) {
+export function resubmissionChanges(start, current, supplierName = id => id, { lines = false } = {}) {
     const out = []
+    if (lines) {
+        start = { ...start, form: resolveInvoiceForm(start.form) }
+        current = { ...current, form: resolveInvoiceForm(current.form) }
+    }
     if (current.fileUrl !== start.fileUrl) out.push('Invoice file replaced')
     if (current.supplierId !== start.supplierId) {
         out.push(`Supplier: ${supplierName(start.supplierId) || '—'} → ${supplierName(current.supplierId) || '—'}`)
@@ -58,6 +65,22 @@ export function resubmissionChanges(start, current, supplierName = id => id) {
         if (!same(field, start.form[field], current.form[field])) {
             out.push(`${label}: ${show(field, start.form[field])} → ${show(field, current.form[field])}`)
         }
+    }
+    if (lines) {
+        // Compared as saved; a half-typed line is not a change.
+        const savedOf = form => {
+            try { return linesToSaved(form.lines ?? []) } catch { return null }
+        }
+        const [was, now] = [savedOf(start.form), savedOf(current.form)]
+        if (now && !sameSavedLines(was, now)) {
+            const [a, b] = [describeSavedLines(was), describeSavedLines(now)]
+            out.push(a === b ? `Invoice lines changed (${b})` : `Invoice lines: ${a} → ${b}`)
+        }
+        const [roundWas, roundNow] = [invoiceTotals(start.form).roundOff, invoiceTotals(current.form).roundOff]
+        if (!Number.isNaN(roundNow) && (Number.isNaN(roundWas) ? 0 : roundWas) !== roundNow) {
+            out.push(`Round off: ₹${paiseToInput(Number.isNaN(roundWas) ? 0 : roundWas)} → ₹${paiseToInput(roundNow)}`)
+        }
+        return out
     }
     // The GST breakdown (MAIN-166), compared as saved; a half-typed row is not a change.
     const gstOf = form => {
@@ -105,11 +128,12 @@ export function resubmissionProblem(invoice, start, current, { invalid, changes 
 
 /**
  * What resubmit_outsource_invoice takes. Call only once resubmissionProblem is null.
- * `gst` sends the GST breakdown — a job card or multi-vehicle invoice's (MAIN-166).
+ * `gst` sends the GST breakdown — a multi-vehicle invoice's (MAIN-166); `lines` a job card
+ * invoice's lines and Round off (MAIN-214).
  */
-export function resubmissionPayload(current, note, { gst = false } = {}) {
+export function resubmissionPayload(current, note, { gst = false, lines = false } = {}) {
     return {
-        ...invoiceFormToRow(current.form, { gst }),
+        ...invoiceFormToRow(current.form, { gst, lines }),
         supplier_id: current.supplierId || null,
         invoice_file_url: current.fileUrl,
         note: note.trim() || null,

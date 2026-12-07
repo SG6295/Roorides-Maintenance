@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { XMarkIcon } from '@heroicons/react/24/outline'
 import InvoiceDetailsFields from './InvoiceDetailsFields'
+import JobCardInvoiceFields from './JobCardInvoiceFields'
 import DocumentUpload from '../suppliers/DocumentUpload'
 import SupplierPicker from '../suppliers/SupplierPicker'
 import { validateInvoiceForm } from './invoiceForm'
@@ -14,7 +15,8 @@ import {
     rejectionEntry,
 } from './resubmission'
 import { fmtDateTime } from './format'
-import { useOutsourceInvoiceHistory, useResubmitOutsourceInvoice } from '../../hooks/useOutsourceInvoices'
+import { useOutsourceInvoiceHistory, useResubmitOutsourceInvoice, useJobCardIssues } from '../../hooks/useOutsourceInvoices'
+import { useParts } from '../../hooks/useParts'
 import { useApprovedSuppliers } from '../../hooks/useSuppliers'
 import { formatBatchNumber, batchPath } from '../../utils/batchNumber'
 import { formatPurchaseNumber, purchaseInvoicePath } from '../../utils/purchaseInvoice'
@@ -29,8 +31,12 @@ import { supplierLabel } from '../../utils/codeLabels'
  * A multi-vehicle invoice's or purchase's lines change only on its own page, which
  * resubmits in the same save; when the Approved Amount no longer matches them the popup
  * says so and links there. Rendered in a portal, as the list's cells are no-wrap.
+ *
+ * A job card invoice's lines (MAIN-214) are corrected here, in the same form the job card
+ * has. `issues` are the job card's work items when the caller already has them (the job
+ * card page); from the Invoices list they are fetched.
  */
-export default function ResubmitInvoiceModal({ invoice, onClose }) {
+export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIssues = null }) {
     const resubmit = useResubmitOutsourceInvoice()
     const { data: history = [] } = useOutsourceInvoiceHistory(invoice.id)
     const { data: suppliers = [] } = useApprovedSuppliers()
@@ -55,11 +61,16 @@ export default function ResubmitInvoiceModal({ invoice, onClose }) {
     }
 
     const current = { supplierId, fileUrl, form }
-    // A purchase's GST is on its lines; a job card or multi-vehicle invoice carries its
-    // GST breakdown (MAIN-166).
-    const gst = !purchase
-    const errors = validateInvoiceForm(form, todayStr, { gst })
-    const changes = resubmissionChanges(start, current, supplierName)
+    // A purchase's GST is on its lines; a multi-vehicle invoice carries its GST breakdown
+    // (MAIN-166); a job card invoice its own lines (MAIN-214).
+    const jobCardInvoice = !batch && !purchase
+    const gst = !!batch
+    const rules = { gst, lines: jobCardInvoice }
+    const { data: fetchedIssues = [] } = useJobCardIssues(invoice.job_card?.id, { enabled: jobCardInvoice && !givenIssues })
+    const { data: parts = [] } = useParts()
+    const issues = givenIssues ?? fetchedIssues
+    const errors = validateInvoiceForm(form, todayStr, rules)
+    const changes = resubmissionChanges(start, current, supplierName, rules)
     const problem = resubmissionProblem(invoice, start, current, {
         invalid: Object.keys(errors).length > 0,
         changes,
@@ -70,7 +81,7 @@ export default function ResubmitInvoiceModal({ invoice, onClose }) {
         setShowErrors(true)
         if (problem) return
         resubmit.mutate(
-            { id: invoice.id, resubmission: resubmissionPayload(current, note, { gst }) },
+            { id: invoice.id, resubmission: resubmissionPayload(current, note, rules) },
             { onSuccess: onClose },
         )
     }
@@ -80,7 +91,7 @@ export default function ResubmitInvoiceModal({ invoice, onClose }) {
             <div className="fixed inset-0 bg-black bg-opacity-50" onClick={onClose} />
 
             <div className="flex min-h-full items-end justify-center sm:items-center sm:p-4">
-                <div role="dialog" aria-labelledby="resubmit-invoice-title" className="relative bg-white rounded-t-2xl sm:rounded-2xl shadow-xl w-full max-w-2xl">
+                <div role="dialog" aria-labelledby="resubmit-invoice-title" className={`relative bg-white rounded-t-2xl sm:rounded-2xl shadow-xl w-full ${jobCardInvoice ? 'max-w-6xl' : 'max-w-2xl'}`}>
                     <div className="flex items-center justify-between p-5 border-b">
                         <h3 id="resubmit-invoice-title" className="text-lg font-semibold text-gray-900">
                             Resubmit invoice {invoice.invoice_no}
@@ -118,15 +129,28 @@ export default function ResubmitInvoiceModal({ invoice, onClose }) {
                         </div>
 
                         {/* ── Invoice fields ── */}
-                        <InvoiceDetailsFields
-                            form={form}
-                            setForm={setForm}
-                            errors={errors}
-                            showErrors={showErrors}
-                            todayStr={todayStr}
-                            dateLabel={purchase ? 'Invoice Date' : 'Date of Activity'}
-                            gst={gst}
-                        />
+                        {jobCardInvoice ? (
+                            <JobCardInvoiceFields
+                                form={form}
+                                setForm={setForm}
+                                errors={errors}
+                                showErrors={showErrors}
+                                todayStr={todayStr}
+                                issues={issues}
+                                parts={parts}
+                                idPrefix="resubmit-invoice"
+                            />
+                        ) : (
+                            <InvoiceDetailsFields
+                                form={form}
+                                setForm={setForm}
+                                errors={errors}
+                                showErrors={showErrors}
+                                todayStr={todayStr}
+                                dateLabel={purchase ? 'Invoice Date' : 'Date of Activity'}
+                                gst={gst}
+                            />
+                        )}
 
                         {/* ── Note ── */}
                         <div>
