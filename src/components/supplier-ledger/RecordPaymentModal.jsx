@@ -5,7 +5,7 @@ import { PAYMENT_METHODS, BANK_OPTIONS } from '../../constants/outsourceInvoices
 import { paiseToInput, toPaise } from '../../utils/settlement'
 import { todayLocal } from '../../utils/datetime'
 import { invoiceOwner } from '../../utils/supplierLedger'
-import { computePayment, advanceDefault, invoiceDefault, paymentPayload, emptyPaymentForm, rupees } from '../../utils/paymentChoices'
+import { computePayment, advanceDefault, invoiceDefault, paymentPayload, emptyPaymentForm, isReconciliation, rupees } from '../../utils/paymentChoices'
 import { fmtMoney, fmtDate } from '../outsource-invoices/format'
 import { supplierLabel } from '../../utils/codeLabels'
 
@@ -20,6 +20,10 @@ import { supplierLabel } from '../../utils/codeLabels'
  * invoices. When advances cover the invoices, nothing is paid out and no method, bank or
  * UTR is asked: an "Advance adjusted" entry. The arithmetic is paymentChoices.js; the
  * database function behind `onSubmit` makes the binding checks.
+ *
+ * A reconciliation entry is ticked here too (MAIN-209): one the company owes sits with
+ * the invoices and is paid like one; one in the company's favour sits with the advances
+ * and is used like one.
  *
  * side: 'supplier' | 'person'. choices: the useSupplierPaymentChoices /
  * useAdvanceRepaymentChoices query. onSubmit(paymentPayload) — the caller maps `paid` /
@@ -127,7 +131,10 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
                     <section className="space-y-2">
                         <div>
                             <h4 className="text-sm font-semibold text-gray-800">{words.invoicesHeading}</h4>
-                            <p className="text-xs text-gray-500">{words.invoicesNote}</p>
+                            <p className="text-xs text-gray-500">
+                                {words.invoicesNote}
+                                {r.invoiceRows.some(isReconciliation) && ' A reconciliation difference the company owes is listed here too, and is paid the same way.'}
+                            </p>
                         </div>
                         {choices.isLoading ? (
                             <p className="text-sm text-gray-500">Loading…</p>
@@ -140,14 +147,14 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
                                 <ChoiceRow
                                     key={row.invoice_id}
                                     row={row}
-                                    title={<InvoiceTitle row={row} />}
-                                    sub={invoiceSub(row, withTds)}
+                                    title={isReconciliation(row) ? reconciliationTitle(row) : <InvoiceTitle row={row} />}
+                                    sub={isReconciliation(row) ? reconciliationSub(row, withTds ? 'paid' : 'repaid', `due ${fmtDate(row.due_date)}`) : invoiceSub(row, withTds)}
                                     chip={<RunChip row={row} />}
                                     figureLabel={withTds ? 'Still due' : 'Still to repay'}
                                     figure={rupees(row.due)}
                                     onToggle={() => toggleInvoice(row)}
                                     onAmount={v => setForm(f => ({ ...f, sel: { ...f.sel, [row.invoice_id]: v } }))}
-                                    ariaLabel={`Amount for ${invoiceOwner(asLine(row))?.label ?? row.invoice_no}`}
+                                    ariaLabel={`Amount for ${isReconciliation(row) ? reconciliationTitle(row) : invoiceOwner(asLine(row))?.label ?? row.invoice_no}`}
                                 />
                             ))
                         )}
@@ -157,19 +164,24 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
                         <section className="space-y-2">
                             <div>
                                 <h4 className="text-sm font-semibold text-gray-800">{words.advancesHeading}</h4>
-                                <p className="text-xs text-gray-500">{words.advancesNote}</p>
+                                <p className="text-xs text-gray-500">
+                                    {words.advancesNote}
+                                    {r.advanceRows.some(isReconciliation) && " A reconciliation difference in the company's favour is listed here too, and is used the same way."}
+                                </p>
                             </div>
                             {r.advanceRows.map(row => (
                                 <ChoiceRow
                                     key={row.id}
                                     row={row}
-                                    title={`${words.advanceWord} · ${fmtDate(row.paid_on)}`}
-                                    sub={[rupees(row.total), row.payment_method, row.utr && `UTR ${row.utr}`, Number(row.used) > 0 && `${fmtMoney(row.used)} already used`].filter(Boolean).join(' · ')}
+                                    title={isReconciliation(row) ? reconciliationTitle(row) : `${words.advanceWord} · ${fmtDate(row.paid_on)}`}
+                                    sub={isReconciliation(row)
+                                        ? reconciliationSub({ ...row, payable: paiseToInput(row.total), paid: row.used }, 'used', "in the company's favour")
+                                        : [rupees(row.total), row.payment_method, row.utr && `UTR ${row.utr}`, Number(row.used) > 0 && `${fmtMoney(row.used)} already used`].filter(Boolean).join(' · ')}
                                     figureLabel="Not yet used"
                                     figure={rupees(row.left)}
                                     onToggle={() => toggleAdvance(row)}
                                     onAmount={v => setForm(f => ({ ...f, adv: { ...f.adv, [row.id]: v } }))}
-                                    ariaLabel={`Amount of the ${fmtDate(row.paid_on)} advance to use`}
+                                    ariaLabel={isReconciliation(row) ? `Amount of the ${reconciliationTitle(row)} to use` : `Amount of the ${fmtDate(row.paid_on)} advance to use`}
                                 />
                             ))}
                         </section>
@@ -305,6 +317,22 @@ const asLine = row => ({
 function InvoiceTitle({ row }) {
     const owner = invoiceOwner(asLine(row))
     return <>{owner?.label ?? 'Invoice'}<span className="font-normal text-gray-500"> · Inv {row.invoice_no || '—'}</span></>
+}
+
+const RECONCILED_AGAINST = { Tally: 'Tally', 'Vendor statement': "the vendor's statement", "Person's statement": "the person's statement" }
+
+/** A reconciliation entry among the choices (MAIN-209): "Reconciliation of 07 Dec 2026". */
+const reconciliationTitle = row => `Reconciliation of ${fmtDate(row.as_of)}`
+
+/** "₹20,000.00 against Tally · Opening balance · ₹12,000.00 already paid · due 07 Dec 2026" */
+function reconciliationSub(row, doneWord, tail) {
+    const done = toPaise(row.paid)
+    return [
+        `${fmtMoney(row.payable)} against ${RECONCILED_AGAINST[row.confirmed_against] ?? 'a statement'}`,
+        row.reason,
+        done > 0 && `${rupees(done)} already ${doneWord}`,
+        tail,
+    ].filter(Boolean).join(' · ')
 }
 
 function invoiceSub(row, withTds) {

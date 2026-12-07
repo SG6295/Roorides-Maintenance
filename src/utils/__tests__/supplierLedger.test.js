@@ -211,3 +211,39 @@ describe("reconciling a person's balance (MAIN-179)", () => {
         expect(balanceWords(-100, labels)).toBe('Manjunath holds company money')
     })
 })
+
+describe('paying or using a reconciliation entry (MAIN-209)', () => {
+    const base = { as_of: '2026-12-07', confirmed_against: 'Tally', system_balance: '0.00', reason: 'Opening balance', created_by: 'Vijay' }
+
+    it('reads an owed entry like an invoice, with the payments that paid it', () => {
+        const owed = { ...base, confirmed_balance: '20000.00', payable: 20000, paid: 0, still_due: 20000, paid_in: [] }
+        expect(describeLine({ kind: 'adjustment', amount: 20000, detail: owed }).status).toBe('Unpaid')
+        const part = { ...owed, paid: 12000, still_due: 8000, paid_in: [{ paid_on: '2026-12-08', amount: 12000, adjustment_only: false }] }
+        expect(describeLine({ kind: 'adjustment', amount: 20000, detail: part }).status)
+            .toBe('Part paid ₹12,000.00 of ₹20,000.00 — payment of 08 Dec 2026 ₹12,000.00')
+        expect(describeAdvanceLine({ kind: 'adjustment', amount: 20000, detail: { ...part, paid: 20000, still_due: 0 } }).status)
+            .toBe('Repaid — repayment of 08 Dec 2026 ₹12,000.00')
+    })
+
+    it("reads an entry in the company's favour like an advance paid ahead", () => {
+        const credit = { ...base, confirmed_balance: '-5000.00', used: 0, left: 5000, used_in: [] }
+        expect(describeLine({ kind: 'adjustment', amount: -5000, detail: credit }).status).toBe('₹5,000.00 not yet adjusted')
+        const used = { ...credit, used: 5000, left: 0, used_in: [{ paid_on: '2026-12-08', amount: 5000, adjustment_only: true }] }
+        expect(describeAdvanceLine({ kind: 'adjustment', amount: -5000, detail: used }).status)
+            .toBe('Fully adjusted — Advance adjusted entry of 08 Dec 2026 ₹5,000.00')
+    })
+
+    it('gives a reversed entry no status', () => {
+        expect(describeLine({ kind: 'reversed', amount: 20000, detail: { ...base, confirmed_balance: '20000.00' } }).status).toBeUndefined()
+    })
+
+    it('names the reconciliation entries a payment paid and used', () => {
+        const detail = {
+            paid_on: '2026-12-08', amount_paid: 3000, tds_amount: 0, payment_method: 'NEFT', bank: 'Kotak Mahindra',
+            paid_against: [{ job_card_number: 3412, amount: 6000 }, { adjustment_id: 'a1', as_of: '2026-12-07', amount: 2000 }],
+            advances_used: [{ adjustment_id: 'a2', as_of: '2026-12-01', amount: 5000 }],
+        }
+        expect(describeLine({ kind: 'payment', amount: -3000, detail }).status)
+            .toBe('Against Job card #3412 ₹6,000.00 · Reconciliation of 07 Dec 2026 ₹2,000.00 · reconciliation of 01 Dec 2026 ₹5,000.00 used')
+    })
+})

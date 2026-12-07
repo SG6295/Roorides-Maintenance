@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computePayment, advanceDefault, invoiceDefault, paymentPayload, emptyPaymentForm, rupees } from '../paymentChoices'
+import { computePayment, advanceDefault, invoiceDefault, paymentPayload, emptyPaymentForm, rupees, isReconciliation } from '../paymentChoices'
 
 // MAIN-178 — Record payment / Record repayment choose invoices and advances.
 const choices = {
@@ -94,5 +94,41 @@ describe('defaults', () => {
 describe('rupees', () => {
     it('groups in the Indian way', () => {
         expect(rupees(123456750)).toBe('₹12,34,567.50')
+    })
+})
+
+describe('reconciliation entries among the choices (MAIN-209)', () => {
+    const choices = {
+        invoices: [
+            { invoice_id: 'inv-1', still_due: '8000.00' },
+            { invoice_id: 'adj-owed', kind: 'adjustment', as_of: '2026-12-07', still_due: '20000.00' },
+        ],
+        advances: [{ id: 'adj-credit', kind: 'adjustment', as_of: '2026-12-01', amount: '5000.00', left: '5000.00' }],
+    }
+    const form = { ...emptyPaymentForm('2026-12-08'), method: 'Cash' }
+
+    it('pays an owed entry in part, never above what is due', () => {
+        const part = computePayment(choices, { ...form, sel: { 'adj-owed': '12000' } }, { withTds: true })
+        expect(part.paid).toBe(1200000)
+        expect(part.errors).toEqual({})
+        const over = computePayment(choices, { ...form, sel: { 'adj-owed': '20000.01' } }, { withTds: true })
+        expect(over.invoiceRows[1].error).toContain('Only ₹20,000.00 is due')
+        const zero = computePayment(choices, { ...form, sel: { 'adj-owed': '0' } }, { withTds: true })
+        expect(zero.invoiceRows[1].error).toBe('Enter an amount, or untick this reconciliation entry')
+    })
+
+    it("uses an entry in the company's favour against an invoice: 8,000 − 5,000 = 3,000", () => {
+        const r = computePayment(choices, { ...form, sel: { 'inv-1': '8000' }, adv: { 'adj-credit': '5000' } }, { withTds: true })
+        expect(r.paid).toBe(300000)
+        expect(r.errors).toEqual({})
+        expect(advanceDefault(computePayment(choices, { ...form, sel: { 'inv-1': '8000' } }, { withTds: true }), 'adj-credit')).toBe(500000)
+        const payload = paymentPayload(r, { ...form, sel: { 'inv-1': '8000' }, adv: { 'adj-credit': '5000' } })
+        expect(payload.invoices).toEqual([{ invoice_id: 'inv-1', amount: '8000.00' }])
+        expect(payload.advances_used).toEqual([{ id: 'adj-credit', amount: '5000.00' }])
+    })
+
+    it('tells a reconciliation entry from an invoice or an advance', () => {
+        expect(isReconciliation(choices.invoices[1])).toBe(true)
+        expect(isReconciliation(choices.invoices[0])).toBe(false)
     })
 })
