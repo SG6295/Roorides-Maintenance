@@ -4356,6 +4356,207 @@ $$;
 ALTER FUNCTION public.get_outsource_invoice_history(p_invoice_id uuid) OWNER TO postgres;
 
 --
+-- Name: get_part_history(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_part_history(p_query jsonb) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_part_id uuid := (p_query ->> 'part_id')::uuid;
+    v_result  jsonb;
+BEGIN
+    IF NOT (public.is_maintenance_exec() OR public.is_finance()) THEN
+        RAISE EXCEPTION 'Only finance and maintenance executives can see a part''s history.' USING ERRCODE = '42501';
+    END IF;
+    IF v_part_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.parts WHERE id = v_part_id) THEN
+        RAISE EXCEPTION 'Unknown part.' USING ERRCODE = '22023';
+    END IF;
+
+    WITH ev AS (
+        -- Opening stock: what never came in on a recorded purchase (MAIN-158).
+        SELECT '-infinity'::timestamptz AS at, 0 AS seq, o.created_at AS recorded, o.id,
+               'opening'::text AS kind, NULL::date AS day,
+               o.quantity::numeric AS qty_in, 0::numeric AS qty_out,
+               o.unit_cost::numeric AS unit_cost,
+               jsonb_build_object('company', o.company) AS detail
+        FROM   public.opening_stock_lots o
+        WHERE  o.part_id = v_part_id
+
+        UNION ALL
+        -- Purchases and refurbishments. PI-176/180/183/185 were moves from Bannerghatta
+        -- recorded as ₹1 purchases before stock transfers existed: shown as a move.
+        SELECT pi.invoice_date::timestamp AT TIME ZONE 'Asia/Kolkata', 1,
+               pi.created_at AT TIME ZONE 'UTC', pii.id,
+               CASE WHEN mv.is_move THEN 'move' ELSE 'purchase' END,
+               pi.invoice_date,
+               pii.quantity::numeric,
+               CASE WHEN mv.is_move THEN pii.quantity::numeric ELSE 0 END,
+               CASE WHEN mv.is_move OR pii.quantity = 0 THEN NULL
+                    ELSE ((pii.quantity * pii.unit_price - coalesce(pii.discount_amount, 0))
+                          * (1 + coalesce(pii.gst_rate, 0) / 100.0)) / pii.quantity END,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'company',            pi.billed_to,
+                   'workshop',           wl.name,
+                   'from_workshop',      CASE WHEN mv.is_move THEN 'Bannerghatta' END,
+                   'purchase_number',    pi.purchase_number,
+                   'purchase_kind',      pi.kind,
+                   'invoice_number',     pi.invoice_number,
+                   'supplier_id',        CASE WHEN NOT mv.is_move THEN pi.supplier_id END,
+                   'supplier_number',    CASE WHEN NOT mv.is_move THEN s.supplier_number END,
+                   'supplier_name',      CASE WHEN NOT mv.is_move THEN pi.supplier_name END,
+                   'unit_price',         CASE WHEN NOT mv.is_move THEN pii.unit_price END,
+                   'gst_rate',           CASE WHEN NOT mv.is_move THEN pii.gst_rate END,
+                   'discount_amount',    CASE WHEN NOT mv.is_move THEN pii.discount_amount END))
+        FROM   public.purchase_invoice_items pii
+        JOIN   public.purchase_invoices pi         ON pi.id = pii.invoice_id
+        CROSS JOIN LATERAL (SELECT public.is_workshop_move_invoice(pi.purchase_number) AS is_move) mv
+        LEFT JOIN public.workshop_locations wl     ON wl.id = pi.location_id
+        LEFT JOIN public.suppliers s               ON s.id  = pi.supplier_id
+        WHERE  pii.part_id = v_part_id
+
+        UNION ALL
+        -- Spares on in-house job cards. Cost = what the job card's value uses.
+        SELECT ip.added_at AT TIME ZONE 'UTC', 2, ip.added_at AT TIME ZONE 'UTC', ip.id,
+               'used', ((ip.added_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date,
+               0, ip.quantity_used::numeric,
+               public.spare_cost_amount(ip.id) / nullif(ip.quantity_used, 0),
+               jsonb_strip_nulls(jsonb_build_object(
+                   'company',           coalesce(t.from_company,
+                                                 (SELECT k FROM jsonb_object_keys(ip.stock_draws) k
+                                                  ORDER BY (k = public.job_card_stock_company(jc.id)) DESC LIMIT 1),
+                                                 'nvs_travels'),
+                   'workshop',          wl.name,
+                   'job_card_number',   jc.job_card_number,
+                   'vehicle_number',    jc.vehicle_number,
+                   'issue_category',    i.category::text,
+                   'issue_description', i.description,
+                   'transfer_from',     t.from_company,
+                   'transfer_to',       t.to_company,
+                   'transfer_quantity', t.quantity))
+        FROM   public.issue_parts ip
+        JOIN   public.issues i                     ON i.id  = ip.issue_id
+        JOIN   public.job_cards jc                 ON jc.id = i.job_card_id
+        LEFT JOIN public.workshop_locations wl     ON wl.id = jc.location_id
+        LEFT JOIN public.spare_transfers t         ON t.issue_part_id = ip.id AND t.status = 'Active'
+        WHERE  ip.part_id = v_part_id
+          AND  (ip.stock_draws <> '{}'::jsonb OR jc.type::text = 'InHouse')
+
+        UNION ALL
+        -- A spare since removed: its use, as it stood when it was removed …
+        SELECT coalesce(r.added_at, r.removed_at), 2, coalesce(r.added_at, r.removed_at), r.issue_part_id,
+               'used', (coalesce(r.added_at, r.removed_at) AT TIME ZONE 'Asia/Kolkata')::date,
+               0, r.quantity,
+               r.cost / nullif(r.quantity, 0),
+               jsonb_strip_nulls(jsonb_build_object(
+                   'company',           coalesce(r.transfer_from,
+                                                 (SELECT k FROM jsonb_object_keys(r.stock_draws) k LIMIT 1), 'nvs_travels'),
+                   'workshop',          r.workshop_name,
+                   'job_card_number',   r.job_card_number,
+                   'vehicle_number',    r.vehicle_number,
+                   'issue_category',    r.issue_category,
+                   'issue_description', r.issue_description,
+                   'transfer_from',     r.transfer_from,
+                   'transfer_to',       r.transfer_to,
+                   'transfer_quantity', r.transfer_quantity,
+                   'removed',           true))
+        FROM   public.spare_removals r
+        WHERE  r.part_id = v_part_id
+
+        UNION ALL
+        -- … and its return to stock.
+        SELECT r.removed_at, 3, r.removed_at, r.id,
+               'returned', (r.removed_at AT TIME ZONE 'Asia/Kolkata')::date,
+               r.quantity, 0,
+               r.cost / nullif(r.quantity, 0),
+               jsonb_strip_nulls(jsonb_build_object(
+                   'company',           coalesce(r.transfer_from,
+                                                 (SELECT k FROM jsonb_object_keys(r.stock_draws) k LIMIT 1), 'nvs_travels'),
+                   'workshop',          r.workshop_name,
+                   'job_card_number',   r.job_card_number,
+                   'vehicle_number',    r.vehicle_number,
+                   'transfer_from',     r.transfer_from,
+                   'transfer_to',       r.transfer_to,
+                   'transfer_quantity', r.transfer_quantity,
+                   'removed_by_name',   r.removed_by_name))
+        FROM   public.spare_removals r
+        WHERE  r.part_id = v_part_id
+
+        UNION ALL
+        -- Moves between workshops: the same quantity in and out.
+        SELECT st.transferred_at AT TIME ZONE 'UTC', 4, st.transferred_at AT TIME ZONE 'UTC', sti.id,
+               'move', ((st.transferred_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date,
+               sti.quantity::numeric, sti.quantity::numeric, NULL::numeric,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'company',       sti.company,
+                   'from_workshop', wf.name,
+                   'workshop',      wt.name,
+                   'notes',         st.notes))
+        FROM   public.stock_transfer_items sti
+        JOIN   public.stock_transfers st           ON st.id = sti.transfer_id
+        LEFT JOIN public.workshop_locations wf     ON wf.id = st.from_location_id
+        LEFT JOIN public.workshop_locations wt     ON wt.id = st.to_location_id
+        WHERE  sti.part_id = v_part_id
+
+        UNION ALL
+        -- Completed stock-audit differences. A loss costs what its lots cost; stock found
+        -- takes the cost its lot was given.
+        SELECT a.completed_at AT TIME ZONE 'UTC', 5, a.completed_at AT TIME ZONE 'UTC', it.id,
+               'audit', ((a.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date,
+               greatest(it.applied_delta, 0)::numeric, greatest(-it.applied_delta, 0)::numeric,
+               CASE WHEN it.applied_delta < 0
+                    THEN (SELECT sum(d.amount) / nullif(sum(d.quantity), 0)
+                          FROM public.stock_cost_draws d
+                          WHERE d.audit_item_id = it.id AND d.unit_cost IS NOT NULL)
+                    ELSE coalesce((SELECT max(d.unit_cost) FROM public.stock_cost_draws d
+                                   WHERE d.found_audit_item_id = it.id),
+                                  public.part_latest_unit_cost(v_part_id)) END,
+               jsonb_strip_nulls(jsonb_build_object(
+                   'company',      it.company,
+                   'workshop',     wl.name,
+                   'audit_id',     a.id,
+                   'audit_number', a.audit_number,
+                   'reasons',      (SELECT jsonb_agg(jsonb_build_object(
+                                               'quantity', r.quantity, 'reason', r.reason, 'notes', r.notes)
+                                           ORDER BY r.sort_order)
+                                    FROM public.stock_audit_item_reasons r WHERE r.audit_item_id = it.id)))
+        FROM   public.stock_audit_items it
+        JOIN   public.stock_audits a               ON a.id = it.audit_id
+        LEFT JOIN public.workshop_locations wl     ON wl.id = a.location_id
+        WHERE  it.part_id = v_part_id AND a.status = 'completed' AND it.applied_delta <> 0
+    ),
+    run AS (
+        SELECT ev.*,
+               row_number() OVER w AS n,
+               sum(ev.qty_in - ev.qty_out) OVER w AS stock_after
+        FROM   ev
+        WINDOW w AS (ORDER BY ev.at, ev.seq, ev.recorded, ev.id ROWS UNBOUNDED PRECEDING)
+    )
+    SELECT jsonb_build_object(
+        'stock_now', coalesce((SELECT sum(quantity) FROM public.part_stock WHERE part_id = v_part_id), 0),
+        'rows', coalesce(jsonb_agg(jsonb_build_object(
+                    'id',          run.kind || ':' || run.id,
+                    'n',           run.n,
+                    'kind',        run.kind,
+                    'day',         run.day,
+                    'at',          CASE WHEN run.kind <> 'opening' THEN run.at END,
+                    'qty_in',      run.qty_in,
+                    'qty_out',     run.qty_out,
+                    'unit_cost',   round(run.unit_cost, 4),
+                    'stock_after', run.stock_after) || run.detail
+                 ORDER BY run.n), '[]'::jsonb))
+    INTO   v_result
+    FROM   run;
+
+    RETURN v_result;
+END;
+$$;
+
+
+ALTER FUNCTION public.get_part_history(p_query jsonb) OWNER TO postgres;
+
+--
 -- Name: get_supplier_balances(text, uuid); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -8561,6 +8762,69 @@ $$;
 
 
 ALTER FUNCTION public.record_scrap_writeoff(p_header jsonb, p_items jsonb) OWNER TO postgres;
+
+--
+-- Name: record_spare_removal(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.record_spare_removal() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_card     record;
+    v_transfer record;
+    v_draws    jsonb;
+BEGIN
+    SELECT jc.id AS job_card_id, jc.job_card_number, jc.vehicle_number, jc.type::text AS type,
+           jc.location_id, wl.name AS workshop_name,
+           i.category::text AS category, i.description
+    INTO   v_card
+    FROM   public.issues i
+    LEFT JOIN public.job_cards jc          ON jc.id = i.job_card_id
+    LEFT JOIN public.workshop_locations wl ON wl.id = jc.location_id
+    WHERE  i.id = OLD.issue_id;
+
+    -- The same test restore_part_to_inventory uses: only a removal that puts stock back
+    -- is recorded. An outsourced card's spare never touched stock.
+    IF v_card.location_id IS NULL THEN
+        RETURN OLD;
+    END IF;
+    IF OLD.stock_draws <> '{}'::jsonb THEN
+        v_draws := OLD.stock_draws;
+    ELSIF v_card.type = 'Outsource' THEN
+        RETURN OLD;
+    ELSE
+        -- From before MAIN-157, when all stock was NVS Travels.
+        v_draws := jsonb_build_object('nvs_travels', OLD.quantity_used);
+    END IF;
+
+    -- Runs before trg_reverse_spare_transfer (trigger names fire in alphabetical order),
+    -- so the transfer is still Active here.
+    SELECT t.from_company, t.to_company, t.quantity
+    INTO   v_transfer
+    FROM   public.spare_transfers t
+    WHERE  t.issue_part_id = OLD.id AND t.status = 'Active';
+
+    INSERT INTO public.spare_removals (
+        issue_part_id, part_id, issue_id, job_card_id, job_card_number, vehicle_number,
+        issue_category, issue_description, location_id, workshop_name,
+        quantity, stock_draws, cost, transfer_from, transfer_to, transfer_quantity,
+        added_at, added_by, removed_by, removed_by_name)
+    VALUES (
+        OLD.id, OLD.part_id, OLD.issue_id, v_card.job_card_id, v_card.job_card_number, v_card.vehicle_number,
+        v_card.category, v_card.description, v_card.location_id, v_card.workshop_name,
+        OLD.quantity_used, v_draws, public.spare_cost_amount(OLD.id),
+        v_transfer.from_company, v_transfer.to_company, v_transfer.quantity,
+        OLD.added_at AT TIME ZONE 'UTC', OLD.added_by, auth.uid(),
+        coalesce((SELECT name FROM public.users WHERE id = auth.uid()), 'System'));
+
+    RETURN OLD;
+END;
+$$;
+
+
+ALTER FUNCTION public.record_spare_removal() OWNER TO postgres;
 
 --
 -- Name: record_supplier_payment(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
@@ -17324,6 +17588,39 @@ COMMENT ON COLUMN public.sla_versions.weekly_offs IS 'Days of the week that are 
 
 
 --
+-- Name: spare_removals; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.spare_removals (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    issue_part_id uuid NOT NULL,
+    part_id uuid NOT NULL,
+    issue_id uuid,
+    job_card_id uuid,
+    job_card_number integer,
+    vehicle_number text,
+    issue_category text,
+    issue_description text,
+    location_id uuid,
+    workshop_name text,
+    quantity numeric(12,2) NOT NULL,
+    stock_draws jsonb DEFAULT '{}'::jsonb NOT NULL,
+    cost numeric(14,2),
+    transfer_from text,
+    transfer_to text,
+    transfer_quantity numeric(12,2),
+    added_at timestamp with time zone,
+    added_by uuid,
+    removed_at timestamp with time zone DEFAULT now() NOT NULL,
+    removed_by uuid,
+    removed_by_name text,
+    CONSTRAINT spare_removals_quantity_check CHECK ((quantity > (0)::numeric))
+);
+
+
+ALTER TABLE public.spare_removals OWNER TO postgres;
+
+--
 -- Name: spare_transfers; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -19118,6 +19415,14 @@ ALTER TABLE ONLY public.sla_versions
 
 
 --
+-- Name: spare_removals spare_removals_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.spare_removals
+    ADD CONSTRAINT spare_removals_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: spare_transfers spare_transfers_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -20507,6 +20812,13 @@ CREATE INDEX site_workshops_location_id_idx ON public.site_workshops USING btree
 
 
 --
+-- Name: spare_removals_part_id_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX spare_removals_part_id_idx ON public.spare_removals USING btree (part_id, removed_at DESC);
+
+
+--
 -- Name: spare_transfers_from_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -21134,6 +21446,13 @@ CREATE TRIGGER trg_guard_vehicle_company BEFORE INSERT OR UPDATE OF company ON p
 --
 
 CREATE TRIGGER trg_issue_sla_dynamic BEFORE INSERT OR UPDATE ON public.issues FOR EACH ROW EXECUTE FUNCTION public.calculate_issue_sla_dynamic();
+
+
+--
+-- Name: issue_parts trg_record_spare_removal; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_record_spare_removal BEFORE DELETE ON public.issue_parts FOR EACH ROW EXECUTE FUNCTION public.record_spare_removal();
 
 
 --
@@ -22262,6 +22581,14 @@ ALTER TABLE ONLY public.sla_version_turnaround
 
 
 --
+-- Name: spare_removals spare_removals_part_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.spare_removals
+    ADD CONSTRAINT spare_removals_part_id_fkey FOREIGN KEY (part_id) REFERENCES public.parts(id);
+
+
+--
 -- Name: spare_transfers spare_transfers_part_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -22995,6 +23322,13 @@ CREATE POLICY "Exec and finance view scrap transfers" ON public.scrap_transfers 
 --
 
 CREATE POLICY "Exec and finance view scrap_refurbishments" ON public.scrap_refurbishments FOR SELECT TO authenticated USING ((public.is_maintenance_exec() OR public.is_finance()));
+
+
+--
+-- Name: spare_removals Exec and finance view spare removals; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY "Exec and finance view spare removals" ON public.spare_removals FOR SELECT USING ((public.is_maintenance_exec() OR public.is_finance()));
 
 
 --
@@ -23919,6 +24253,12 @@ ALTER TABLE public.sla_version_turnaround ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE public.sla_versions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: spare_removals; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.spare_removals ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: spare_transfers; Type: ROW SECURITY; Schema: public; Owner: postgres
@@ -25366,6 +25706,15 @@ GRANT ALL ON FUNCTION public.get_outsource_invoice_history(p_invoice_id uuid) TO
 
 
 --
+-- Name: FUNCTION get_part_history(p_query jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.get_part_history(p_query jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_part_history(p_query jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.get_part_history(p_query jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION get_supplier_balances(p_company text, p_supplier_id uuid); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -26199,6 +26548,14 @@ GRANT ALL ON FUNCTION public.record_scrap_disposal(p_header jsonb, p_items jsonb
 GRANT ALL ON FUNCTION public.record_scrap_writeoff(p_header jsonb, p_items jsonb) TO anon;
 GRANT ALL ON FUNCTION public.record_scrap_writeoff(p_header jsonb, p_items jsonb) TO authenticated;
 GRANT ALL ON FUNCTION public.record_scrap_writeoff(p_header jsonb, p_items jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION record_spare_removal(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.record_spare_removal() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.record_spare_removal() TO service_role;
 
 
 --
@@ -27674,6 +28031,15 @@ GRANT ALL ON TABLE public.sla_version_turnaround TO service_role;
 GRANT ALL ON TABLE public.sla_versions TO anon;
 GRANT ALL ON TABLE public.sla_versions TO authenticated;
 GRANT ALL ON TABLE public.sla_versions TO service_role;
+
+
+--
+-- Name: TABLE spare_removals; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.spare_removals TO anon;
+GRANT ALL ON TABLE public.spare_removals TO authenticated;
+GRANT ALL ON TABLE public.spare_removals TO service_role;
 
 
 --

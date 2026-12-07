@@ -2227,6 +2227,90 @@ export type Database = {
         }
         Relationships: []
       }
+      spare_removals: {
+        Row: {
+          added_at: string | null
+          added_by: string | null
+          cost: number | null
+          id: string
+          issue_category: string | null
+          issue_description: string | null
+          issue_id: string | null
+          issue_part_id: string
+          job_card_id: string | null
+          job_card_number: number | null
+          location_id: string | null
+          part_id: string
+          quantity: number
+          removed_at: string
+          removed_by: string | null
+          removed_by_name: string | null
+          stock_draws: NonNullable<Json>
+          transfer_from: string | null
+          transfer_quantity: number | null
+          transfer_to: string | null
+          vehicle_number: string | null
+          workshop_name: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          added_at?: string | null
+          added_by?: string | null
+          cost?: number | null
+          id?: string
+          issue_category?: string | null
+          issue_description?: string | null
+          issue_id?: string | null
+          issue_part_id: string
+          job_card_id?: string | null
+          job_card_number?: number | null
+          location_id?: string | null
+          part_id: string
+          quantity: number
+          removed_at?: string
+          removed_by?: string | null
+          removed_by_name?: string | null
+          stock_draws?: NonNullable<Json>
+          transfer_from?: string | null
+          transfer_quantity?: number | null
+          transfer_to?: string | null
+          vehicle_number?: string | null
+          workshop_name?: string | null
+        }
+        Update: {
+          added_at?: string | null
+          added_by?: string | null
+          cost?: number | null
+          id?: string
+          issue_category?: string | null
+          issue_description?: string | null
+          issue_id?: string | null
+          issue_part_id?: string
+          job_card_id?: string | null
+          job_card_number?: number | null
+          location_id?: string | null
+          part_id?: string
+          quantity?: number
+          removed_at?: string
+          removed_by?: string | null
+          removed_by_name?: string | null
+          stock_draws?: NonNullable<Json>
+          transfer_from?: string | null
+          transfer_quantity?: number | null
+          transfer_to?: string | null
+          vehicle_number?: string | null
+          workshop_name?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "spare_removals_part_id_fkey"
+            columns: ["part_id"]
+            isOneToOne: false
+            referencedRelation: "parts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       spare_transfers: {
         Row: {
           amount: number
@@ -3904,6 +3988,7 @@ export type Database = {
           source: string
         }[]
       }
+      get_part_history: { Args: { p_query: Json }; Returns: Json }
       get_supplier_balances: {
         Args: { p_company: string; p_supplier_id?: string }
         Returns: {
