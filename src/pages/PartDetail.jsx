@@ -23,8 +23,9 @@ import { companyShortLabel } from '../constants/vehicleCompanies'
  * The Part page (MAIN-177), at /parts/PRT-57: the part's Main picture, name, unit, Part No.
  * and stock per workshop and company, then its pictures — in use and not in use — and
  * Picture history. Execs and super_admins change pictures; finance views.
- * The History tab (MAIN-197, `?tab=history`) shows the price over time and every purchase
- * and use of the part; each tab starts from a clean address, so neither inherits the
+ * The History tab (MAIN-197) opens first and shows the price over time and every purchase
+ * and use of the part; Pictures is `?tab=pictures`. Each tab starts from a clean address,
+ * so neither inherits the
  * other's page or filters.
  */
 export default function PartDetail() {
@@ -33,7 +34,8 @@ export default function PartDetail() {
     const canEdit = ['maintenance_exec', 'super_admin'].includes(userProfile?.role)
     const { data: part, isLoading, error } = usePartByCode(partCode)
     const [params] = useSearchParams()
-    const tab = params.get('tab') === 'history' ? 'history' : 'pictures'
+    // History opens first (user decision 2026-12-07); Pictures is `?tab=pictures`.
+    const tab = params.get('tab') === 'pictures' ? 'pictures' : 'history'
 
     const crumbs = label => [{ label: 'Parts Catalog', href: '/inventory' }, { label }]
 
@@ -63,7 +65,7 @@ export default function PartDetail() {
             <div className={`${tab === 'history' ? 'max-w-7xl' : 'max-w-6xl'} mx-auto px-4 py-6 space-y-5`}>
                 <PartHeader part={part} />
                 <div className="border-b border-gray-200 flex gap-6" role="tablist">
-                    {[['pictures', 'Pictures', '.'], ['history', 'History', '?tab=history']].map(([key, label, to]) => (
+                    {[['history', 'History', '.'], ['pictures', 'Pictures', '?tab=pictures']].map(([key, label, to]) => (
                         <Link key={key} to={to} role="tab" aria-selected={tab === key}
                             className={`inline-block px-1 pb-2 text-sm border-b-2 -mb-px ${tab === key
                                 ? 'font-semibold text-blue-600 border-blue-600'

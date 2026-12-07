@@ -116,7 +116,7 @@ export default function PartPictureViewer({ part, onClose, showPartLink = true, 
                             {current ? `Added by ${current.added_by_name ?? 'Unknown'} · ${formatDate(current.added_at)}` : ''}
                         </span>
                         {showPartLink && (
-                            <Link to={partPath(part.part_code)} target="_blank" rel="noopener" className="text-sm font-medium text-blue-600 hover:text-blue-800">
+                            <Link to={`${partPath(part.part_code)}?tab=pictures`} target="_blank" rel="noopener" className="text-sm font-medium text-blue-600 hover:text-blue-800">
                                 Open Part page →
                             </Link>
                         )}
