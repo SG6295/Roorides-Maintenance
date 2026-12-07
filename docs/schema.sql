@@ -3175,6 +3175,9 @@ BEGIN
     END IF;
 
     -- MAIN-166: a job card or multi-vehicle invoice goes back to finance with its GST.
+    IF v_inv.job_card_id IS NOT NULL AND v_inv.invoice_lines IS NULL AND v_inv.gst_breakdown IS NULL THEN
+        RAISE EXCEPTION 'Add the invoice lines to resubmit.';
+    END IF;
     IF v_inv.purchase_invoice_id IS NULL AND v_inv.gst_breakdown IS NULL THEN
         RAISE EXCEPTION 'Add the GST breakdown to resubmit.';
     END IF;
@@ -3790,7 +3793,7 @@ BEGIN
         THEN
             RAISE EXCEPTION '%', json_build_object(
                 'error_code',    'INVOICE_DETAILS_INCOMPLETE',
-                'error_message', 'Invoice details are incomplete. Please fill in all required fields, including the GST breakdown, before finalizing.',
+                'error_message', 'Invoice details are incomplete. Please fill in all required fields, including the invoice lines, before finalizing.',
                 'details',       null
             )::text;
         END IF;
@@ -4884,9 +4887,16 @@ CREATE FUNCTION public.guard_invoice_gst_breakdown() RETURNS trigger
     AS $$
 DECLARE
     v_problem text;
+    v_lines   jsonb;
+    v_bad     integer;
 BEGIN
     IF auth.uid() IS NULL THEN
         RETURN NEW;
+    END IF;
+
+    IF NEW.job_card_id IS NULL AND (NEW.invoice_lines IS NOT NULL OR NEW.round_off <> 0) THEN
+        RAISE EXCEPTION 'Only a job card invoice has invoice lines and a Round off.'
+            USING HINT = 'INVOICE_LINES';
     END IF;
 
     IF NEW.purchase_invoice_id IS NOT NULL THEN
@@ -4897,6 +4907,86 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    -- ── A job card invoice with lines (MAIN-214) ────────────────────────────────
+    IF NEW.invoice_lines IS NOT NULL THEN
+        IF jsonb_typeof(NEW.invoice_lines) <> 'array' THEN
+            RAISE EXCEPTION 'Add the invoice lines.' USING HINT = 'INVOICE_LINES';
+        END IF;
+
+        -- Checked when they are written, not on finance's status and remark: a part or a
+        -- work item that has since gone must not stop finance.
+        IF TG_OP = 'INSERT'
+           OR (NEW.invoice_lines, NEW.round_off, NEW.invoice_value)
+              IS DISTINCT FROM (OLD.invoice_lines, OLD.round_off, OLD.invoice_value) THEN
+            v_problem := public.invoice_lines_problem(NEW.invoice_lines, NEW.round_off, NEW.invoice_value);
+            IF v_problem IS NOT NULL THEN
+                RAISE EXCEPTION '%', v_problem USING HINT = 'INVOICE_LINES';
+            END IF;
+
+            SELECT min(t.ord) INTO v_bad
+            FROM   jsonb_array_elements(NEW.invoice_lines) WITH ORDINALITY AS t(l, ord)
+            WHERE  t.l->>'type' = 'part'
+              AND  NOT EXISTS (SELECT 1 FROM public.parts p WHERE p.id = (t.l->>'part_id')::uuid);
+            IF v_bad IS NOT NULL THEN
+                RAISE EXCEPTION 'Line %: that part is not in the Parts Catalog.', v_bad USING HINT = 'INVOICE_LINES';
+            END IF;
+
+            SELECT min(t.ord) INTO v_bad
+            FROM   jsonb_array_elements(NEW.invoice_lines) WITH ORDINALITY AS t(l, ord)
+            WHERE  (t.l->>'issue_id') IS NOT NULL
+              AND  NOT EXISTS (SELECT 1 FROM public.issues i
+                               WHERE i.id = (t.l->>'issue_id')::uuid AND i.job_card_id = NEW.job_card_id);
+            IF v_bad IS NOT NULL THEN
+                RAISE EXCEPTION 'Line %: that work item is not on this job card.', v_bad USING HINT = 'INVOICE_LINES';
+            END IF;
+
+            -- A part line carries its part's name, code and unit as they are now, so the
+            -- invoice reads the same for people who cannot read the catalog.
+            SELECT jsonb_agg(CASE WHEN t.l->>'type' = 'part'
+                                  THEN t.l || jsonb_build_object('description', p.name, 'part_code', p.part_code, 'unit', p.unit)
+                                  ELSE t.l - 'part_code' - 'unit' END
+                             ORDER BY t.ord)
+            INTO   v_lines
+            FROM   jsonb_array_elements(NEW.invoice_lines) WITH ORDINALITY AS t(l, ord)
+            LEFT   JOIN public.parts p ON t.l->>'type' = 'part' AND p.id = (t.l->>'part_id')::uuid;
+            NEW.invoice_lines := v_lines;
+        END IF;
+
+        NEW.gst_breakdown := public.invoice_lines_gst_breakdown(NEW.invoice_lines);
+        RETURN NEW;
+    END IF;
+
+    IF NEW.round_off <> 0 THEN
+        RAISE EXCEPTION 'A Round off needs the invoice lines.' USING HINT = 'INVOICE_LINES';
+    END IF;
+
+    -- ── A job card invoice without lines: only one from before MAIN-214, its details
+    --    left alone (finance's status and remark, or its GST breakdown being added) ────
+    IF NEW.job_card_id IS NOT NULL THEN
+        IF TG_OP = 'INSERT'
+           OR OLD.invoice_lines IS NOT NULL
+           OR (NEW.invoice_no, NEW.date_of_activity, NEW.paid_by, NEW.invoice_value,
+               NEW.approved_amount, NEW.advance_amount, NEW.maintenance_payment_status)
+              IS DISTINCT FROM
+              (OLD.invoice_no, OLD.date_of_activity, OLD.paid_by, OLD.invoice_value,
+               OLD.approved_amount, OLD.advance_amount, OLD.maintenance_payment_status) THEN
+            RAISE EXCEPTION 'Add the invoice lines. They must add up to the Invoice Value.'
+                USING HINT = 'INVOICE_LINES';
+        END IF;
+
+        IF NEW.gst_breakdown IS NOT NULL THEN
+            v_problem := public.gst_breakdown_problem(NEW.gst_breakdown, NEW.invoice_value);
+            IF v_problem IS NOT NULL THEN
+                RAISE EXCEPTION '%', v_problem USING HINT = 'GST_BREAKDOWN';
+            END IF;
+        ELSIF OLD.gst_breakdown IS NOT NULL THEN
+            RAISE EXCEPTION 'Add the GST breakdown. Its rows must add up to the Invoice Value.'
+                USING HINT = 'GST_BREAKDOWN';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    -- ── A multi-vehicle invoice: its typed GST breakdown (MAIN-166) ───────────────
     IF NEW.gst_breakdown IS NOT NULL THEN
         v_problem := public.gst_breakdown_problem(NEW.gst_breakdown, NEW.invoice_value);
         IF v_problem IS NOT NULL THEN
@@ -4927,7 +5017,7 @@ ALTER FUNCTION public.guard_invoice_gst_breakdown() OWNER TO postgres;
 -- Name: FUNCTION guard_invoice_gst_breakdown(); Type: COMMENT; Schema: public; Owner: postgres
 --
 
-COMMENT ON FUNCTION public.guard_invoice_gst_breakdown() IS 'MAIN-166: a job card or multi-vehicle invoice is saved only with a valid GST breakdown; a purchase never carries one. An invoice from before MAIN-166 passes until its details change. Service-role writes pass.';
+COMMENT ON FUNCTION public.guard_invoice_gst_breakdown() IS 'MAIN-166 / MAIN-214: a job card invoice is saved only with valid invoice lines (invoice_lines_problem), from which its gst_breakdown is worked out; a multi-vehicle invoice only with a valid typed GST breakdown; a purchase never has either. A job card invoice from before MAIN-214 may keep its details and breakdown, and have a breakdown added. Service-role writes pass.';
 
 
 --
@@ -5649,6 +5739,170 @@ $$;
 ALTER FUNCTION public.has_labour_on_job_card(p_job_card_id uuid) OWNER TO postgres;
 
 --
+-- Name: invoice_lines_gst_breakdown(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.invoice_lines_gst_breakdown(p_lines jsonb) RETURNS jsonb
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT jsonb_agg(jsonb_build_object('rate', s.rate, 'before_gst', s.before_gst, 'gst', s.gst, 'incl_gst', s.incl_gst)
+                     ORDER BY s.rate DESC)
+    FROM (
+        SELECT trim_scale((l->>'gst_rate')::numeric)       AS rate,
+               sum((l->>'before_gst')::numeric)::numeric(14,2) AS before_gst,
+               sum((l->>'gst')::numeric)::numeric(14,2)        AS gst,
+               sum((l->>'total')::numeric)::numeric(14,2)      AS incl_gst
+        FROM   jsonb_array_elements(p_lines) l
+        GROUP  BY 1
+    ) s
+$$;
+
+
+ALTER FUNCTION public.invoice_lines_gst_breakdown(p_lines jsonb) OWNER TO postgres;
+
+--
+-- Name: FUNCTION invoice_lines_gst_breakdown(p_lines jsonb); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.invoice_lines_gst_breakdown(p_lines jsonb) IS 'MAIN-214: a job card invoice''s lines added up per GST rate, in gst_breakdown''s shape. guard_invoice_gst_breakdown stores it, so everything that reads gst_breakdown reads the lines'' GST.';
+
+
+--
+-- Name: invoice_lines_problem(jsonb, numeric, numeric); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.invoice_lines_problem(p_lines jsonb, p_round_off numeric, p_invoice_value numeric) RETURNS text
+    LANGUAGE plpgsql IMMUTABLE
+    SET search_path TO 'public'
+    AS $_$
+DECLARE
+    v_line     jsonb;
+    v_n        integer := 0;
+    v_qty      numeric;
+    v_rate     numeric;
+    v_discount numeric;
+    v_gst_rate numeric;
+    v_before   numeric;
+    v_gst      numeric;
+    v_total    numeric;
+    v_sum      numeric := 0;
+    v_round    numeric := coalesce(p_round_off, 0);
+    v_money    constant text := '^[0-9]{1,10}(\.[0-9]{1,2})?$';
+    v_qty_fmt  constant text := '^[0-9]{1,7}(\.[0-9]{1,3})?$';
+    v_uuid     constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+BEGIN
+    IF p_lines IS NULL OR jsonb_typeof(p_lines) <> 'array' OR jsonb_array_length(p_lines) = 0 THEN
+        RETURN 'Add the invoice lines.';
+    END IF;
+
+    FOR v_line IN SELECT * FROM jsonb_array_elements(p_lines) LOOP
+        v_n := v_n + 1;
+
+        IF jsonb_typeof(v_line) <> 'object' THEN
+            RETURN format('Line %s is not an invoice line.', v_n);
+        END IF;
+        IF coalesce(v_line->>'type', '') NOT IN ('part', 'labour', 'other') THEN
+            RETURN format('Line %s: choose its Type.', v_n);
+        END IF;
+        IF v_line->>'type' = 'part' AND coalesce(v_line->>'part_id', '') !~ v_uuid THEN
+            RETURN format('Line %s: choose the part.', v_n);
+        END IF;
+        IF v_line->>'type' <> 'part' AND (v_line->>'part_id') IS NOT NULL THEN
+            RETURN format('Line %s: only a Part line names a part.', v_n);
+        END IF;
+        IF nullif(btrim(v_line->>'description'), '') IS NULL THEN
+            RETURN format('Line %s: fill in Particulars.', v_n);
+        END IF;
+        IF length(v_line->>'description') > 200 THEN
+            RETURN format('Line %s: Particulars can be 200 characters at most.', v_n);
+        END IF;
+        IF (v_line->>'issue_id') IS NOT NULL AND (v_line->>'issue_id') !~ v_uuid THEN
+            RETURN format('Line %s: choose its Work item again.', v_n);
+        END IF;
+        IF length(coalesce(v_line->>'hsn', '')) > 20 THEN
+            RETURN format('Line %s: HSN / SAC can be 20 characters at most.', v_n);
+        END IF;
+        IF coalesce(v_line->>'quantity', '') !~ v_qty_fmt THEN
+            RETURN format('Line %s: enter the Qty.', v_n);
+        END IF;
+        IF coalesce(v_line->>'rate', '') !~ v_money THEN
+            RETURN format('Line %s: enter the Rate before GST.', v_n);
+        END IF;
+        IF coalesce(v_line->>'discount', '0') !~ v_money THEN
+            RETURN format('Line %s: the Discount is not an amount.', v_n);
+        END IF;
+        IF coalesce(v_line->>'gst_rate', '') !~ v_money THEN
+            RETURN format('Line %s: choose the GST rate.', v_n);
+        END IF;
+        IF coalesce(v_line->>'before_gst', '') !~ v_money
+           OR coalesce(v_line->>'gst', '') !~ v_money
+           OR coalesce(v_line->>'total', '') !~ v_money THEN
+            RETURN format('Line %s: enter the Line total.', v_n);
+        END IF;
+
+        v_qty      := (v_line->>'quantity')::numeric;
+        v_rate     := (v_line->>'rate')::numeric;
+        v_discount := coalesce(v_line->>'discount', '0')::numeric;
+        v_gst_rate := (v_line->>'gst_rate')::numeric;
+        v_before   := (v_line->>'before_gst')::numeric;
+        v_gst      := (v_line->>'gst')::numeric;
+        v_total    := (v_line->>'total')::numeric;
+
+        IF v_qty <= 0 THEN
+            RETURN format('Line %s: the Qty must be more than 0.', v_n);
+        END IF;
+        IF NOT v_gst_rate = ANY (public.gst_rates()) THEN
+            RETURN format('Line %s: %s%% is not a GST rate.', v_n, trim_scale(v_gst_rate));
+        END IF;
+        IF v_total <= 0 THEN
+            RETURN format('Line %s: the Line total must be more than 0.', v_n);
+        END IF;
+        IF v_before + v_gst <> v_total THEN
+            RETURN format('Line %s: its amount before GST and its GST do not add up to the Line total.', v_n);
+        END IF;
+        -- Within a paisa: the amount not typed is rounded to the paisa.
+        IF abs(v_gst - v_before * v_gst_rate / 100) > 0.01 THEN
+            RETURN format('Line %s: its GST does not match its GST rate.', v_n);
+        END IF;
+        -- A rate worked back from the Line total is rounded to the paisa, so Qty x Rate can
+        -- be half a paisa out for each unit.
+        IF v_discount > v_qty * v_rate + 0.01 * greatest(v_qty, 1) THEN
+            RETURN format('Line %s: the Discount is more than Qty x Rate.', v_n);
+        END IF;
+        IF abs(v_qty * v_rate - v_discount - v_before) > 0.01 * greatest(v_qty, 1) THEN
+            RETURN format('Line %s: Qty, Rate and Discount do not give its Line total.', v_n);
+        END IF;
+
+        v_sum := v_sum + v_total;
+    END LOOP;
+
+    IF abs(v_round) > 1 THEN
+        RETURN 'The Round off can be one rupee at most, either way.';
+    END IF;
+
+    IF p_invoice_value IS NULL OR v_sum + v_round <> p_invoice_value THEN
+        RETURN format('The lines add up to ₹%s and the Round off is ₹%s, but the Invoice Value is ₹%s.',
+                      to_char(v_sum, 'FM999999999990.00'),
+                      to_char(v_round, 'FM999999999990.00'),
+                      coalesce(to_char(p_invoice_value, 'FM999999999990.00'), '—'));
+    END IF;
+
+    RETURN NULL;
+END;
+$_$;
+
+
+ALTER FUNCTION public.invoice_lines_problem(p_lines jsonb, p_round_off numeric, p_invoice_value numeric) OWNER TO postgres;
+
+--
+-- Name: FUNCTION invoice_lines_problem(p_lines jsonb, p_round_off numeric, p_invoice_value numeric); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.invoice_lines_problem(p_lines jsonb, p_round_off numeric, p_invoice_value numeric) IS 'MAIN-214: why a job card invoice''s lines are invalid for a Round off and an Invoice Value, or NULL. Mirrored by invoiceLinesProblem in src/utils/invoiceLines.js.';
+
+
+--
 -- Name: invoice_list_rows(date, date); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -5774,13 +6028,17 @@ CREATE TABLE public.outsource_invoices (
     purchase_invoice_id uuid,
     company text DEFAULT 'nvs_travels'::text NOT NULL,
     gst_breakdown jsonb,
+    invoice_lines jsonb,
+    round_off numeric(12,2) DEFAULT 0 NOT NULL,
     CONSTRAINT outsource_invoices_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
     CONSTRAINT outsource_invoices_finance_payment_status_check CHECK ((finance_payment_status = ANY (ARRAY['New'::text, 'New (invoice pending)'::text, 'Resubmitted'::text, 'Hold'::text, 'Reject'::text, 'Accepted'::text, 'GST reconciled & closed'::text, 'GST not applicable & closed'::text]))),
     CONSTRAINT outsource_invoices_gst_breakdown_array_check CHECK (((gst_breakdown IS NULL) OR (jsonb_typeof(gst_breakdown) = 'array'::text))),
+    CONSTRAINT outsource_invoices_invoice_lines_array_check CHECK (((invoice_lines IS NULL) OR (jsonb_typeof(invoice_lines) = 'array'::text))),
     CONSTRAINT outsource_invoices_maintenance_payment_status_check CHECK ((maintenance_payment_status = ANY (ARRAY['Approved'::text, 'Hold'::text, 'Reject'::text]))),
     CONSTRAINT outsource_invoices_one_owner_check CHECK ((num_nonnulls(job_card_id, batch_service_id, purchase_invoice_id) = 1)),
     CONSTRAINT outsource_invoices_paid_by_check CHECK ((paid_by = ANY (ARRAY['Accounts'::text, 'NVS Maintenance account'::text, 'NVS 659 Manjunath'::text, 'NVS 2954 Gokilavanan'::text, 'PCN'::text]))),
-    CONSTRAINT outsource_invoices_reject_reason_check CHECK (((finance_payment_status <> 'Reject'::text) OR (NULLIF(btrim(finance_remark), ''::text) IS NOT NULL)))
+    CONSTRAINT outsource_invoices_reject_reason_check CHECK (((finance_payment_status <> 'Reject'::text) OR (NULLIF(btrim(finance_remark), ''::text) IS NOT NULL))),
+    CONSTRAINT outsource_invoices_round_off_check CHECK (((round_off >= ('-1'::integer)::numeric) AND (round_off <= (1)::numeric)))
 );
 
 
@@ -5798,6 +6056,20 @@ COMMENT ON COLUMN public.outsource_invoices.company IS 'The company this invoice
 --
 
 COMMENT ON COLUMN public.outsource_invoices.gst_breakdown IS 'MAIN-166: a job card or multi-vehicle invoice''s GST, one row per rate: {rate, before_gst, gst, incl_gst}, adding up to the Invoice Value. Required on every save by guard_invoice_gst_breakdown; NULL on purchases (their GST is on their lines) and on job card invoices saved before MAIN-166.';
+
+
+--
+-- Name: COLUMN outsource_invoices.invoice_lines; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.outsource_invoices.invoice_lines IS 'MAIN-214: a job card invoice''s lines as on the supplier''s bill: {type (part/labour/other), part_id, description, issue_id, hsn, quantity, rate, discount, gst_rate, before_gst, gst, total}; a part line also carries part_code and unit, stamped by guard_invoice_gst_breakdown. Their totals + round_off = invoice_value. NULL on multi-vehicle and purchase invoices and on job card invoices saved before MAIN-214.';
+
+
+--
+-- Name: COLUMN outsource_invoices.round_off; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.outsource_invoices.round_off IS 'MAIN-214: the rounding on the supplier''s bill, within one rupee either way; 0 on an invoice without lines.';
 
 
 --
@@ -5976,6 +6248,64 @@ $$;
 
 
 ALTER FUNCTION public.job_card_invoice_company(p_job_card_id uuid) OWNER TO postgres;
+
+--
+-- Name: job_card_invoice_shares(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.job_card_invoice_shares(p_invoice_id uuid) RETURNS TABLE(issue_id uuid, amount numeric, from_lines boolean)
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    WITH oi AS (
+        SELECT o.job_card_id, o.invoice_lines, o.invoice_value, o.approved_amount,
+               (o.invoice_lines IS NOT NULL AND coalesce(o.invoice_value, 0) > 0) AS from_lines
+        FROM   public.outsource_invoices o
+        WHERE  o.id = p_invoice_id AND o.job_card_id IS NOT NULL AND o.approved_amount IS NOT NULL
+    ),
+    iss AS (
+        SELECT i.id FROM public.issues i JOIN oi ON i.job_card_id = oi.job_card_id
+    ),
+    tagged AS (
+        SELECT (l->>'issue_id')::uuid AS issue_id, sum((l->>'total')::numeric) AS amt
+        FROM   oi, jsonb_array_elements(CASE WHEN oi.from_lines THEN oi.invoice_lines ELSE '[]'::jsonb END) l
+        WHERE  (l->>'issue_id') IS NOT NULL
+          AND  (l->>'issue_id')::uuid IN (SELECT id FROM iss)
+        GROUP  BY 1
+    ),
+    raw AS (
+        SELECT iss.id, oi.from_lines, oi.approved_amount,
+               CASE WHEN oi.from_lines
+                    THEN (coalesce(t.amt, 0)
+                          + (oi.invoice_value - (SELECT coalesce(sum(amt), 0) FROM tagged)) / (SELECT count(*) FROM iss))
+                         * oi.approved_amount / oi.invoice_value
+                    ELSE oi.approved_amount / (SELECT count(*) FROM iss) END AS raw
+        FROM   iss
+        CROSS  JOIN oi
+        LEFT   JOIN tagged t ON t.issue_id = iss.id
+    ),
+    r AS (
+        SELECT raw.*, round(raw.raw, 2) AS rounded,
+               row_number() OVER (ORDER BY raw.raw DESC, raw.id) AS rn
+        FROM   raw
+    )
+    SELECT r.id,
+           CASE WHEN r.from_lines
+                THEN r.rounded + CASE WHEN r.rn = 1 THEN r.approved_amount - sum(r.rounded) OVER () ELSE 0 END
+                ELSE r.raw END,
+           r.from_lines
+    FROM   r
+$$;
+
+
+ALTER FUNCTION public.job_card_invoice_shares(p_invoice_id uuid) OWNER TO postgres;
+
+--
+-- Name: FUNCTION job_card_invoice_shares(p_invoice_id uuid); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.job_card_invoice_shares(p_invoice_id uuid) IS 'MAIN-214: each work item''s share of an outsourced job card''s own invoice: its tagged lines plus an even share of the rest, scaled to the Approved Amount; an invoice without lines splits evenly. Read by maintenance_cost_lines; mirrored by issueShares in src/utils/invoiceLines.js.';
+
 
 --
 -- Name: job_card_list_rows(date, date); Type: FUNCTION; Schema: public; Owner: postgres
@@ -6690,7 +7020,8 @@ CREATE FUNCTION public.log_outsource_invoice_change() RETURNS trigger
 DECLARE
     v_fields  text[] := array[
         'maintenance_payment_status', 'finance_payment_status', 'finance_remark', 'paid_by',
-        'invoice_value', 'approved_amount', 'advance_amount', 'payby_date', 'submitted_on', 'gst_breakdown'
+        'invoice_value', 'approved_amount', 'advance_amount', 'payby_date', 'submitted_on', 'gst_breakdown',
+        'invoice_lines', 'round_off'
     ];
     v_new     jsonb := to_jsonb(NEW);
     v_old     jsonb;
@@ -6787,14 +7118,15 @@ BEGIN
         WHERE  jc.type = 'InHouse'
 
         UNION ALL
-        -- Outsourced job cards: their own invoice's Approved Amount, split equally
-        -- across the card's issues. Rejected invoices are left out.
+        -- Outsourced job cards: their own invoice's Approved Amount by work item
+        -- (job_card_invoice_shares, MAIN-214) — by its lines, or split equally when the
+        -- invoice has none (split_count set). Rejected invoices are left out.
         SELECT 'outsourced:' || oi.id::text || ':' || i.id::text, 'outsourced',
                coalesce(oi.date_of_activity,
                         ((coalesce(jc.completed_at, jc.created_at) AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date),
                jc.vehicle_number, jc.company, jc.hub, jc.site,
-               i.category::text, n.cnt::integer,
-               oi.approved_amount / n.cnt, NULL::numeric,
+               i.category::text, CASE WHEN sh.from_lines THEN NULL ELSE n.cnt::integer END,
+               sh.amount, NULL::numeric,
                false,
                oi.finance_payment_status NOT IN ('Accepted', 'GST reconciled & closed', 'GST not applicable & closed'),
                jc.id, jc.job_card_number, jc.status, jc.type, jc.odometer,
@@ -6802,7 +7134,8 @@ BEGIN
                NULL::text, NULL::numeric, NULL::text, NULL::integer
         FROM   jc
         JOIN   public.outsource_invoices oi ON oi.job_card_id = jc.id
-        JOIN   public.issues i ON i.job_card_id = jc.id
+        CROSS  JOIN LATERAL public.job_card_invoice_shares(oi.id) sh
+        JOIN   public.issues i ON i.id = sh.issue_id
         CROSS  JOIN LATERAL (SELECT count(*) AS cnt FROM public.issues i2 WHERE i2.job_card_id = jc.id) n
         WHERE  jc.type = 'Outsource'
           AND  oi.approved_amount IS NOT NULL
@@ -6911,6 +7244,9 @@ CREATE FUNCTION public.outsource_invoice_snapshot(p_invoice_id uuid) RETURNS jso
         'approved_amount',            oi.approved_amount,
         'advance_amount',             oi.advance_amount,
         'gst_breakdown',              oi.gst_breakdown,
+        -- MAIN-214: a job card invoice's own lines (a batch's and a purchase's are 'lines').
+        'invoice_lines',              oi.invoice_lines,
+        'round_off',                  oi.round_off,
         'maintenance_payment_status', oi.maintenance_payment_status,
         'payby_date',                 oi.payby_date,
         'supplier_id',                coalesce(jc.supplier_id, bs.supplier_id, pi.supplier_id),
@@ -9285,6 +9621,7 @@ DECLARE
     v_inv_value numeric;
     v_approved  numeric;
     v_advance   numeric;
+    v_round     numeric;
     v_old_supp  uuid;
     v_supp_name text;
 BEGIN
@@ -9312,6 +9649,9 @@ BEGIN
     v_inv_value := CASE WHEN coalesce(p_resubmission->>'invoice_value', '')   ~ '^[0-9]{1,10}(\.[0-9]{1,2})?$' THEN (p_resubmission->>'invoice_value')::numeric END;
     v_approved  := CASE WHEN coalesce(p_resubmission->>'approved_amount', '') ~ '^[0-9]{1,10}(\.[0-9]{1,2})?$' THEN (p_resubmission->>'approved_amount')::numeric END;
     v_advance   := CASE WHEN coalesce(p_resubmission->>'advance_amount', '')  ~ '^[0-9]{1,10}(\.[0-9]{1,2})?$' THEN (p_resubmission->>'advance_amount')::numeric END;
+
+    -- MAIN-214: a job card invoice's Round off, signed, one rupee at most.
+    v_round     := CASE WHEN coalesce(p_resubmission->>'round_off', '') ~ '^-?[0-9](\.[0-9]{1,2})?$' THEN (p_resubmission->>'round_off')::numeric ELSE 0 END;
 
     -- The rules of the invoice form (validateInvoiceForm).
     IF v_invoice IS NULL OR length(v_invoice) > 50
@@ -9379,7 +9719,13 @@ BEGIN
            advance_amount             = v_advance,
            maintenance_payment_status = v_maint,
            -- MAIN-166: a purchase's GST stays on its lines.
-           gst_breakdown              = CASE WHEN v_inv.purchase_invoice_id IS NULL
+           -- MAIN-214: a job card invoice goes back with its lines, and its GST is
+           -- worked out from them (guard_invoice_gst_breakdown).
+           invoice_lines              = CASE WHEN v_inv.job_card_id IS NOT NULL
+                                             THEN nullif(p_resubmission->'invoice_lines', 'null'::jsonb)
+                                             ELSE invoice_lines END,
+           round_off                  = CASE WHEN v_inv.job_card_id IS NOT NULL THEN v_round ELSE round_off END,
+           gst_breakdown              = CASE WHEN v_inv.batch_service_id IS NOT NULL
                                              THEN nullif(p_resubmission->'gst_breakdown', 'null'::jsonb)
                                              ELSE gst_breakdown END
     WHERE  id = p_invoice_id;
@@ -25977,6 +26323,24 @@ GRANT ALL ON FUNCTION public.has_labour_on_job_card(p_job_card_id uuid) TO servi
 
 
 --
+-- Name: FUNCTION invoice_lines_gst_breakdown(p_lines jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.invoice_lines_gst_breakdown(p_lines jsonb) TO anon;
+GRANT ALL ON FUNCTION public.invoice_lines_gst_breakdown(p_lines jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.invoice_lines_gst_breakdown(p_lines jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION invoice_lines_problem(p_lines jsonb, p_round_off numeric, p_invoice_value numeric); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.invoice_lines_problem(p_lines jsonb, p_round_off numeric, p_invoice_value numeric) TO anon;
+GRANT ALL ON FUNCTION public.invoice_lines_problem(p_lines jsonb, p_round_off numeric, p_invoice_value numeric) TO authenticated;
+GRANT ALL ON FUNCTION public.invoice_lines_problem(p_lines jsonb, p_round_off numeric, p_invoice_value numeric) TO service_role;
+
+
+--
 -- Name: FUNCTION invoice_list_rows(p_from date, p_to date); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -26073,6 +26437,15 @@ GRANT ALL ON FUNCTION public.issue_list_rows(p_from date, p_to date) TO service_
 REVOKE ALL ON FUNCTION public.job_card_invoice_company(p_job_card_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.job_card_invoice_company(p_job_card_id uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.job_card_invoice_company(p_job_card_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION job_card_invoice_shares(p_invoice_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.job_card_invoice_shares(p_invoice_id uuid) TO anon;
+GRANT ALL ON FUNCTION public.job_card_invoice_shares(p_invoice_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.job_card_invoice_shares(p_invoice_id uuid) TO service_role;
 
 
 --
