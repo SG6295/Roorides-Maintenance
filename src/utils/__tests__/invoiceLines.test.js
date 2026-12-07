@@ -25,6 +25,7 @@ import {
     EMPTY_JOB_CARD_INVOICE_FORM,
     invoiceFormFromRow,
     invoiceFormToRow,
+    invoiceMissingList,
     isInvoiceFormEmpty,
     resolveInvoiceForm,
     validateInvoiceForm,
@@ -195,6 +196,18 @@ describe('saving', () => {
         expect(bad.lines[4]).toEqual({ rate: 'Required' })
         expect(validateInvoiceForm(form({ roundOff: '2' }), '2026-12-07', { lines: true }).roundOff).toBeTruthy()
         expect(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '12000' }), '2026-12-07', { lines: true }).approvedAmount).toBe('Must be ≤ invoice value')
+    })
+
+    it('lists what a half-filled invoice still needs, in the order of the form', () => {
+        const half = { ...EMPTY_JOB_CARD_INVOICE_FORM, invoiceNo: 'A1', lines: [byRate({ rate: '100' }), { ...emptyLine(), hsn: '9987' }] }
+        expect(invoiceMissingList(validateInvoiceForm(half, '2026-12-07', { lines: true }))).toEqual([
+            'Date of Activity', 'Paid By', 'Payment status reported by maintenance',
+            'Line 2: Particulars, Qty, Rate before GST', 'Advance Amount',
+        ])
+        expect(invoiceMissingList(validateInvoiceForm(form({ lines: [] }), '2026-12-07', { lines: true }))).toEqual(['At least one invoice line'])
+        expect(invoiceMissingList(validateInvoiceForm(form({ roundOff: '2' }), '2026-12-07', { lines: true }))[0]).toMatch(/^Round off \(/)
+        expect(invoiceMissingList(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '99999' }), '2026-12-07', { lines: true }))).toEqual(['Approved Amount (Must be ≤ invoice value)'])
+        expect(invoiceMissingList(validateInvoiceForm(form(), '2026-12-07', { lines: true }))).toEqual([])
     })
 
     it('opens a saved invoice, and one from before lines were entered', () => {
