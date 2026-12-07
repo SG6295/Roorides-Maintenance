@@ -2524,7 +2524,13 @@ BEGIN
 
     SELECT * INTO v_job_card
     FROM   public.job_cards
-    WHERE  id = p_job_card_id AND status = 'Open';
+    WHERE  id = p_job_card_id
+      AND  (status = 'Open'
+            -- MAIN-216: the scrap decision is also taken when an Invoice Pending card is
+            -- finalized, and on a Completed outsourced card whose resubmitted invoice
+            -- brought parts in — the card's status then stays as it is.
+            OR (type = 'Outsource' AND NOT p_invoice_pending
+                AND status IN ('Completed - Invoice Pending', 'Completed')));
 
     IF NOT FOUND THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -2553,6 +2559,21 @@ BEGIN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'INVOICE_REQUIRED',
             'error_message', 'Outsource job cards need an invoice, or a multi-vehicle invoice line, to close fully. Close it as Invoice Pending instead.',
+            'details',       null
+        )::text;
+    END IF;
+
+    -- Finalizing: the invoice must be complete, as finalize_outsource_invoice requires.
+    IF v_job_card.status = 'Completed - Invoice Pending' AND NOT v_batch_linked
+       AND NOT EXISTS (
+            SELECT 1 FROM public.outsource_invoices oi
+            WHERE  oi.job_card_id = p_job_card_id
+              AND  num_nulls(oi.invoice_no, oi.invoice_value, oi.approved_amount, oi.advance_amount,
+                             oi.date_of_activity, oi.maintenance_payment_status, oi.paid_by, oi.gst_breakdown) = 0)
+    THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'INVOICE_DETAILS_INCOMPLETE',
+            'error_message', 'Invoice details are incomplete. Please fill in all required fields, including the invoice lines, before finalizing.',
             'details',       null
         )::text;
     END IF;
@@ -2748,14 +2769,22 @@ BEGIN
         )::text;
     END IF;
 
-    UPDATE public.job_cards
-    SET    status       = CASE WHEN p_invoice_pending
-                               THEN 'Completed - Invoice Pending'::public.job_card_status
-                               ELSE 'Completed'::public.job_card_status
-                          END,
-           completed_at = now(),
-           remarks      = p_remarks
-    WHERE  id = p_job_card_id;
+    IF v_job_card.status = 'Open' THEN
+        UPDATE public.job_cards
+        SET    status       = CASE WHEN p_invoice_pending
+                                   THEN 'Completed - Invoice Pending'::public.job_card_status
+                                   ELSE 'Completed'::public.job_card_status
+                              END,
+               completed_at = now(),
+               remarks      = p_remarks
+        WHERE  id = p_job_card_id;
+    ELSIF v_job_card.status = 'Completed - Invoice Pending' THEN
+        -- The work was completed when the card was closed; only the invoice was awaited.
+        UPDATE public.job_cards
+        SET    status  = 'Completed',
+               remarks = coalesce(p_remarks, remarks)
+        WHERE  id = p_job_card_id;
+    END IF;
 
     FOR v_decision IN
         SELECT * FROM jsonb_array_elements(coalesce(p_scrap_decisions, '[]'::jsonb))
@@ -3797,6 +3826,16 @@ BEGIN
                 'details',       null
             )::text;
         END IF;
+    END IF;
+
+    -- MAIN-216: the invoice's Part lines put parts on the card after it was closed; they
+    -- get their scrap decision first (close_job_card_with_scrap finalizes with it).
+    IF public.job_card_scrap_pending(v_job_card) > 0 THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'SCRAP_DECISION_REQUIRED',
+            'error_message', 'Decide the scrap for the parts on the invoice before finalizing.',
+            'details',       null
+        )::text;
     END IF;
 
     UPDATE public.job_cards
@@ -4889,6 +4928,7 @@ DECLARE
     v_problem text;
     v_lines   jsonb;
     v_bad     integer;
+    v_issues  uuid[];
 BEGIN
     IF auth.uid() IS NULL THEN
         RETURN NEW;
@@ -4940,10 +4980,33 @@ BEGIN
                 RAISE EXCEPTION 'Line %: that work item is not on this job card.', v_bad USING HINT = 'INVOICE_LINES';
             END IF;
 
-            -- A part line carries its part's name, code and unit as they are now, so the
-            -- invoice reads the same for people who cannot read the catalog.
-            SELECT jsonb_agg(CASE WHEN t.l->>'type' = 'part'
-                                  THEN t.l || jsonb_build_object('description', p.name, 'part_code', p.part_code, 'unit', p.unit)
+            -- MAIN-216: a Part line is mirrored as a part on its work item for the scrap
+            -- decision, so it must name one. A card with one work item needs no choice.
+            SELECT coalesce(array_agg(i.id), '{}') INTO v_issues
+            FROM   public.issues i WHERE i.job_card_id = NEW.job_card_id;
+
+            IF cardinality(v_issues) > 1 THEN
+                SELECT min(t.ord) INTO v_bad
+                FROM   jsonb_array_elements(NEW.invoice_lines) WITH ORDINALITY AS t(l, ord)
+                WHERE  t.l->>'type' = 'part' AND (t.l->>'issue_id') IS NULL;
+                IF v_bad IS NOT NULL THEN
+                    RAISE EXCEPTION 'Line %: choose the Work item. A Part line needs one, so its old part can get a scrap decision.', v_bad
+                        USING HINT = 'INVOICE_LINES';
+                END IF;
+            END IF;
+
+            IF (SELECT count(*) <> count(DISTINCT l->>'id') FROM jsonb_array_elements(NEW.invoice_lines) l WHERE (l->>'id') IS NOT NULL) THEN
+                RAISE EXCEPTION 'Two invoice lines carry the same id. Reload the page and enter the lines again.' USING HINT = 'INVOICE_LINES';
+            END IF;
+
+            -- Every line gets an id. A part line carries its part's name, code and unit as
+            -- they are now, so the invoice reads the same for people who cannot read the
+            -- catalog, and its card's only work item when none was picked.
+            SELECT jsonb_agg(jsonb_build_object('id', coalesce(t.l->>'id', gen_random_uuid()::text))
+                             || CASE WHEN t.l->>'type' = 'part'
+                                  THEN t.l || jsonb_build_object('description', p.name, 'part_code', p.part_code, 'unit', p.unit,
+                                                                 'issue_id', coalesce(t.l->>'issue_id',
+                                                                                      CASE WHEN cardinality(v_issues) = 1 THEN v_issues[1]::text END))
                                   ELSE t.l - 'part_code' - 'unit' END
                              ORDER BY t.ord)
             INTO   v_lines
@@ -5817,6 +5880,9 @@ BEGIN
         IF length(v_line->>'description') > 200 THEN
             RETURN format('Line %s: Particulars can be 200 characters at most.', v_n);
         END IF;
+        IF (v_line->>'id') IS NOT NULL AND (v_line->>'id') !~ v_uuid THEN
+            RETURN format('Line %s is not an invoice line.', v_n);
+        END IF;
         IF (v_line->>'issue_id') IS NOT NULL AND (v_line->>'issue_id') !~ v_uuid THEN
             RETURN format('Line %s: choose its Work item again.', v_n);
         END IF;
@@ -6357,6 +6423,67 @@ $$;
 ALTER FUNCTION public.job_card_list_rows(p_from date, p_to date) OWNER TO postgres;
 
 --
+-- Name: job_cards; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.job_cards (
+    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
+    job_card_number integer NOT NULL,
+    created_at timestamp without time zone DEFAULT now(),
+    type public.work_type_enum NOT NULL,
+    assigned_mechanic_id uuid,
+    vehicle_number text NOT NULL,
+    site text NOT NULL,
+    status public.job_card_status DEFAULT 'Open'::public.job_card_status,
+    completed_at timestamp without time zone,
+    remarks text,
+    supplier_id uuid,
+    invoice_url text,
+    odometer integer,
+    location_id uuid DEFAULT 'a1e1d4c0-0000-4000-8000-000000000001'::uuid NOT NULL,
+    CONSTRAINT check_completed_after_created CHECK (((completed_at IS NULL) OR (completed_at >= created_at))),
+    CONSTRAINT job_cards_odometer_check CHECK (((odometer IS NULL) OR (odometer >= 0)))
+);
+
+
+ALTER TABLE public.job_cards OWNER TO postgres;
+
+--
+-- Name: COLUMN job_cards.location_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.job_cards.location_id IS 'Workshop where the repair happens. InHouse cards consume stock from this location. Distinct from job_cards.site, which is the customer site the vehicle runs at.';
+
+
+--
+-- Name: job_card_scrap_pending(public.job_cards); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.job_card_scrap_pending(p_job_card public.job_cards) RETURNS integer
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+    SELECT count(*)::integer
+    FROM   public.issue_parts ip
+    JOIN   public.issues i ON i.id = ip.issue_id
+    WHERE  i.job_card_id = p_job_card.id
+      AND  NOT EXISTS (SELECT 1 FROM public.scrap_inventory si
+                       WHERE si.source_issue_part_id = ip.id AND si.status <> 'reversed')
+      AND  NOT EXISTS (SELECT 1 FROM public.scrap_excluded_parts se
+                       WHERE se.source_issue_part_id = ip.id)
+$$;
+
+
+ALTER FUNCTION public.job_card_scrap_pending(p_job_card public.job_cards) OWNER TO postgres;
+
+--
+-- Name: FUNCTION job_card_scrap_pending(p_job_card public.job_cards); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.job_card_scrap_pending(p_job_card public.job_cards) IS 'MAIN-216: parts on the job card with no scrap decision yet (PostgREST computed field scrap_pending:job_card_scrap_pending). On a closed card these are parts a later invoice line brought in; finalize_outsource_invoice refuses while there are any.';
+
+
+--
 -- Name: job_card_site_accessible_to_user(uuid); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -6399,39 +6526,6 @@ $$;
 
 
 ALTER FUNCTION public.job_card_stock_company(p_job_card_id uuid) OWNER TO postgres;
-
---
--- Name: job_cards; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.job_cards (
-    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
-    job_card_number integer NOT NULL,
-    created_at timestamp without time zone DEFAULT now(),
-    type public.work_type_enum NOT NULL,
-    assigned_mechanic_id uuid,
-    vehicle_number text NOT NULL,
-    site text NOT NULL,
-    status public.job_card_status DEFAULT 'Open'::public.job_card_status,
-    completed_at timestamp without time zone,
-    remarks text,
-    supplier_id uuid,
-    invoice_url text,
-    odometer integer,
-    location_id uuid DEFAULT 'a1e1d4c0-0000-4000-8000-000000000001'::uuid NOT NULL,
-    CONSTRAINT check_completed_after_created CHECK (((completed_at IS NULL) OR (completed_at >= created_at))),
-    CONSTRAINT job_cards_odometer_check CHECK (((odometer IS NULL) OR (odometer >= 0)))
-);
-
-
-ALTER TABLE public.job_cards OWNER TO postgres;
-
---
--- Name: COLUMN job_cards.location_id; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.job_cards.location_id IS 'Workshop where the repair happens. InHouse cards consume stock from this location. Distinct from job_cards.site, which is the customer site the vehicle runs at.';
-
 
 --
 -- Name: job_card_value(public.job_cards); Type: FUNCTION; Schema: public; Owner: postgres
@@ -11410,6 +11504,7 @@ CREATE TABLE public.issue_parts (
     outsource_part_disposition public.outsource_part_disposition,
     outsource_vendor_credit_amount numeric(10,2),
     stock_draws jsonb DEFAULT '{}'::jsonb NOT NULL,
+    invoice_line_id uuid,
     CONSTRAINT issue_parts_outsource_credit_consistency CHECK (((outsource_part_disposition = 'retained_by_vendor_with_credit'::public.outsource_part_disposition) = (outsource_vendor_credit_amount IS NOT NULL))),
     CONSTRAINT issue_parts_quantity_used_check CHECK ((quantity_used > (0)::numeric))
 );
@@ -11422,6 +11517,13 @@ ALTER TABLE public.issue_parts OWNER TO postgres;
 --
 
 COMMENT ON COLUMN public.issue_parts.stock_draws IS 'How much of this spare came from each company''s stock, e.g. {"nvs_travels": 2} (MAIN-157). Empty on outsourced cards. Removing the spare returns exactly this. An empty object on an in-house line from before MAIN-157 reaching an environment means it was all NVS Travels.';
+
+
+--
+-- Name: COLUMN issue_parts.invoice_line_id; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.issue_parts.invoice_line_id IS 'MAIN-216: the id of the job card invoice line (outsource_invoices.invoice_lines[].id) this part mirrors. Written only by sync_invoice_part_lines; NULL for a part added on the work item itself.';
 
 
 --
@@ -12474,6 +12576,87 @@ $$;
 
 
 ALTER FUNCTION public.sync_invoice_company_from_owner() OWNER TO postgres;
+
+--
+-- Name: sync_invoice_part_lines(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.sync_invoice_part_lines() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    r          record;
+    v_blocking jsonb;
+    v_wanted   jsonb;
+BEGIN
+    IF NEW.job_card_id IS NULL
+       OR (TG_OP = 'UPDATE' AND NEW.invoice_lines IS NOT DISTINCT FROM OLD.invoice_lines) THEN
+        RETURN NULL;
+    END IF;
+
+    -- The parts the lines call for: [{ line_id, issue_id, part_id, quantity }].
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+               'line_id', l->>'id', 'issue_id', l->>'issue_id', 'part_id', l->>'part_id',
+               'quantity', greatest(round((l->>'quantity')::numeric, 2), 0.01))), '[]'::jsonb)
+    INTO   v_wanted
+    FROM   jsonb_array_elements(coalesce(NEW.invoice_lines, '[]'::jsonb)) l
+    WHERE  l->>'type' = 'part'
+      AND  (l->>'id') IS NOT NULL
+      AND  (l->>'issue_id') IS NOT NULL
+      AND  EXISTS (SELECT 1 FROM public.issues i
+                   WHERE i.id = (l->>'issue_id')::uuid AND i.job_card_id = NEW.job_card_id);
+
+    -- A line that is gone or changed (part, quantity or work item): its part goes, and a
+    -- changed line comes back below as a new part, so its scrap is decided again. Scrap
+    -- still in the scrap room is undone; scrap that has moved on stops the change.
+    FOR r IN
+        SELECT ip.id, ip.part_id
+        FROM   public.issue_parts ip
+        JOIN   public.issues i ON i.id = ip.issue_id
+        WHERE  i.job_card_id = NEW.job_card_id
+          AND  ip.invoice_line_id IS NOT NULL
+          AND  NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(v_wanted) AS w(line_id uuid, issue_id uuid, part_id uuid, quantity numeric)
+                           WHERE w.line_id = ip.invoice_line_id AND w.issue_id = ip.issue_id
+                             AND w.part_id = ip.part_id AND w.quantity = ip.quantity_used)
+    LOOP
+        v_blocking := public.get_blocking_scrap_for_issue_part(r.id);
+        IF v_blocking IS NOT NULL THEN
+            RAISE EXCEPTION 'The scrap of % has been % and cannot be undone, so its invoice line cannot be changed or removed. See it on the Scrap page.',
+                public.part_label(r.part_id, v_blocking->>'part_name'),
+                CASE v_blocking->>'status'
+                    WHEN 'sold' THEN 'sold'
+                    WHEN 'written_off' THEN 'written off'
+                    WHEN 'sent_for_refurbishment' THEN 'sent for refurbishment'
+                    ELSE 'refurbished' END
+                USING HINT = 'SCRAP_BLOCKS_LINE', DETAIL = v_blocking::text;
+        END IF;
+
+        UPDATE public.scrap_inventory
+        SET    status = 'reversed', updated_at = now(), updated_by = auth.uid()
+        WHERE  source_issue_part_id = r.id AND status = 'in_storage';
+
+        DELETE FROM public.issue_parts WHERE id = r.id;
+    END LOOP;
+
+    INSERT INTO public.issue_parts (issue_id, part_id, quantity_used, added_by, invoice_line_id)
+    SELECT w.issue_id, w.part_id, w.quantity, auth.uid(), w.line_id
+    FROM   jsonb_to_recordset(v_wanted) AS w(line_id uuid, issue_id uuid, part_id uuid, quantity numeric)
+    WHERE  NOT EXISTS (SELECT 1 FROM public.issue_parts ip WHERE ip.invoice_line_id = w.line_id);
+
+    RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION public.sync_invoice_part_lines() OWNER TO postgres;
+
+--
+-- Name: FUNCTION sync_invoice_part_lines(); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.sync_invoice_part_lines() IS 'MAIN-216: mirrors a job card invoice''s Part lines as issue_parts on their work items (invoice_line_id), so the scrap decision works from them. A changed or removed line has its part removed (and re-added when changed): scrap in storage is reversed; scrap sold, written off or refurbished refuses the change (HINT SCRAP_BLOCKS_LINE).';
+
 
 --
 -- Name: sync_part_total_stock(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -20997,6 +21180,13 @@ CREATE INDEX idx_tickets_vehicle_number ON public.tickets USING btree (vehicle_n
 
 
 --
+-- Name: issue_parts_invoice_line_id_key; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX issue_parts_invoice_line_id_key ON public.issue_parts USING btree (invoice_line_id) WHERE (invoice_line_id IS NOT NULL);
+
+
+--
 -- Name: issue_parts_issue_id_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
@@ -21638,6 +21828,13 @@ CREATE TRIGGER outsource_invoices_stamp_accepted_at BEFORE INSERT OR UPDATE ON p
 --
 
 CREATE TRIGGER outsource_invoices_submit AFTER INSERT ON public.outsource_invoices FOR EACH ROW EXECUTE FUNCTION public.submit_invoice_on_insert();
+
+
+--
+-- Name: outsource_invoices outsource_invoices_sync_part_lines; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER outsource_invoices_sync_part_lines AFTER INSERT OR UPDATE OF invoice_lines ON public.outsource_invoices FOR EACH ROW EXECUTE FUNCTION public.sync_invoice_part_lines();
 
 
 --
@@ -26458,6 +26655,24 @@ GRANT ALL ON FUNCTION public.job_card_list_rows(p_from date, p_to date) TO servi
 
 
 --
+-- Name: TABLE job_cards; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.job_cards TO anon;
+GRANT ALL ON TABLE public.job_cards TO authenticated;
+GRANT ALL ON TABLE public.job_cards TO service_role;
+
+
+--
+-- Name: FUNCTION job_card_scrap_pending(p_job_card public.job_cards); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.job_card_scrap_pending(p_job_card public.job_cards) TO anon;
+GRANT ALL ON FUNCTION public.job_card_scrap_pending(p_job_card public.job_cards) TO authenticated;
+GRANT ALL ON FUNCTION public.job_card_scrap_pending(p_job_card public.job_cards) TO service_role;
+
+
+--
 -- Name: FUNCTION job_card_site_accessible_to_user(p_job_card_id uuid); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -26473,15 +26688,6 @@ GRANT ALL ON FUNCTION public.job_card_site_accessible_to_user(p_job_card_id uuid
 REVOKE ALL ON FUNCTION public.job_card_stock_company(p_job_card_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.job_card_stock_company(p_job_card_id uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.job_card_stock_company(p_job_card_id uuid) TO service_role;
-
-
---
--- Name: TABLE job_cards; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.job_cards TO anon;
-GRANT ALL ON TABLE public.job_cards TO authenticated;
-GRANT ALL ON TABLE public.job_cards TO service_role;
 
 
 --
@@ -27483,6 +27689,15 @@ GRANT ALL ON FUNCTION public.supplier_open_items(p_today date) TO service_role;
 GRANT ALL ON FUNCTION public.sync_invoice_company_from_owner() TO anon;
 GRANT ALL ON FUNCTION public.sync_invoice_company_from_owner() TO authenticated;
 GRANT ALL ON FUNCTION public.sync_invoice_company_from_owner() TO service_role;
+
+
+--
+-- Name: FUNCTION sync_invoice_part_lines(); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.sync_invoice_part_lines() TO anon;
+GRANT ALL ON FUNCTION public.sync_invoice_part_lines() TO authenticated;
+GRANT ALL ON FUNCTION public.sync_invoice_part_lines() TO service_role;
 
 
 --
