@@ -59,7 +59,7 @@ function trail(d) {
  * amount until that money is ticked against it — so the two can differ.
  */
 export const WEDNESDAY_TIP = {
-    supplier: 'Each invoice counts the payments recorded against it. Money not yet tied to an invoice — an advance not yet adjusted, or a reconciliation difference — is taken off the earliest-due invoices first. So this can be lower than the Still due shown in Record payment, until that advance is ticked against an invoice there.',
+    supplier: 'Each invoice counts the payments recorded against it. Money not yet tied to an invoice — an advance not yet adjusted, or a reconciliation difference — is taken off the earliest-due invoices first. So this can be lower than the Still due shown in Record payment, until that money is ticked against an invoice there.',
     person: 'Each advance counts the repayments recorded against it. Money not yet tied to an advance — given ahead of time, or a reconciliation difference — is taken off the earliest-due advances first. So this can be lower than the Still to repay shown in Record repayment, until that money is ticked against an advance there.',
 }
 
@@ -70,6 +70,8 @@ const paidOut = (line, d) => Number(d.amount_paid ?? d.amount ?? -Number(line.am
 /** "Job card #3412 ₹30,000.00 · MVI-12 ₹12,500.00 · advance of 03 Dec 2026 ₹4,000.00 used" */
 export function paidAgainst(d, advanceWord = 'advance') {
     const parts = (d.paid_against ?? []).map(x => {
+        // MAIN-209: a reconciliation entry the company owed, paid like an invoice.
+        if (x.adjustment_id) return `Reconciliation of ${formatDate(x.as_of)} ${rupees(x.amount)}`
         const owner = invoiceOwner({
             job_card_number: x.job_card_number,
             batch_number: x.batch_number,
@@ -77,7 +79,11 @@ export function paidAgainst(d, advanceWord = 'advance') {
         })
         return `${owner?.label ?? `Invoice ${x.invoice_no ?? ''}`.trim()} ${rupees(x.amount)}`
     })
-    for (const a of d.advances_used ?? []) parts.push(`${advanceWord} of ${formatDate(a.paid_on)} ${rupees(a.amount)} used`)
+    for (const a of d.advances_used ?? []) {
+        parts.push(a.adjustment_id
+            ? `reconciliation of ${formatDate(a.as_of)} ${rupees(a.amount)} used`
+            : `${advanceWord} of ${formatDate(a.paid_on)} ${rupees(a.amount)} used`)
+    }
     return parts.length ? `Against ${parts.join(' · ')}` : null
 }
 
@@ -99,6 +105,21 @@ function advanceStatus(d, entryWord) {
     if (uses.length === 0) return `${rupees(left)} not yet adjusted`
     if (left > 0) return `Adjusted — ${uses.join(', ')}; ${rupees(left)} left`
     return `Fully adjusted — ${uses.join(', ')}`
+}
+
+/**
+ * How much of a reconciliation entry is settled (MAIN-209): one the company owes reads
+ * like an invoice (Unpaid / Part paid / Paid, and in which entries), one in the company's
+ * favour like an advance paid ahead (what is left, and which entries used it). Nothing for
+ * a reversed entry or one that found no difference.
+ */
+function reconciliationStatus(d, entryWord, words) {
+    if (d.still_due != null) {
+        const status = paidStatus(d, d.payable, words)
+        const where = (d.paid_in ?? []).map(u => `${u.adjustment_only ? 'Advance adjusted entry' : entryWord} of ${formatDate(u.paid_on)} ${rupees(u.amount)}`)
+        return status && where.length ? `${status} — ${where.join(', ')}` : status
+    }
+    return advanceStatus(d, entryWord)
 }
 
 /**
@@ -169,11 +190,13 @@ export function describeLine(line) {
         case 'adjustment':
         case 'reversed': {
             const base = `As of ${formatDate(d.as_of)} · app showed ${rupees(d.system_balance)} · confirmed ${rupees(d.confirmed_balance)} · ${d.reason}${d.created_by ? ` · by ${d.created_by}` : ''}`
+            const status = line.kind === 'adjustment' ? reconciliationStatus(d, 'payment', ['Unpaid', 'Part paid', 'Paid']) : null
             return {
                 title: `Reconciled against ${d.confirmed_against === 'Tally' ? 'Tally' : "the vendor's statement"}`,
                 sub: line.kind === 'reversed'
                     ? `${base}. Reversed${d.reversed_by ? ` by ${d.reversed_by}` : ''}: ${d.reverse_reason ?? ''}`
                     : base,
+                ...(status && { status }),
             }
         }
         default:
@@ -222,11 +245,13 @@ export function describeAdvanceLine(line) {
         case 'adjustment':
         case 'reversed': {
             const base = `As of ${formatDate(d.as_of)} · app showed ${owedOrHeld(d.system_balance)} · confirmed ${owedOrHeld(d.confirmed_balance)} · ${d.reason}${d.created_by ? ` · by ${d.created_by}` : ''}`
+            const status = line.kind === 'adjustment' ? reconciliationStatus(d, 'repayment', ['Not repaid', 'Part repaid', 'Repaid']) : null
             return {
                 title: `Reconciled against ${d.confirmed_against === 'Tally' ? 'Tally' : "the person's statement"}`,
                 sub: line.kind === 'reversed'
                     ? `${base}. Reversed${d.reversed_by ? ` by ${d.reversed_by}` : ''}: ${d.reverse_reason ?? ''}`
                     : base,
+                ...(status && { status }),
             }
         }
         default:

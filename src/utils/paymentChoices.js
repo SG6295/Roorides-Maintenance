@@ -15,12 +15,20 @@ import { toPaise, paiseToInput } from './settlement'
  *
  * `choices` is get_supplier_payment_choices / get_advance_repayment_choices:
  * { invoices: [{ invoice_id, still_due, … }], advances: [{ id, left, … }] }.
+ *
+ * MAIN-209: a reconciliation entry is in these lists too (`kind: 'adjustment'`, `as_of`) —
+ * one that raised what the company owes among `invoices` (its id as `invoice_id`), one
+ * that lowered it among `advances`. It is ticked, capped and sent exactly like the rest;
+ * the database tells them apart by the id.
  * `form`: { isAdvance, sel: { [invoice_id]: text }, adv: { [id]: text }, amount, tds,
  * method, bank, utr }.
  */
 
 export const rupees = paise =>
     `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+/** A reconciliation entry among the choices, rather than an invoice or an advance paid ahead (MAIN-209). */
+export const isReconciliation = row => row?.kind === 'adjustment'
 
 export function emptyPaymentForm(today) {
     return { isAdvance: false, sel: {}, adv: {}, amount: '', tds: '', paidOn: today, method: 'NEFT', bank: '', utr: '' }
@@ -47,7 +55,7 @@ export function computePayment(choices, form, { withTds = false } = {}) {
         const due = toPaise(inv.still_due)
         const on = !form.isAdvance && form.sel[inv.invoice_id] !== undefined
         const r = on
-            ? rowAmount(form.sel[inv.invoice_id], due, `Only ${rupees(due)} is due — the rest would be an overpayment. To pay more than is billed, record it separately with Is advance.`, 'invoice')
+            ? rowAmount(form.sel[inv.invoice_id], due, `Only ${rupees(due)} is due — the rest would be an overpayment. To pay more than is billed, record it separately with Is advance.`, isReconciliation(inv) ? 'reconciliation entry' : 'invoice')
             : { amount: 0, error: null }
         return { ...inv, due, on, text: form.sel[inv.invoice_id] ?? '', ...r }
     })
@@ -55,7 +63,7 @@ export function computePayment(choices, form, { withTds = false } = {}) {
         const left = toPaise(a.left)
         const on = !form.isAdvance && form.adv[a.id] !== undefined
         const r = on
-            ? rowAmount(form.adv[a.id], left, `Only ${rupees(left)} of this is left`, 'advance')
+            ? rowAmount(form.adv[a.id], left, `Only ${rupees(left)} of this is left`, isReconciliation(a) ? 'reconciliation entry' : 'advance')
             : { amount: 0, error: null }
         // `total`: the advance as paid; `amount` below is what this payment uses of it.
         return { ...a, total: toPaise(a.amount), left, on, text: form.adv[a.id] ?? '', ...r }
