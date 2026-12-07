@@ -41,7 +41,7 @@ const BOX = 'w-full text-sm border rounded-lg px-2 py-1.5 focus:outline-none foc
 const NUM = `${BOX} no-spinner text-right tabular-nums`
 
 const LINE_BOX_LABELS = {
-    type: 'Type', description: 'Particulars', hsn: 'HSN / SAC', quantity: 'Qty',
+    type: 'Type', description: 'Particulars', issueId: 'Work item', hsn: 'HSN / SAC', quantity: 'Qty',
     rate: 'Rate before GST', discount: 'Discount', gstRate: 'GST', total: 'Line total',
 }
 
@@ -233,7 +233,7 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                 </div>
                 <p className="text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
                     Type <strong>either</strong> Rate before GST <strong>or</strong> Line total (incl. GST) — the other is worked out from Qty, Discount and GST.
-                    A blank Discount counts as ₹0. HSN / SAC and Work item are the only boxes that may be left empty.
+                    A blank Discount counts as ₹0. HSN / SAC and Work item are the only boxes that may be left empty{issues.length > 1 && <> — but a Part line needs its Work item, so the old part can get its scrap decision when the job card is closed</>}.
                 </p>
 
                 <div className={`hidden lg:grid ${LINE_GRID} items-end px-0.5 text-xs font-medium text-gray-500`}>
@@ -307,6 +307,7 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                                     value={line.issueId || NO_ISSUE}
                                     onChange={v => update(i, { issueId: v === NO_ISSUE ? '' : v })}
                                     options={issueOptions}
+                                    error={!!e.issueId}
                                 />
                                 <input
                                     type="text"

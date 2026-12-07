@@ -116,7 +116,26 @@ function buildInitialDecisions(jobCard) {
     return decisions
 }
 
-export default function ScrapDecisionModal({ jobCard, invoicePending = false, onClose, onSuccess, onRaceError }) {
+// What the popup is closing with (MAIN-216): 'close' an Open card (as Invoice Pending when
+// `invoicePending`), 'finalize' an Invoice Pending card whose invoice has now been entered,
+// or 'redecide' on a Completed card whose resubmitted invoice changed its parts — the same
+// close_job_card_with_scrap call each time; the database goes by the card's status.
+const MODE_TEXT = {
+    finalize: {
+        title: 'Finalize Invoice',
+        subtitle: 'Set scrap disposition for each part on the invoice before the job card is fully closed.',
+        confirm: 'Confirm and Finalize',
+        busy: 'Finalizing…',
+    },
+    redecide: {
+        title: 'Scrap decision',
+        subtitle: 'The invoice\'s parts changed. Set scrap disposition for each part again; scrap already sold, written off or refurbished stays as it is.',
+        confirm: 'Save scrap decision',
+        busy: 'Saving…',
+    },
+}
+
+export default function ScrapDecisionModal({ jobCard, invoicePending = false, mode = 'close', onClose, onSuccess, onRaceError }) {
     const { userProfile } = useAuth()
     const queryClient = useQueryClient()
     const closeJobCard = useCloseJobCardWithScrap()
@@ -227,12 +246,21 @@ export default function ScrapDecisionModal({ jobCard, invoicePending = false, on
             })
 
             const newStatus = invoicePending ? 'Completed - Invoice Pending' : 'Completed'
-            // Audit: job card closure
-            await logAuditEvent(jobCard.id, 'job_cards', 'UPDATE', userProfile.id, {
-                oldData:       { status: 'Open', completed_at: null, remarks: jobCard.remarks },
-                newData:       { status: newStatus, completed_at: new Date().toISOString(), remarks: remarks.trim() || null },
-                changedFields: ['status', 'completed_at', 'remarks'],
-            })
+            // Audit: job card closure. Finalizing changes the status only; a scrap
+            // decision taken again on a Completed card changes nothing on the card.
+            if (mode === 'close') {
+                await logAuditEvent(jobCard.id, 'job_cards', 'UPDATE', userProfile.id, {
+                    oldData:       { status: 'Open', completed_at: null, remarks: jobCard.remarks },
+                    newData:       { status: newStatus, completed_at: new Date().toISOString(), remarks: remarks.trim() || null },
+                    changedFields: ['status', 'completed_at', 'remarks'],
+                })
+            } else if (mode === 'finalize') {
+                await logAuditEvent(jobCard.id, 'job_cards', 'UPDATE', userProfile.id, {
+                    oldData:       { status: jobCard.status },
+                    newData:       { status: 'Completed' },
+                    changedFields: ['status'],
+                })
+            }
 
             // Audit: each scrap_inventory row created
             for (const scrapId of result.scrap_entry_ids || []) {
@@ -293,14 +321,15 @@ export default function ScrapDecisionModal({ jobCard, invoicePending = false, on
                     setSubmitError(err.message)
                 }
             } else {
-                setSubmitError('Failed to complete job card. Please try again.')
+                setSubmitError(err?.message || 'Failed to complete job card. Please try again.')
             }
         }
     }
 
     const issuesWithParts = (jobCard.issues || []).filter(i => (i.issue_parts?.length ?? 0) > 0)
 
-    const confirmLabel = invoicePending ? 'Confirm and Close' : 'Confirm and Complete'
+    const text = MODE_TEXT[mode]
+    const confirmLabel = text?.confirm ?? (invoicePending ? 'Confirm and Close' : 'Confirm and Complete')
 
     return (
         <>
@@ -311,12 +340,12 @@ export default function ScrapDecisionModal({ jobCard, invoicePending = false, on
                 <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 shrink-0">
                     <div>
                         <h2 className="text-base font-semibold text-gray-900">
-                            {invoicePending ? 'Close Job Card — Invoice Pending' : 'Complete Job Card'}
+                            {text?.title ?? (invoicePending ? 'Close Job Card — Invoice Pending' : 'Complete Job Card')}
                         </h2>
                         <p className="text-xs text-gray-500 mt-0.5">
-                            {invoicePending
+                            {text?.subtitle ?? (invoicePending
                                 ? 'Work is done. Set scrap disposition for each part — invoice can be added later.'
-                                : 'Set scrap disposition for each part before closing.'}
+                                : 'Set scrap disposition for each part before closing.')}
                         </p>
                     </div>
                     <button
@@ -524,7 +553,9 @@ export default function ScrapDecisionModal({ jobCard, invoicePending = false, on
                         </div>
                     ))}
 
-                    {/* Remarks */}
+                    {/* Remarks — the card's closing notes, so not asked when only the scrap
+                        decision is being taken again. */}
+                    {mode !== 'redecide' && (
                     <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">
                             Remarks (optional)
@@ -537,6 +568,7 @@ export default function ScrapDecisionModal({ jobCard, invoicePending = false, on
                             className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
                         />
                     </div>
+                    )}
                 </div>
 
                 {/* Footer */}
@@ -558,7 +590,7 @@ export default function ScrapDecisionModal({ jobCard, invoicePending = false, on
                         className="px-4 py-2 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
                     >
                         {closeJobCard.isPending
-                            ? (invoicePending ? 'Closing…' : 'Completing…')
+                            ? (text?.busy ?? (invoicePending ? 'Closing…' : 'Completing…'))
                             : confirmLabel}
                     </button>
                 </div>

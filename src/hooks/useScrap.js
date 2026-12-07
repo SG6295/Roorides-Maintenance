@@ -40,6 +40,12 @@ export function useCloseJobCardWithScrap() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['job_card'] })
             queryClient.invalidateQueries({ queryKey: ['job_cards'] })
+            // MAIN-216: the same call finalizes an Invoice Pending card (its invoice then
+            // reaches finance) and takes a scrap decision again.
+            queryClient.invalidateQueries({ queryKey: ['existing_scrap'] })
+            queryClient.invalidateQueries({ queryKey: ['outsource_invoice'] })
+            queryClient.invalidateQueries({ queryKey: ['outsource_invoices'] })
+            queryClient.invalidateQueries({ queryKey: ['scrap_inventory'] })
             // The closure may have set or cleared a part's scrap default (MAIN-56),
             // so the Parts Catalog can no longer be trusted to be current.
             queryClient.invalidateQueries({ queryKey: ['parts'] })

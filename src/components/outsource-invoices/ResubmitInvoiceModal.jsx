@@ -22,6 +22,8 @@ import { formatBatchNumber, batchPath } from '../../utils/batchNumber'
 import { formatPurchaseNumber, purchaseInvoicePath } from '../../utils/purchaseInvoice'
 import { todayLocal } from '../../utils/datetime'
 import { supplierLabel } from '../../utils/codeLabels'
+import { useToast } from '../../hooks/useFeedback'
+import { linesToSaved } from '../../utils/invoiceLines'
 
 /**
  * Corrects and resubmits a rejected invoice (MAIN-120), from the Invoices list
@@ -36,7 +38,8 @@ import { supplierLabel } from '../../utils/codeLabels'
  * has. `issues` are the job card's work items when the caller already has them (the job
  * card page); from the Invoices list they are fetched.
  */
-export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIssues = null }) {
+export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIssues = null, onResubmitted }) {
+    const toast = useToast()
     const resubmit = useResubmitOutsourceInvoice()
     const { data: history = [] } = useOutsourceInvoiceHistory(invoice.id)
     const { data: suppliers = [] } = useApprovedSuppliers()
@@ -69,7 +72,7 @@ export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIs
     const { data: fetchedIssues = [] } = useJobCardIssues(invoice.job_card?.id, { enabled: jobCardInvoice && !givenIssues })
     const { data: parts = [] } = useParts()
     const issues = givenIssues ?? fetchedIssues
-    const errors = validateInvoiceForm(form, todayStr, rules)
+    const errors = validateInvoiceForm(form, todayStr, { ...rules, issueCount: issues.length })
     const changes = resubmissionChanges(start, current, supplierName, rules)
     const problem = resubmissionProblem(invoice, start, current, {
         invalid: Object.keys(errors).length > 0,
@@ -80,9 +83,22 @@ export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIs
     const submit = () => {
         setShowErrors(true)
         if (problem) return
+        // MAIN-216: changed Part lines change the job card's parts, which then need their
+        // scrap decision. The job card page asks for it (onResubmitted); from the Invoices
+        // list the exec is told where to go.
+        const partsOf = lines => JSON.stringify(linesToSaved(lines).filter(l => l.type === 'part').map(l => [l.id, l.part_id, l.issue_id, l.quantity]))
+        const partsChanged = jobCardInvoice && partsOf(start.form.lines) !== partsOf(form.lines)
         resubmit.mutate(
             { id: invoice.id, resubmission: resubmissionPayload(current, note, rules) },
-            { onSuccess: onClose },
+            {
+                onSuccess: () => {
+                    onClose()
+                    if (onResubmitted) onResubmitted()
+                    else if (partsChanged) {
+                        toast.success(`Resubmitted. The invoice's parts changed — open job card #${invoice.job_card?.job_card_number ?? ''} to decide their scrap.`)
+                    }
+                },
+            },
         )
     }
 

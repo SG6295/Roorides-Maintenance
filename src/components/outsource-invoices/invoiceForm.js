@@ -109,13 +109,15 @@ export function isInvoiceFormEmpty(f) {
  * `gst` checks the GST breakdown too, for a multi-vehicle invoice; `lines` checks a job
  * card invoice's lines and Round off instead (MAIN-214) — `errors.lines` is then one
  * object per filled line, in order, and `errors.linesMessage` says when there are none.
+ * `issueCount` is the job card's number of work items (a Part line must name one when
+ * there are several, MAIN-216).
  */
-export function validateInvoiceForm(f, today, { gst = false, lines = false } = {}) {
+export function validateInvoiceForm(f, today, { gst = false, lines = false, issueCount = 0 } = {}) {
     const errors = {}
     if (lines) {
         const filled = filledLines(f.lines)
         if (filled.length === 0) errors.linesMessage = 'Add at least one invoice line.'
-        const perLine = filled.map(lineErrors)
+        const perLine = filled.map(l => lineErrors(l, { issueCount }))
         if (perLine.some(e => Object.keys(e).length > 0)) errors.lines = perLine
         const round = roundOffProblem(f)
         if (round && filled.length > 0) errors.roundOff = round
@@ -149,7 +151,7 @@ const HEADER_BOXES = [
     ['maintenancePaymentStatus', 'Payment status reported by maintenance'],
 ]
 const LINE_BOXES = {
-    type: 'Type', description: 'Particulars', hsn: 'HSN / SAC', quantity: 'Qty',
+    type: 'Type', description: 'Particulars', issueId: 'Work item', hsn: 'HSN / SAC', quantity: 'Qty',
     rate: 'Rate before GST', discount: 'Discount', gstRate: 'GST', total: 'Line total',
 }
 
@@ -160,7 +162,7 @@ const LINE_BOXES = {
  * empty is named; one filled in wrongly says why.
  */
 export function invoiceMissingList(errors) {
-    const say = (label, msg) => (['Required', 'Must be > 0', 'Must be ≥ 0'].includes(msg) ? label : `${label} (${msg})`)
+    const say = (label, msg) => (['Required', 'Required on a Part line', 'Must be > 0', 'Must be ≥ 0'].includes(msg) ? label : `${label} (${msg})`)
     const out = HEADER_BOXES.filter(([f]) => errors[f]).map(([f, label]) => say(label, errors[f]))
     if (errors.linesMessage) out.push('At least one invoice line')
     ;(errors.lines ?? []).forEach((e, i) => {

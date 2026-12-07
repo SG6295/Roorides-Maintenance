@@ -100,6 +100,11 @@ describe('a line', () => {
         expect(lineErrors(byRate({ rate: '100', hsn: 'x'.repeat(21) })).hsn).toBe('Max 20 characters')
         // HSN / SAC and Work item may be left empty
         expect(lineErrors(byRate({ rate: '100', hsn: '', issueId: '' }))).toEqual({})
+        // …but a Part line needs its work item on a card with several
+        const part = byRate({ type: 'part', partId: 'p1', description: 'X', rate: '100', issueId: '' })
+        expect(lineErrors(part, { issueCount: 2 })).toEqual({ issueId: 'Required on a Part line' })
+        expect(lineErrors(part, { issueCount: 1 })).toEqual({})
+        expect(lineErrors(byRate({ rate: '100', issueId: '' }), { issueCount: 2 })).toEqual({})
     })
 })
 
@@ -147,8 +152,12 @@ describe('the bill', () => {
 describe('saving', () => {
     it('saves the lines in rupees and opens them again unchanged', () => {
         const saved = linesToSaved(bill())
+        // each line keeps its id, which ties its Part line to the part on the work item
+        expect(saved[0].id).toMatch(/^[0-9a-f-]{36}$/)
+        expect(savedToLines(saved)[0].id).toBe(saved[0].id)
+        expect(new Set(saved.map(l => l.id)).size).toBe(4)
         expect(saved[0]).toEqual({
-            type: 'part', part_id: 'p1', description: 'Clutch Plate', issue_id: A, hsn: null,
+            id: saved[0].id, type: 'part', part_id: 'p1', description: 'Clutch Plate', issue_id: A, hsn: null,
             quantity: 1, rate: 4200, discount: 0, gst_rate: 28, before_gst: 4200, gst: 1176, total: 5376,
         })
         expect(saved[2]).not.toHaveProperty('part_id')
@@ -208,6 +217,8 @@ describe('saving', () => {
         expect(invoiceMissingList(validateInvoiceForm(form({ roundOff: '2' }), '2026-12-07', { lines: true }))[0]).toMatch(/^Round off \(/)
         expect(invoiceMissingList(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '99999' }), '2026-12-07', { lines: true }))).toEqual(['Approved Amount (Must be ≤ invoice value)'])
         expect(invoiceMissingList(validateInvoiceForm(form(), '2026-12-07', { lines: true }))).toEqual([])
+        const untagged = form({ lines: [byRate({ type: 'part', partId: 'p1', description: 'X', rate: '100' })], roundOff: '', advanceAmount: '0' })
+        expect(invoiceMissingList(validateInvoiceForm(untagged, '2026-12-07', { lines: true, issueCount: 2 }))).toEqual(['Line 1: Work item'])
     })
 
     it('opens a saved invoice, and one from before lines were entered', () => {
