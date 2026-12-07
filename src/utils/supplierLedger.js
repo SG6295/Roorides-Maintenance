@@ -189,7 +189,7 @@ export function describeLine(line) {
         }
         case 'adjustment':
         case 'reversed': {
-            const base = `As of ${formatDate(d.as_of)} · app showed ${rupees(d.system_balance)} · confirmed ${rupees(d.confirmed_balance)} · ${d.reason}${d.created_by ? ` · by ${d.created_by}` : ''}`
+            const base = `As of ${formatDate(d.as_of)} · app showed ${fmtBalance(d.system_balance, 'supplier')} · confirmed ${fmtBalance(d.confirmed_balance, 'supplier')} · ${d.reason}${d.created_by ? ` · by ${d.created_by}` : ''}`
             const status = line.kind === 'adjustment' ? reconciliationStatus(d, 'payment', ['Unpaid', 'Part paid', 'Paid']) : null
             return {
                 title: `Reconciled against ${d.confirmed_against === 'Tally' ? 'Tally' : "the vendor's statement"}`,
@@ -258,6 +258,22 @@ export function describeAdvanceLine(line) {
             return { title: line.kind, sub: '' }
     }
 }
+
+/**
+ * A ledger balance as it is shown (MAIN-210): never with a minus sign. Below zero is money
+ * in the company's favour, said in words — a supplier is "in credit", a person has it
+ * "held" (company money with them). Zero and above read as a plain amount.
+ * side: 'supplier' | 'person'.
+ */
+export const FAVOUR_WORD = { supplier: 'in credit', person: 'held' }
+export function fmtBalance(v, side) {
+    if (v == null || v === '') return '—'
+    const paise = Math.round(Number(v) * 100)
+    return paise < 0 ? `${rupees(-paise / 100)} ${FAVOUR_WORD[side]}` : rupees(Math.abs(paise) / 100)   // abs: no "-0.00"
+}
+
+/** Shown under a statement's totals when it lists a reconciliation adjustment (MAIN-210). */
+export const ADJUSTMENT_TOTALS_NOTE = 'Owed and Paid include reconciliation adjustments: one that raises the balance is under Owed, one that lowers it under Paid.'
 
 /** A person's balance in words: "₹500.00 owed", "₹500.00 held" (company money with them), "₹0.00". */
 function owedOrHeld(v) {

@@ -2,7 +2,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import Navigation from '../components/shared/Navigation'
 import CreditDaysEditor from '../components/supplier-ledger/CreditDaysEditor'
 import { Tile } from '../components/supplier-ledger/LedgerParts'
-import { WEDNESDAY_TIP } from '../utils/supplierLedger'
+import { WEDNESDAY_TIP, fmtBalance } from '../utils/supplierLedger'
 import { useAuth } from '../hooks/useAuth'
 import { useSupplierBalances, useAdvanceBalances } from '../hooks/useSupplierLedger'
 import { LEDGER_WRITE_ROLES, ADVANCE_PEOPLE, advancePeopleNames } from '../constants/supplierLedger'
@@ -130,7 +130,7 @@ function Ledger({ company }) {
             sortLabels: ['Smallest first', 'Largest first'],
             render: r => <CreditDaysEditor supplierId={r.supplier_id} value={r.credit_days} canEdit={canWrite} />,
         },
-        moneyColumn('outstanding', 'Outstanding', { render: r => <span className="font-semibold text-gray-900">{fmtMoney(r.outstanding)}</span> }),
+        moneyColumn('outstanding', 'Outstanding', { render: r => <span className="font-semibold text-gray-900">{fmtBalance(r.outstanding, 'supplier')}</span> }),
         moneyColumn('overdue', 'Overdue', { render: r => <span className={r.overdue > 0 ? 'text-red-700 font-semibold' : 'text-gray-700'}>{money(r.overdue)}</span> }),
         moneyColumn('due_this_wednesday', `Wed ${runLabel(thisRun)}`, {
             headerClassName: 'bg-amber-50', cellClassName: 'bg-amber-50/60',
@@ -188,7 +188,7 @@ function Ledger({ company }) {
                 </div>
 
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                    <Tile label="Total outstanding" value={fmtMoney(totals.outstanding)} />
+                    <Tile label="Total outstanding" value={fmtBalance(totals.outstanding, 'supplier')} />
                     <Tile label="Overdue" value={fmtMoney(totals.overdue)} tone={totals.overdue > 0 ? 'text-red-700' : ''} note="Missed a past Wednesday run" tip={WEDNESDAY_TIP.supplier} />
                     <Tile label="Due this Wednesday" value={fmtMoney(totals.thisWed)} tone={totals.thisWed > 0 ? 'text-amber-700' : ''} note={`Run of ${fmtDate(thisRun)}`} tip={WEDNESDAY_TIP.supplier} highlight />
                     <Tile label="Due next Wednesday" value={fmtMoney(totals.nextWed)} note={`Run of ${fmtDate(nextRun)}`} tip={WEDNESDAY_TIP.supplier} />
@@ -278,7 +278,7 @@ function AdvancesPanel({ company, thisRun, nextRun }) {
             ),
         },
         { key: 'person', label: 'Ledger', sortKey: 'person', filter: 'values', render: r => <span className="text-gray-500">{r.person}</span> },
-        moneyColumn('owed', 'Owed', { render: r => <span className="font-semibold text-gray-900">{fmtMoney(r.owed)}</span> }),
+        moneyColumn('owed', 'Owed', { render: r => <span className="font-semibold text-gray-900">{fmtBalance(r.owed, 'person')}</span> }),
         moneyColumn('overdue', 'Overdue', { render: r => <span className={r.overdue > 0 ? 'text-red-700 font-semibold' : 'text-gray-700'}>{money(r.overdue)}</span> }),
         moneyColumn('due_this_wednesday', `Wed ${runLabel(thisRun)}`, {
             headerClassName: 'bg-amber-50', cellClassName: 'bg-amber-50/60',

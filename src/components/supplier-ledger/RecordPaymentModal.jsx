@@ -4,7 +4,7 @@ import LedgerModal, { CompanyLine, PrimaryButton, SecondaryButton } from './Ledg
 import { PAYMENT_METHODS, BANK_OPTIONS } from '../../constants/outsourceInvoices'
 import { paiseToInput, toPaise } from '../../utils/settlement'
 import { todayLocal } from '../../utils/datetime'
-import { invoiceOwner } from '../../utils/supplierLedger'
+import { invoiceOwner, fmtBalance } from '../../utils/supplierLedger'
 import { computePayment, advanceDefault, invoiceDefault, paymentPayload, emptyPaymentForm, isReconciliation, rupees } from '../../utils/paymentChoices'
 import { fmtMoney, fmtDate } from '../outsource-invoices/format'
 import { supplierLabel } from '../../utils/codeLabels'
@@ -107,7 +107,7 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
         <LedgerModal
             wide
             title={title}
-            subtitle={`${subtitle} · balance ${fmtMoney(balance)}`}
+            subtitle={`${subtitle} · balance ${fmtBalance(balance, side)}`}
             onClose={onClose}
             footer={<>
                 <SecondaryButton onClick={onClose}>Cancel</SecondaryButton>
@@ -257,9 +257,9 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
 
             <div className="border-t border-gray-100 pt-3 grid grid-cols-2 gap-y-1 text-sm">
                 <span className="text-gray-500">Balance now</span>
-                <span className="text-right tabular-nums">{fmtMoney(balance)}</span>
+                <span className="text-right tabular-nums">{fmtBalance(balance, side)}</span>
                 <span className="text-gray-500">After this {words.what}</span>
-                <span className="text-right tabular-nums font-semibold">{fmtMoney(paiseToInput(after))}</span>
+                <span className="text-right tabular-nums font-semibold">{fmtBalance(paiseToInput(after), side)}</span>
             </div>
 
             {errors.general && (showErrors || r.paid < 0) && <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{errors.general}</p>}

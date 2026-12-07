@@ -11,7 +11,7 @@ import {
     useRecordAdvanceRepayment, useCancelAdvanceRepayment, useReconcileAdvanceBalance, useReverseAdvanceAdjustment,
 } from '../hooks/useSupplierLedger'
 import { ADVANCE_PEOPLE, ADVANCE_RECONCILE_SOURCES, LEDGER_WRITE_ROLES } from '../constants/supplierLedger'
-import { describeAdvanceLine, WEDNESDAY_TIP } from '../utils/supplierLedger'
+import { describeAdvanceLine, fmtBalance, WEDNESDAY_TIP } from '../utils/supplierLedger'
 import { upcomingRuns } from '../utils/paymentRuns'
 import { exportAdvanceStatement } from '../utils/supplierLedgerExport'
 import { todayLocal } from '../utils/datetime'
@@ -99,7 +99,7 @@ export default function AdvanceStatement() {
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <Tile label="Owed" value={fmtMoney(bal.owed)} note={bal.owed < 0 ? `${person.name} holds company money` : null} />
+                <Tile label="Owed" value={fmtBalance(bal.owed, 'person')} />
                 <Tile label="Overdue" value={fmtMoney(bal.overdue)} tone={bal.overdue > 0 ? 'text-red-700' : ''} tip={WEDNESDAY_TIP.person} />
                 <Tile label="Due this Wednesday" value={fmtMoney(bal.due_this_wednesday)} tone={bal.due_this_wednesday > 0 ? 'text-amber-700' : ''} note={`Run of ${fmtDate(thisRun)}`} tip={WEDNESDAY_TIP.person} highlight />
                 <Tile label="Next Wednesday" value={fmtMoney(bal.due_next_wednesday)} note={bal.later > 0 ? `+ ${fmtMoney(bal.later)} later` : 'Nothing later'} tip={WEDNESDAY_TIP.person} />
@@ -111,6 +111,7 @@ export default function AdvanceStatement() {
                 lines={lines}
                 loading={linesLoading}
                 describe={describeAdvanceLine}
+                side="person"
                 actionFor={actionFor}
                 hasActions={canWrite}
                 emptyText={`No advances by ${person.name} on ${possessive(companyName)} accepted invoices yet.`}
