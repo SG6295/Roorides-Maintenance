@@ -86,6 +86,7 @@ export type Database = {
       }
       advance_repayment_links: {
         Row: {
+          adjustment_id: string | null
           advance_id: string | null
           amount: number
           created_at: string
@@ -95,6 +96,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          adjustment_id?: string | null
           advance_id?: string | null
           amount: number
           created_at?: string
@@ -103,6 +105,7 @@ export type Database = {
           repayment_id: string
         }
         Update: {
+          adjustment_id?: string | null
           advance_id?: string | null
           amount?: number
           created_at?: string
@@ -111,6 +114,13 @@ export type Database = {
           repayment_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "advance_repayment_links_adjustment_id_fkey"
+            columns: ["adjustment_id"]
+            isOneToOne: false
+            referencedRelation: "advance_ledger_adjustments"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "advance_repayment_links_advance_id_fkey"
             columns: ["advance_id"]
@@ -2789,6 +2799,7 @@ export type Database = {
       }
       supplier_payment_links: {
         Row: {
+          adjustment_id: string | null
           advance_id: string | null
           amount: number
           created_at: string
@@ -2798,6 +2809,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          adjustment_id?: string | null
           advance_id?: string | null
           amount: number
           created_at?: string
@@ -2806,6 +2818,7 @@ export type Database = {
           payment_id: string
         }
         Update: {
+          adjustment_id?: string | null
           advance_id?: string | null
           amount?: number
           created_at?: string
@@ -2814,6 +2827,13 @@ export type Database = {
           payment_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "supplier_payment_links_adjustment_id_fkey"
+            columns: ["adjustment_id"]
+            isOneToOne: false
+            referencedRelation: "supplier_ledger_adjustments"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "supplier_payment_links_advance_id_fkey"
             columns: ["advance_id"]
@@ -4036,6 +4056,7 @@ export type Database = {
         Returns: string
       }
       ledger_invoice_ref: { Args: { p_invoice_id: string }; Returns: string }
+      ledger_item_ref: { Args: { p_id: string }; Returns: string }
       ledger_rupees: { Args: { p: number }; Returns: string }
       list_base_rows: {
         Args: { p_from: string; p_list: string; p_to: string }
