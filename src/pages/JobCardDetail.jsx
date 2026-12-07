@@ -17,7 +17,7 @@ import SearchableSelect from '../components/shared/SearchableSelect'
 import CustomSelect from '../components/shared/CustomSelect'
 import { InvoiceDetailsReadOnly } from '../components/outsource-invoices/InvoiceDetailsFields'
 import JobCardInvoiceFields, { JobCardInvoiceReadOnly } from '../components/outsource-invoices/JobCardInvoiceFields'
-import { billedToIssue, savedToLines } from '../utils/invoiceLines'
+import { billedToIssue, savedToLines, scrapBlockLink } from '../utils/invoiceLines'
 import ResubmitInvoiceModal from '../components/outsource-invoices/ResubmitInvoiceModal'
 import AddGstBreakdown from '../components/outsource-invoices/AddGstBreakdown'
 import { isLockedByFinance, isRejectedInvoice } from '../constants/outsourceInvoices'
@@ -261,7 +261,7 @@ export default function JobCardDetail() {
             const { data: fresh } = await refetchJobCard()
             return fresh ?? jobCard
         } catch (e) {
-            toast.error('Failed to save invoice details: ' + e.message)
+            toast.error('Failed to save invoice details: ' + e.message, { link: scrapBlockLink(e) })
             return false
         }
     }

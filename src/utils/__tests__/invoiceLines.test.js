@@ -281,3 +281,15 @@ describe('cost per work item', () => {
         expect(billedToIssue(bill(), 'nobody')).toEqual([])
     })
 })
+
+describe('scrapBlockLink', () => {
+    it('links to the Scrap page searched for the part, only for a blocked line', async () => {
+        const { scrapBlockLink } = await import('../invoiceLines')
+        expect(scrapBlockLink({ hint: 'SCRAP_BLOCKS_LINE', details: '{"part_code": 57, "status": "sold"}' }))
+            .toEqual({ href: '/scrap?q=PRT-57', label: 'View scrap' })
+        expect(scrapBlockLink({ hint: 'SCRAP_BLOCKS_LINE', details: 'not json' }))
+            .toEqual({ href: '/scrap', label: 'View scrap' })
+        expect(scrapBlockLink({ hint: 'AMOUNT_MISMATCH', details: '{}' })).toBeNull()
+        expect(scrapBlockLink(null)).toBeNull()
+    })
+})

@@ -23,7 +23,7 @@ import { formatPurchaseNumber, purchaseInvoicePath } from '../../utils/purchaseI
 import { todayLocal } from '../../utils/datetime'
 import { supplierLabel } from '../../utils/codeLabels'
 import { useToast } from '../../hooks/useFeedback'
-import { linesToSaved } from '../../utils/invoiceLines'
+import { linesToSaved, scrapBlockLink } from '../../utils/invoiceLines'
 
 /**
  * Corrects and resubmits a rejected invoice (MAIN-120), from the Invoices list
@@ -212,7 +212,19 @@ export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIs
                                 )}
                             </div>
                         )}
-                        {resubmit.error && <p className="text-sm text-red-600">{resubmit.error.message}</p>}
+                        {resubmit.error && (
+                            <p className="text-sm text-red-600">
+                                {resubmit.error.message}
+                                {scrapBlockLink(resubmit.error) && (
+                                    <>
+                                        {' '}
+                                        <a href={scrapBlockLink(resubmit.error).href} target="_blank" rel="noreferrer" className="font-medium underline">
+                                            {scrapBlockLink(resubmit.error).label}
+                                        </a>
+                                    </>
+                                )}
+                            </p>
+                        )}
                     </div>
 
                     <div className="flex justify-end gap-3 p-5 border-t">

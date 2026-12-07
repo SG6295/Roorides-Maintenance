@@ -14,15 +14,17 @@ export function FeedbackProvider({ children }) {
 
     const dismiss = useCallback(id => setToasts(list => list.filter(t => t.id !== id)), [])
 
-    const push = useCallback((type, message) => {
+    // `link` ({ href, label }) adds a link under the message. It opens a new tab, so a
+    // form with unsaved changes stays as it is (MAIN-216: "View scrap").
+    const push = useCallback((type, message, link) => {
         const id = ++nextId.current
-        setToasts(list => [...list, { id, type, message }])
+        setToasts(list => [...list, { id, type, message, link }])
         return id
     }, [])
 
     const toast = useMemo(() => ({
         success: message => push('success', message),
-        error: message => push('error', message),
+        error: (message, options) => push('error', message, options?.link),
     }), [push])
 
     const confirm = useCallback(options => new Promise(resolve => {
@@ -71,7 +73,17 @@ function Toast({ toast, onDismiss }) {
             }`}
         >
             <Icon className={`h-5 w-5 flex-shrink-0 ${isError ? 'text-red-500' : 'text-green-500'}`} aria-hidden="true" />
-            <p className="flex-1 text-sm whitespace-pre-line break-words">{toast.message}</p>
+            <p className="flex-1 text-sm whitespace-pre-line break-words">
+                {toast.message}
+                {toast.link && (
+                    <>
+                        {' '}
+                        <a href={toast.link.href} target="_blank" rel="noreferrer" className="font-medium underline">
+                            {toast.link.label}
+                        </a>
+                    </>
+                )}
+            </p>
             <button type="button" onClick={onDismiss} aria-label="Close" className="flex-shrink-0 p-0.5 opacity-70 hover:opacity-100">
                 <XMarkIcon className="h-4 w-4" />
             </button>
