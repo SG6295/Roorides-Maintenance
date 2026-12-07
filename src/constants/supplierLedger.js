@@ -30,6 +30,9 @@ export function personName(ledger) {
 /** Mirrors supplier_ledger_adjustments_source_check. */
 export const RECONCILE_SOURCES = ['Tally', 'Vendor statement']
 
+/** Mirrors advance_ledger_adjustments_source_check (MAIN-179). */
+export const ADVANCE_RECONCILE_SOURCES = ['Tally', "Person's statement"]
+
 /** Who may record payments, reconcile and set credit days; exec reads only. */
 export const LEDGER_WRITE_ROLES = ['finance', 'super_admin']
 export const LEDGER_READ_ROLES = ['finance', 'super_admin', 'maintenance_exec']

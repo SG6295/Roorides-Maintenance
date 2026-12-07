@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { describeLine, describeAdvanceLine, invoiceOwner, invoiceSplit, balanceAsOf, isVoided } from '../supplierLedger'
+import { describeLine, describeAdvanceLine, invoiceOwner, invoiceSplit, balanceAsOf, isVoided, signedConfirmedPaise, balanceWords } from '../supplierLedger'
 
 // MAIN-119 — how ledger lines read, from get_supplier_statement / get_advance_statement rows.
 describe('invoiceSplit', () => {
@@ -168,5 +168,46 @@ describe('choosing invoices (MAIN-178)', () => {
         expect(describeAdvanceLine(adv).status).toBe('Part repaid ₹100.00 of ₹300.00')
         const given = { kind: 'advance_paid', amount: -100, detail: { paid_on: '2026-12-03', payment_method: 'Cash', amount: 100, left: 100, used_in: [] } }
         expect(describeAdvanceLine(given)).toMatchObject({ title: 'Given ahead of time · Cash', status: '₹100.00 not yet adjusted' })
+    })
+})
+
+describe("reconciling a person's balance (MAIN-179)", () => {
+    const detail = {
+        as_of: '2026-12-07', confirmed_against: 'Tally', system_balance: '0.00',
+        confirmed_balance: '20000.00', reason: 'Opening balance', created_by: 'Vijay',
+        reversed_by: 'Asha', reverse_reason: 'wrong person',
+    }
+
+    it('reads an adjustment line with both figures in words', () => {
+        expect(describeAdvanceLine({ kind: 'adjustment', detail })).toEqual({
+            title: 'Reconciled against Tally',
+            sub: 'As of 07 Dec 2026 · app showed ₹0.00 · confirmed ₹20,000.00 owed · Opening balance · by Vijay',
+        })
+    })
+
+    it('says "held" for company money with the person, never a minus sign', () => {
+        const line = { kind: 'adjustment', detail: { ...detail, confirmed_against: "Person's statement", system_balance: '300.00', confirmed_balance: '-5000.00' } }
+        expect(describeAdvanceLine(line).title).toBe("Reconciled against the person's statement")
+        expect(describeAdvanceLine(line).sub).toContain('app showed ₹300.00 owed · confirmed ₹5,000.00 held')
+        expect(describeAdvanceLine(line).sub).not.toContain('-')
+    })
+
+    it('names who reversed an adjustment and why', () => {
+        expect(describeAdvanceLine({ kind: 'reversed', detail }).sub).toContain('Reversed by Asha: wrong person')
+    })
+
+    it('signs the confirmed balance by the choice, not by a typed minus', () => {
+        expect(signedConfirmedPaise('5000', 'owes')).toBe(500000)
+        expect(signedConfirmedPaise('5000.50', 'held')).toBe(-500050)
+        expect(signedConfirmedPaise('0', 'held')).toBe(0)
+        expect(signedConfirmedPaise('-5000', 'owes')).toBeNaN()
+        expect(signedConfirmedPaise('', 'owes')).toBeNaN()
+        expect(signedConfirmedPaise('1.234', 'owes')).toBeNaN()
+    })
+
+    it('words a balance by its direction', () => {
+        const labels = { owes: 'Company owes Manjunath', held: 'Manjunath holds company money' }
+        expect(balanceWords(100, labels)).toBe('Company owes Manjunath')
+        expect(balanceWords(-100, labels)).toBe('Manjunath holds company money')
     })
 })

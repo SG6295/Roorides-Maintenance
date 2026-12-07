@@ -50,7 +50,7 @@ export function OpenItems({ items, showSupplier = false }) {
             <p className="text-xs text-gray-500 mb-3">
                 Each item counts what has been paid against it. Money not yet tied to an item — paid or given ahead of time,
                 or a reconciliation difference — is taken off the earliest-due items first; that is how the balance splits
-                across Wednesday runs. Record payment still shows each item's full amount until that money is ticked against it.
+                across Wednesday runs. {showSupplier ? 'Record repayment' : 'Record payment'} still shows each item's full amount until that money is ticked against it.
             </p>
             <div className="overflow-x-auto">
                 <table className="min-w-full text-sm">
@@ -72,7 +72,7 @@ export function OpenItems({ items, showSupplier = false }) {
                                     <td className="py-2 pr-3 whitespace-nowrap">
                                         {o.kind === 'adjustment' ? 'Reconciliation adjustment' : <>{o.invoice_no} · <OwnerLink line={o} /></>}
                                     </td>
-                                    {showSupplier && <td className="py-2 px-3 whitespace-nowrap">{o.supplier}</td>}
+                                    {showSupplier && <td className="py-2 px-3 whitespace-nowrap">{o.supplier ?? '—'}</td>}
                                     <td className="py-2 px-3 whitespace-nowrap">{fmtDate(o.due_date)}</td>
                                     <td className="py-2 px-3 whitespace-nowrap">Wed {fmtDate(o.run_date)}</td>
                                     <td className="py-2 px-3 text-right tabular-nums whitespace-nowrap">

@@ -233,6 +233,35 @@ export function useRecordAdvanceRepayment() {
     })
 }
 
+/** Reconciles a person's Advances to repay balance for one company (MAIN-179). */
+export function useReconcileAdvanceBalance() {
+    return useLedgerMutation(async ({ company, person, asOf, confirmedAgainst, confirmedBalance, reason }) => {
+        const { data, error } = await supabase.rpc('reconcile_advance_balance', {
+            p_person: person,
+            p_reconciliation: {
+                company,
+                as_of: asOf,
+                confirmed_against: confirmedAgainst,
+                confirmed_balance: confirmedBalance,
+                reason,
+            },
+        })
+        if (error) throw error
+        return data
+    })
+}
+
+/** Undoes a person's reconciliation adjustment; it stays on the statement, struck through. */
+export function useReverseAdvanceAdjustment() {
+    return useLedgerMutation(async ({ adjustmentId, reason }) => {
+        const { error } = await supabase.rpc('reverse_advance_adjustment', {
+            p_adjustment_id: adjustmentId,
+            p_reason: reason,
+        })
+        if (error) throw error
+    })
+}
+
 export function useCancelAdvanceRepayment() {
     return useLedgerMutation(async ({ repaymentId, reason }) => {
         const { error } = await supabase.rpc('cancel_advance_repayment', {

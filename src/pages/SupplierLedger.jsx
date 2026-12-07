@@ -287,13 +287,14 @@ function AdvancesPanel({ company, thisRun, nextRun }) {
         moneyColumn('due_next_wednesday', `Wed ${runLabel(nextRun)}`),
         moneyColumn('later', 'Later'),
         dateColumn('last_repaid_on', 'Last repaid', 'None yet'),
+        dateColumn('last_reconciled_on', 'Last reconciled', 'Never'),
     ]
 
     return (
         <section id="advances" className="space-y-2">
             <div>
                 <h2 className="text-lg font-semibold text-gray-900">Advances to repay</h2>
-                <p className="text-sm text-gray-500">Advances {advancePeopleNames()} paid to suppliers on {possessive(companyLabel(company))} accepted invoices, less what it has repaid them, including money given to them ahead of time.</p>
+                <p className="text-sm text-gray-500">Advances {advancePeopleNames()} paid to suppliers on {possessive(companyLabel(company))} accepted invoices, less what it has repaid them, including money given to them ahead of time and any difference posted by reconciling a balance.</p>
             </div>
             <ActiveFilters list={local.list} columns={columns} defaults={local.defaults} />
             {error ? (

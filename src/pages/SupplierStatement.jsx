@@ -9,9 +9,9 @@ import { LedgerTable, OpenItems, Tile } from '../components/supplier-ledger/Ledg
 import { useAuth } from '../hooks/useAuth'
 import {
     useSupplierBalance, useSupplierStatement, useSupplierOpenItems, useSupplierPaymentChoices,
-    useRecordSupplierPayment, useCancelSupplierPayment, useReverseAdjustment,
+    useRecordSupplierPayment, useCancelSupplierPayment, useReverseAdjustment, useReconcileSupplierBalance,
 } from '../hooks/useSupplierLedger'
-import { LEDGER_WRITE_ROLES, advancePeopleNames } from '../constants/supplierLedger'
+import { LEDGER_WRITE_ROLES, RECONCILE_SOURCES, advancePeopleNames } from '../constants/supplierLedger'
 import { describeLine, WEDNESDAY_TIP } from '../utils/supplierLedger'
 import { formatSupplierNumber } from '../utils/supplierNumber'
 import { useSupplierIdByNumber } from '../hooks/useSuppliers'
@@ -50,6 +50,7 @@ export default function SupplierStatement() {
     const recordPayment = useRecordSupplierPayment()
     const cancelPayment = useCancelSupplierPayment()
     const reverseAdjustment = useReverseAdjustment()
+    const reconcile = useReconcileSupplierBalance()
     const today = todayLocal()
 
     if (isLoading) return <Page company={company}><div className="p-8 text-center text-sm text-gray-500">Loading…</div></Page>
@@ -139,7 +140,19 @@ export default function SupplierStatement() {
                 />
             )}
             {dialog?.type === 'reconcile' && (
-                <ReconcileModal company={company} supplier={{ id: supplier.supplier_id, entity_name: supplier.entity_name, supplier_number: supplier.supplier_number }} lines={lines} onClose={close} />
+                <ReconcileModal
+                    company={company}
+                    subtitle={supplierLabel(supplier.entity_name, supplier.supplier_number)}
+                    lines={lines}
+                    sources={RECONCILE_SOURCES}
+                    defaultSource="Vendor statement"
+                    sourcePhrase="in Tally or the vendor's statement"
+                    owesLabel="Company owes the supplier"
+                    heldLabel="Supplier owes the company"
+                    mutation={reconcile}
+                    onSubmit={r => reconcile.mutate({ company, supplierId: supplier.supplier_id, ...r }, { onSuccess: close })}
+                    onClose={close}
+                />
             )}
             {dialog?.type === 'cancel' && (
                 <ReasonModal

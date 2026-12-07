@@ -3,11 +3,13 @@ import { formatPurchaseNumber } from './purchaseInvoice'
 import { formatDate, formatAs } from './datetime'
 import { personName } from '../constants/supplierLedger'
 import { supplierLabel } from './codeLabels'
+import { toPaise } from './settlement'
 
 /**
  * How ledger lines read (MAIN-119). Supplier lines come from get_supplier_statement
  * (invoice | advance | payment | advance_paid | cancelled | adjustment | reversed); a
- * person's from get_advance_statement (advance | repayment | advance_paid | cancelled).
+ * person's from get_advance_statement (advance | repayment | advance_paid | cancelled |
+ * adjustment | reversed — the last two since MAIN-179).
  * `detail` carries each kind's own fields. Lines are in recording order, by `entry_at`.
  *
  * MAIN-178: a payment names what it paid (`paid_against`) and the advances it used
@@ -58,7 +60,7 @@ function trail(d) {
  */
 export const WEDNESDAY_TIP = {
     supplier: 'Each invoice counts the payments recorded against it. Money not yet tied to an invoice — an advance not yet adjusted, or a reconciliation difference — is taken off the earliest-due invoices first. So this can be lower than the Still due shown in Record payment, until that advance is ticked against an invoice there.',
-    person: 'Each advance counts the repayments recorded against it. Money given ahead of time and not yet tied to an advance is taken off the earliest-due advances first. So this can be lower than the Still to repay shown in Record repayment, until that money is ticked against an advance there.',
+    person: 'Each advance counts the repayments recorded against it. Money not yet tied to an advance — given ahead of time, or a reconciliation difference — is taken off the earliest-due advances first. So this can be lower than the Still to repay shown in Record repayment, until that money is ticked against an advance there.',
 }
 
 export const ADJUSTED_TAG = { label: 'Advance adjusted', className: 'bg-teal-100 text-teal-800' }
@@ -215,10 +217,44 @@ export function describeAdvanceLine(line) {
                 sub: `Cancelled${d.cancelled_by ? ` by ${d.cancelled_by}` : ''}: ${d.cancel_reason ?? ''}`,
             }
         }
+        // MAIN-179: a person's balance reconciled. A balance below zero is company money the
+        // person holds, said in words, never with a minus sign.
+        case 'adjustment':
+        case 'reversed': {
+            const base = `As of ${formatDate(d.as_of)} · app showed ${owedOrHeld(d.system_balance)} · confirmed ${owedOrHeld(d.confirmed_balance)} · ${d.reason}${d.created_by ? ` · by ${d.created_by}` : ''}`
+            return {
+                title: `Reconciled against ${d.confirmed_against === 'Tally' ? 'Tally' : "the person's statement"}`,
+                sub: line.kind === 'reversed'
+                    ? `${base}. Reversed${d.reversed_by ? ` by ${d.reversed_by}` : ''}: ${d.reverse_reason ?? ''}`
+                    : base,
+            }
+        }
         default:
             return { title: line.kind, sub: '' }
     }
 }
+
+/** A person's balance in words: "₹500.00 owed", "₹500.00 held" (company money with them), "₹0.00". */
+function owedOrHeld(v) {
+    const n = Number(v ?? 0)
+    return n < 0 ? `${rupees(-n)} held` : n > 0 ? `${rupees(n)} owed` : rupees(0)
+}
+
+/**
+ * The confirmed balance of the reconcile form in paise (MAIN-179): typed without a minus
+ * sign, with a direction — 'owes' (the company owes, the usual way round) or 'held' (the
+ * other way, stored below zero). NaN for anything that is not a plain amount.
+ */
+export function signedConfirmedPaise(text, direction) {
+    const s = String(text ?? '').trim()
+    if (s === '') return NaN
+    const paise = toPaise(s)
+    if (isNaN(paise) || paise === 0) return paise
+    return direction === 'held' ? -paise : paise
+}
+
+/** Which way a balance in paise runs, in the reconcile form's own two labels. */
+export const balanceWords = (paise, labels) => (paise < 0 ? labels.held : labels.owes)
 
 /** The local calendar day a line was recorded on. */
 export const entryDay = line => formatAs(line.entry_at, 'yyyy-MM-dd', '')
