@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { PhotoIcon, PlusIcon, PencilIcon } from '@heroicons/react/24/outline'
 import Navigation from '../components/shared/Navigation'
 import { PartName } from '../components/shared/CodeName'
 import { Pagination } from '../components/shared/table/DataTable'
 import PartPictureViewer from '../components/parts/PartPictureViewer'
 import TakeOutPictureModal from '../components/parts/TakeOutPictureModal'
+import PartHistoryTab from '../components/parts/PartHistoryTab'
 import { useAuth } from '../hooks/useAuth'
 import { useToast } from '../hooks/useFeedback'
 import { usePagedRows } from '../hooks/usePagedRows'
@@ -22,13 +23,17 @@ import { companyShortLabel } from '../constants/vehicleCompanies'
  * The Part page (MAIN-177), at /parts/PRT-57: the part's Main picture, name, unit, Part No.
  * and stock per workshop and company, then its pictures — in use and not in use — and
  * Picture history. Execs and super_admins change pictures; finance views.
- * MAIN-197 adds a History tab (price and stock movements) beside Pictures.
+ * The History tab (MAIN-197, `?tab=history`) shows the price over time and every purchase
+ * and use of the part; each tab starts from a clean address, so neither inherits the
+ * other's page or filters.
  */
 export default function PartDetail() {
     const { partCode } = useParams()
     const { userProfile } = useAuth()
     const canEdit = ['maintenance_exec', 'super_admin'].includes(userProfile?.role)
     const { data: part, isLoading, error } = usePartByCode(partCode)
+    const [params] = useSearchParams()
+    const tab = params.get('tab') === 'history' ? 'history' : 'pictures'
 
     const crumbs = label => [{ label: 'Parts Catalog', href: '/inventory' }, { label }]
 
@@ -54,12 +59,22 @@ export default function PartDetail() {
     return (
         <div className="min-h-screen bg-gray-50">
             <Navigation breadcrumbs={crumbs(partRowLabel(part))} />
-            <div className="max-w-6xl mx-auto px-4 py-6 space-y-5">
+            {/* The History list has ten columns, so that tab gets the wider page. */}
+            <div className={`${tab === 'history' ? 'max-w-7xl' : 'max-w-6xl'} mx-auto px-4 py-6 space-y-5`}>
                 <PartHeader part={part} />
-                <div className="border-b border-gray-200">
-                    <span className="inline-block px-1 pb-2 text-sm font-semibold text-blue-600 border-b-2 border-blue-600">Pictures</span>
+                <div className="border-b border-gray-200 flex gap-6" role="tablist">
+                    {[['pictures', 'Pictures', '.'], ['history', 'History', '?tab=history']].map(([key, label, to]) => (
+                        <Link key={key} to={to} role="tab" aria-selected={tab === key}
+                            className={`inline-block px-1 pb-2 text-sm border-b-2 -mb-px ${tab === key
+                                ? 'font-semibold text-blue-600 border-blue-600'
+                                : 'text-gray-600 border-transparent hover:text-gray-900'}`}>
+                            {label}
+                        </Link>
+                    ))}
                 </div>
-                <PicturesTab part={part} canEdit={canEdit} />
+                {tab === 'history'
+                    ? <PartHistoryTab part={part} />
+                    : <PicturesTab part={part} canEdit={canEdit} />}
             </div>
         </div>
     )
