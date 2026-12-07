@@ -25,6 +25,7 @@ import { useConfirm } from '../../../hooks/useFeedback'
 import { auditLineKey } from '../../../utils/auditSheet'
 import { companyShortLabel } from '../../../constants/vehicleCompanies'
 import { PartName } from '../../shared/CodeName'
+import CancelAuditButton from './CancelAuditButton'
 
 // One line of the audit is one part's stock for one company (MAIN-157).
 const lineKey = item => auditLineKey(item.part_id, item.company)
@@ -361,14 +362,18 @@ export default function AuditReviewTable({ audit, items }) {
             <p className="flex items-start gap-1.5 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                 <ExclamationTriangleIcon className="w-4 h-4 flex-shrink-0 mt-px" />
                 <span>
-                    Completing the audit corrects stock and cannot be undone. To fix a wrong count
-                    afterwards, run another audit.
+                    Completing the audit corrects stock and cannot be undone. If the wrong sheet was
+                    uploaded, cancel this audit instead; stock stays as it is. To fix a wrong count
+                    after completing, run another audit.
                 </span>
             </p>
 
             {error && <p className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded-lg">{error}</p>}
 
-            <div className="flex justify-end gap-2">
+            <div className="flex items-center justify-end gap-2">
+                <div className="mr-auto">
+                    <CancelAuditButton audit={audit} disabled={busy} onError={setError} />
+                </div>
                 <button
                     onClick={handleSave}
                     disabled={!dirty || busy}
