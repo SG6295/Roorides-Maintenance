@@ -3242,8 +3242,6 @@ export type Database = {
             | Database["public"]["Enums"]["sla_status_enum"]
             | null
           photos: string[] | null
-          rated_at: string | null
-          rating_comment: string | null
           rejected_at: string | null
           rejected_reason: string | null
           rejection_comment: string | null
@@ -3277,8 +3275,6 @@ export type Database = {
             | Database["public"]["Enums"]["sla_status_enum"]
             | null
           photos?: string[] | null
-          rated_at?: string | null
-          rating_comment?: string | null
           rejected_at?: string | null
           rejected_reason?: string | null
           rejection_comment?: string | null
@@ -3311,8 +3307,6 @@ export type Database = {
             | Database["public"]["Enums"]["sla_status_enum"]
             | null
           photos?: string[] | null
-          rated_at?: string | null
-          rating_comment?: string | null
           rejected_at?: string | null
           rejected_reason?: string | null
           rejection_comment?: string | null
