@@ -714,6 +714,8 @@ export type Database = {
           job_card_id: string | null
           labour_hours: number | null
           rated_at: string | null
+          rated_by: string | null
+          rated_by_name: string | null
           rating: Database["public"]["Enums"]["rating_enum"] | null
           rating_remarks: string | null
           severity: Database["public"]["Enums"]["issue_severity"] | null
@@ -736,6 +738,8 @@ export type Database = {
           job_card_id?: string | null
           labour_hours?: number | null
           rated_at?: string | null
+          rated_by?: string | null
+          rated_by_name?: string | null
           rating?: Database["public"]["Enums"]["rating_enum"] | null
           rating_remarks?: string | null
           severity?: Database["public"]["Enums"]["issue_severity"] | null
@@ -757,6 +761,8 @@ export type Database = {
           job_card_id?: string | null
           labour_hours?: number | null
           rated_at?: string | null
+          rated_by?: string | null
+          rated_by_name?: string | null
           rating?: Database["public"]["Enums"]["rating_enum"] | null
           rating_remarks?: string | null
           severity?: Database["public"]["Enums"]["issue_severity"] | null
