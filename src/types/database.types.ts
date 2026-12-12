@@ -3961,6 +3961,7 @@ export type Database = {
         }[]
       }
       get_consumption_list: { Args: { p_query?: Json }; Returns: Json }
+      get_feedback_pending: { Args: { p_query?: Json }; Returns: Json }
       get_invoice_list: { Args: { p_query?: Json }; Returns: Json }
       get_issue_list: { Args: { p_query?: Json }; Returns: Json }
       get_job_card_list: { Args: { p_query?: Json }; Returns: Json }
