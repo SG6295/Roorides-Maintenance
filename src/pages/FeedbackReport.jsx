@@ -9,6 +9,9 @@ import Navigation from '../components/shared/Navigation'
 import { useUpdateIssue } from '../hooks/useIssues'
 import { useAuth } from '../hooks/useAuth'
 import FeedbackModal from '../components/tickets/FeedbackModal'
+import { useToast } from '../hooks/useFeedback'
+import { useUnknownVehicleNumbers } from '../hooks/useVehicleCompany'
+import { ratingAccess, ratingTitle, ratingUpdates } from '../utils/rating'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import { useLocalList } from '../hooks/useLocalList'
 import DataTable, { ActiveFilters, ListSearch } from '../components/shared/table/DataTable'
@@ -19,12 +22,13 @@ const SMILEYS = [
     { value: 'Bad', emoji: '☹️', activeColor: 'text-red-500', label: 'Bad' }
 ]
 
-function ReportFeedbackSmileys({ issue, userProfile, onRatingClick, isUpdating }) {
+function ReportFeedbackSmileys({ issue, userProfile, blocked, onRatingClick, isUpdating }) {
     const [hoveredSmiley, setHoveredSmiley] = useState(null)
     const hasRating = issue.rating !== null && issue.rating !== undefined
-    const isCreator = issue.ticket?.supervisor_id === userProfile?.employee_id
+    // A supervisor of the ticket's site, or a super admin (MAIN-217).
+    const { canRate, reason } = ratingAccess({ issue, site: issue.ticket?.site, userProfile, blocked })
 
-    if (!isCreator) {
+    if (!canRate) {
         return (
             <div className="flex items-center gap-1">
                 {SMILEYS.map((s) => (
@@ -34,9 +38,7 @@ function ReportFeedbackSmileys({ issue, userProfile, onRatingClick, isUpdating }
                             ? s.activeColor
                             : 'grayscale opacity-40 cursor-not-allowed'
                             }`}
-                        title={hasRating && issue.rating === s.value
-                            ? `${s.label}${issue.rating_remarks ? `: ${issue.rating_remarks}` : ''}`
-                            : 'Only ticket creator can provide rating'}
+                        title={hasRating && issue.rating === s.value ? ratingTitle(s.label, issue) : reason}
                     >
                         {s.emoji}
                     </span>
@@ -62,7 +64,9 @@ function ReportFeedbackSmileys({ issue, userProfile, onRatingClick, isUpdating }
                                 ? 'grayscale opacity-30 hover:grayscale-0 hover:opacity-100'
                                 : 'grayscale opacity-50 hover:grayscale-0 hover:opacity-100'
                         }`}
-                    title={hasRating ? 'Click to edit rating' : `Click to rate as ${s.label}`}
+                    title={hasRating
+                        ? (issue.rating === s.value ? `${ratingTitle(s.label, issue)} · Click to edit rating` : 'Click to edit rating')
+                        : `Click to rate as ${s.label}`}
                 >
                     {s.emoji}
                 </button>
@@ -96,8 +100,9 @@ const OPTIONS = {
         rating: r => r.rating ?? NOT_RATED,
         created_on: r => istDayOf(r.created_at),
         rated_on: r => istDayOf(r.rated_at),
+        rated_by: r => r.rated_by_name,
     },
-    search: r => [r.issue_number, r.description, r.ticket?.vehicle_number, r.ticket?.ticket_number, r.rating_remarks],
+    search: r => [r.issue_number, r.description, r.ticket?.vehicle_number, r.ticket?.ticket_number, r.rating_remarks, r.rated_by_name],
     dateField: r => istDayOf(r.created_at),
 }
 
@@ -105,6 +110,8 @@ export default function FeedbackReport() {
     const { userProfile } = useAuth()
     const queryClient = useQueryClient()
     const updateIssue = useUpdateIssue()
+    const toast = useToast()
+    const { data: unknownVehicles } = useUnknownVehicleNumbers()
 
     const defaults = useMemo(() => ({ sort: 'created_at', dir: 'desc', ...currentIstMonth() }), [])
     const [modalOpen, setModalOpen] = useState(false)
@@ -117,7 +124,7 @@ export default function FeedbackReport() {
             .from('issues')
             .select(`
                 id, issue_number, description, category, severity, status,
-                created_at, rating, rating_remarks, rated_at, ticket_id,
+                created_at, rating, rating_remarks, rated_at, rated_by_name, ticket_id,
                 ticket:ticket_id (
                     ticket_number, vehicle_number, site, supervisor_id
                 )
@@ -136,15 +143,17 @@ export default function FeedbackReport() {
         if (!selectedIssue) return
         updateIssue.mutate({
             id: selectedIssue.id,
-            updates: { rating: form.rating, rating_remarks: form.rating_remarks, rated_at: new Date().toISOString() },
+            updates: ratingUpdates(form),
             userId: userProfile?.id,
             oldData: selectedIssue
         }, {
             onSuccess: () => {
                 queryClient.invalidateQueries({ queryKey: ['feedback-report'] })
+                toast.success('Rating saved')
                 setModalOpen(false)
                 setSelectedIssue(null)
-            }
+            },
+            onError: (e) => toast.error(e.message || 'Failed to save the rating'),
         })
     }
 
@@ -186,6 +195,7 @@ export default function FeedbackReport() {
                 <ReportFeedbackSmileys
                     issue={r}
                     userProfile={userProfile}
+                    blocked={!!unknownVehicles?.has(r.ticket?.vehicle_number)}
                     onRatingClick={handleRatingClick}
                     isUpdating={updateIssue.isPending}
                 />
@@ -199,6 +209,11 @@ export default function FeedbackReport() {
             key: 'rated', label: 'Rating Date', sortKey: 'rated_at', filter: 'date', filterKey: 'rated_on',
             formatValue: d => formatDate(d),
             render: r => <span className="text-gray-600">{r.rated_at ? formatAs(r.rated_at, 'MMM d, yyyy') : '-'}</span>,
+        },
+        {
+            // Who gave the rating (MAIN-217): any supervisor of the site, or a super admin.
+            key: 'rated_by', label: 'Rated by', sortKey: 'rated_by', filter: 'values', blankLabel: 'Not rated',
+            render: r => <span className="text-gray-700">{r.rated_by_name || '-'}</span>,
         },
     ]
 

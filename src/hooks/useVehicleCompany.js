@@ -62,6 +62,24 @@ export function useSetVehicleCompany() {
 }
 
 /**
+ * Registration numbers of every Unknown vehicle (MAIN-155), as a Set — for lists that must
+ * hold back actions on them (the Feedback Report, MAIN-217).
+ */
+export function useUnknownVehicleNumbers() {
+    return useQuery({
+        queryKey: ['vehicle_company', 'unknown_numbers'],
+        queryFn: async () => {
+            const { data, error } = await supabase
+                .from('vehicles')
+                .select('registration_number')
+                .eq('company', 'unknown')
+            if (error) throw error
+            return new Set((data ?? []).map(v => v.registration_number))
+        },
+    })
+}
+
+/**
  * One vehicle's company, by its registration number — for the Unknown banner on ticket and
  * job card pages. Resolves to null when no vehicle has that number.
  */

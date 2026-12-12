@@ -95,7 +95,6 @@ export function useUpdateIssue() {
 
     return useMutation({
         mutationFn: async ({ id, updates, userId, oldData }) => {
-            console.log('useUpdateIssue: Sending to Supabase', { id, updates })
             const { data, error } = await supabase
                 .from('issues')
                 .update(updates)
@@ -103,7 +102,6 @@ export function useUpdateIssue() {
                 .select()
                 .single()
 
-            console.log('useUpdateIssue: Supabase response', { data, error })
             if (error) throw error
 
             // The database logs every change to the activity complete time itself
