@@ -41,6 +41,7 @@ import { Menu, MenuButton, MenuItem, MenuItems, Transition } from '@headlessui/r
 import { Fragment } from 'react'
 import { ISSUE_CATEGORIES, categoryOptions } from '../constants/issueCategories'
 import { useToast, useConfirm } from '../hooks/useFeedback'
+import { ratingAccess, ratingTitle, ratingUpdates } from '../utils/rating'
 import { useVehicleCompany } from '../hooks/useVehicleCompany'
 import { isUnassignedVehicle } from '../constants/vehicleCompanies'
 import UnassignedVehicleBanner from '../components/vehicles/UnassignedVehicleBanner'
@@ -267,8 +268,8 @@ function StatusBadge({ status }) {
   )
 }
 
-// Feedback Smileys Component - Enhanced with hover, creator-only, and modal
-// Uses database columns: rating ('Good', 'Ok', 'Bad'), rating_remarks, rated_at
+// Feedback Smileys: a supervisor of the ticket's site, or a super admin, rates a Done
+// issue (MAIN-217, ratingAccess). The database stamps the date and who rated.
 function FeedbackSmileys({ issue, ticket, blocked = false, userProfile, onUpdateFeedback, isUpdating }) {
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [hoveredSmiley, setHoveredSmiley] = useState(null)
@@ -279,24 +280,12 @@ function FeedbackSmileys({ issue, ticket, blocked = false, userProfile, onUpdate
     { value: 'Bad', emoji: '☹️', activeColor: 'text-red-500', label: 'Bad' }
   ]
 
-  // Only ticket creator (supervisor who created the ticket) can give/edit feedback
-  const isTicketCreator = ticket?.supervisor_id === userProfile?.employee_id
   const isDone = issue.status === 'Done'
   const hasRating = issue.rating !== null && issue.rating !== undefined
-  const canInteract = isDone && isTicketCreator
-
-  // Debug: log the comparison values
-  console.log('FeedbackSmileys debug:', {
-    'ticket.supervisor_id': ticket?.supervisor_id,
-    'userProfile.employee_id': userProfile?.employee_id,
-    isTicketCreator,
-    isDone,
-    hasRating
-  })
+  const { canRate, reason } = ratingAccess({ issue, site: ticket?.site, userProfile, blocked })
 
   const handleSubmitFeedback = (feedbackData) => {
-    onUpdateFeedback(feedbackData)
-    setIsModalOpen(false)
+    onUpdateFeedback(feedbackData, { onSuccess: () => setIsModalOpen(false) })
   }
 
   // Show greyed out smileys if issue not done
@@ -307,7 +296,7 @@ function FeedbackSmileys({ issue, ticket, blocked = false, userProfile, onUpdate
           <span
             key={s.value}
             className="text-gray-300 text-lg cursor-not-allowed grayscale opacity-50"
-            title="Feedback available after issue is marked Done"
+            title={reason}
           >
             {s.emoji}
           </span>
@@ -316,9 +305,9 @@ function FeedbackSmileys({ issue, ticket, blocked = false, userProfile, onUpdate
     )
   }
 
-  // Not ticket creator, or the vehicle is Unknown (MAIN-155) - show read-only
-  // (greyed if no rating, or show selected)
-  if (!isTicketCreator || blocked) {
+  // Can't rate (another site, not a supervisor, or the vehicle is Unknown — MAIN-155):
+  // read-only, greyed if no rating, or showing the given one
+  if (!canRate) {
     return (
       <div className="flex items-center gap-1">
         {smileys.map((s) => (
@@ -328,9 +317,7 @@ function FeedbackSmileys({ issue, ticket, blocked = false, userProfile, onUpdate
               ? s.activeColor
               : 'grayscale opacity-40 cursor-not-allowed'
               }`}
-            title={hasRating && issue.rating === s.value
-              ? `${s.label}${issue.rating_remarks ? `: ${issue.rating_remarks}` : ''}`
-              : blocked ? 'Feedback waits until finance assigns this vehicle' : 'Only ticket creator can provide feedback'}
+            title={hasRating && issue.rating === s.value ? ratingTitle(s.label, issue) : reason}
           >
             {s.emoji}
           </span>
@@ -339,7 +326,7 @@ function FeedbackSmileys({ issue, ticket, blocked = false, userProfile, onUpdate
     )
   }
 
-  // Ticket creator - can interact (add or edit rating)
+  // Can rate (add or edit)
   return (
     <>
       <div className="flex items-center gap-1">
@@ -357,7 +344,9 @@ function FeedbackSmileys({ issue, ticket, blocked = false, userProfile, onUpdate
                   ? 'grayscale opacity-30 hover:grayscale-0 hover:opacity-100'
                   : 'grayscale opacity-50 hover:grayscale-0 hover:opacity-100'
               }`}
-            title={hasRating ? 'Click to edit rating' : `Click to rate as ${s.label}`}
+            title={hasRating
+              ? (issue.rating === s.value ? `${ratingTitle(s.label, issue)} · Click to edit rating` : 'Click to edit rating')
+              : `Click to rate as ${s.label}`}
           >
             {s.emoji}
           </button>
@@ -930,25 +919,18 @@ function IssuesTab({ ticket, issues, canEdit, blocked = false, userProfile }) {
                         blocked={blocked}
                         userProfile={userProfile}
                         isUpdating={updateIssue.isPending}
-                        onUpdateFeedback={(feedbackData) => {
-                          console.log('Rating update:', {
-                            issueId: issue.id,
-                            feedbackData,
-                            updates: {
-                              rating: feedbackData.rating,
-                              rating_remarks: feedbackData.rating_remarks,
-                              rated_at: new Date().toISOString()
-                            }
-                          })
+                        onUpdateFeedback={(feedbackData, { onSuccess } = {}) => {
                           updateIssue.mutate({
                             id: issue.id,
-                            updates: {
-                              rating: feedbackData.rating,
-                              rating_remarks: feedbackData.rating_remarks,
-                              rated_at: new Date().toISOString()
-                            },
+                            updates: ratingUpdates(feedbackData),
                             userId: userProfile?.id,
                             oldData: issue
+                          }, {
+                            onSuccess: () => {
+                              toast.success('Rating saved')
+                              onSuccess?.()
+                            },
+                            onError: (e) => toast.error(e.message || 'Failed to save the rating')
                           })
                         }}
                       />
