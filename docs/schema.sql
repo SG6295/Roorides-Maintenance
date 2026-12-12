@@ -17543,8 +17543,6 @@ CREATE TABLE public.tickets (
     is_duplicate boolean DEFAULT false,
     merged_into_ticket_id uuid,
     created_by_user_id uuid NOT NULL,
-    rating_comment text,
-    rated_at timestamp with time zone,
     initial_remarks text,
     rejected_reason text,
     resolved_at timestamp with time zone,
@@ -23764,13 +23762,6 @@ CREATE POLICY "Authenticated users view parts" ON public.parts FOR SELECT USING 
 --
 
 CREATE POLICY "Authenticated users view vehicles" ON public.vehicles FOR SELECT USING ((auth.role() = 'authenticated'::text));
-
-
---
--- Name: tickets Creators can rate tickets; Type: POLICY; Schema: public; Owner: postgres
---
-
-CREATE POLICY "Creators can rate tickets" ON public.tickets FOR UPDATE TO authenticated USING ((auth.uid() = created_by_user_id)) WITH CHECK ((auth.uid() = created_by_user_id));
 
 
 --
