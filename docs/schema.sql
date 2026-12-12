@@ -5171,6 +5171,80 @@ $$;
 ALTER FUNCTION public.guard_issue_on_finished_ticket() OWNER TO postgres;
 
 --
+-- Name: guard_issue_rating(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.guard_issue_rating() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_uid     uuid := auth.uid();
+    v_role    text;
+    v_name    text;
+    v_site    text;
+    v_changed boolean;
+    v_rating_keys text[] := ARRAY['rating', 'rating_remarks', 'rated_at', 'rated_by', 'rated_by_name'];
+BEGIN
+    -- Service-role writes (the prod→staging seed, migrations) pass.
+    IF v_uid IS NULL THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT u.role, u.name INTO v_role, v_name FROM users u WHERE u.id = v_uid;
+
+    -- A supervisor may change nothing on an issue but its rating and comment.
+    IF v_role = 'supervisor'
+       AND (to_jsonb(NEW) - v_rating_keys) IS DISTINCT FROM (to_jsonb(OLD) - v_rating_keys) THEN
+        RAISE EXCEPTION 'Supervisors can only rate an issue.'
+            USING HINT = 'SUPERVISOR_RATING_ONLY';
+    END IF;
+
+    v_changed := NEW.rating IS DISTINCT FROM OLD.rating
+              OR NEW.rating_remarks IS DISTINCT FROM OLD.rating_remarks;
+
+    IF NOT v_changed THEN
+        -- Who rated and when are stamped here only; nobody sets them by hand.
+        NEW.rated_at      := OLD.rated_at;
+        NEW.rated_by      := OLD.rated_by;
+        NEW.rated_by_name := OLD.rated_by_name;
+        RETURN NEW;
+    END IF;
+
+    SELECT t.site INTO v_site FROM tickets t WHERE t.id = NEW.ticket_id;
+
+    IF NOT (
+        v_role = 'super_admin'
+        OR (v_role = 'supervisor' AND EXISTS (
+                SELECT 1 FROM user_sites us JOIN sites s ON s.id = us.site_id
+                WHERE us.user_id = v_uid AND s.name = v_site))
+    ) THEN
+        RAISE EXCEPTION 'Only a supervisor of this site can rate this issue.'
+            USING HINT = 'RATING_NOT_ALLOWED';
+    END IF;
+
+    IF NEW.status IS DISTINCT FROM 'Done' OR OLD.status IS DISTINCT FROM 'Done' THEN
+        RAISE EXCEPTION 'Issue % can be rated once it is Done.', OLD.issue_number
+            USING HINT = 'RATING_NOT_DONE';
+    END IF;
+
+    IF NEW.rating IS NULL THEN
+        RAISE EXCEPTION 'A rating can be changed but not removed.'
+            USING HINT = 'RATING_REQUIRED';
+    END IF;
+
+    -- issues.rated_at is timestamp without time zone holding UTC.
+    NEW.rated_at      := now() AT TIME ZONE 'UTC';
+    NEW.rated_by      := v_uid;
+    NEW.rated_by_name := v_name;
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.guard_issue_rating() OWNER TO postgres;
+
+--
 -- Name: guard_job_card_location_change(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -12879,7 +12953,8 @@ ALTER FUNCTION public.trg_stamp_acceptance_deadline() OWNER TO postgres;
 --
 
 CREATE FUNCTION public.update_ticket_status_on_issue_change() RETURNS trigger
-    LANGUAGE plpgsql
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
     AS $$
 DECLARE
   ticket_status TEXT;
@@ -17399,6 +17474,8 @@ CREATE TABLE public.issues (
     completed_on date,
     completed_at timestamp with time zone,
     sla_version_id uuid,
+    rated_by uuid,
+    rated_by_name text,
     CONSTRAINT check_rated_at_after_created CHECK (((rated_at IS NULL) OR (rated_at >= created_at)))
 );
 
@@ -21894,6 +21971,13 @@ CREATE TRIGGER trg_guard_issue_on_finished_ticket BEFORE INSERT ON public.issues
 
 
 --
+-- Name: issues trg_guard_issue_rating; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_guard_issue_rating BEFORE UPDATE ON public.issues FOR EACH ROW EXECUTE FUNCTION public.guard_issue_rating();
+
+
+--
 -- Name: issues trg_guard_issue_sla_version; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
@@ -26363,6 +26447,15 @@ GRANT ALL ON FUNCTION public.guard_issue_labour() TO service_role;
 GRANT ALL ON FUNCTION public.guard_issue_on_finished_ticket() TO anon;
 GRANT ALL ON FUNCTION public.guard_issue_on_finished_ticket() TO authenticated;
 GRANT ALL ON FUNCTION public.guard_issue_on_finished_ticket() TO service_role;
+
+
+--
+-- Name: FUNCTION guard_issue_rating(); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.guard_issue_rating() TO anon;
+GRANT ALL ON FUNCTION public.guard_issue_rating() TO authenticated;
+GRANT ALL ON FUNCTION public.guard_issue_rating() TO service_role;
 
 
 --
