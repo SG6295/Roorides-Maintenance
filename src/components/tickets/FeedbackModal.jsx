@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { XMarkIcon } from '@heroicons/react/24/outline'
+import { commentLabel, ratingCommentError } from '../../utils/rating'
 
 // Rating options matching database enum: 'Good', 'Ok', 'Bad'
 const RATING_OPTIONS = [
@@ -19,17 +20,25 @@ export default function FeedbackModal({
 }) {
     const [selectedRating, setSelectedRating] = useState(initialRating)
     const [remarks, setRemarks] = useState(initialRemarks || '')
+    const [error, setError] = useState(null)
 
     // Reset form when modal opens with new initial values
     useEffect(() => {
         if (isOpen) {
             setSelectedRating(initialRating)
             setRemarks(initialRemarks || '')
+            setError(null)
         }
     }, [isOpen, initialRating, initialRemarks])
 
     const handleSubmit = () => {
         if (selectedRating === null) return
+        // A Bad rating needs a comment (MAIN-221); the database refuses one without.
+        const problem = ratingCommentError(selectedRating, remarks)
+        if (problem) {
+            setError(problem)
+            return
+        }
         onSubmit({
             rating: selectedRating,
             rating_remarks: remarks.trim() || null
@@ -85,7 +94,7 @@ export default function FeedbackModal({
                                 {RATING_OPTIONS.map((option) => (
                                     <button
                                         key={option.value}
-                                        onClick={() => setSelectedRating(option.value)}
+                                        onClick={() => { setSelectedRating(option.value); setError(null) }}
                                         className={`flex flex-col items-center p-4 rounded-xl border-2 transition-all ${selectedRating === option.value
                                             ? `${option.bgColor} ${option.borderColor}`
                                             : 'border-gray-300 hover:border-gray-300 hover:bg-gray-50'
@@ -105,16 +114,19 @@ export default function FeedbackModal({
 
                         {/* Comment/Remarks */}
                         <div>
-                            <label className="block text-sm font-medium text-gray-700 mb-2">
-                                Add a comment (optional)
+                            <label htmlFor="rating-remarks" className="block text-sm font-medium text-gray-700 mb-2">
+                                {commentLabel(selectedRating)}
                             </label>
                             <textarea
+                                id="rating-remarks"
                                 value={remarks}
-                                onChange={(e) => setRemarks(e.target.value)}
-                                placeholder="Share details about the work..."
+                                onChange={(e) => { setRemarks(e.target.value); setError(null) }}
+                                placeholder={selectedRating === 'Bad' ? 'Tell maintenance what is still wrong' : 'Share details about the work...'}
                                 rows={3}
-                                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none"
+                                aria-invalid={!!error}
+                                className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none ${error ? 'border-red-500' : 'border-gray-300'}`}
                             />
+                            {error && <p className="mt-1 text-sm text-red-700">{error}</p>}
                         </div>
                     </div>
 

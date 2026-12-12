@@ -1,9 +1,13 @@
 import { useAuth } from '../hooks/useAuth'
 import { Link } from 'react-router-dom'
 import Navigation from '../components/shared/Navigation'
+import { useFeedbackPendingCount } from '../hooks/useFeedbackPending'
 
 export default function Dashboard() {
   const { userProfile } = useAuth()
+  // Feedback pending (MAIN-221): supervisors and super admin rate resolved tickets there.
+  const ratesFeedback = ['supervisor', 'super_admin'].includes(userProfile?.role)
+  const { data: feedbackPending = 0 } = useFeedbackPendingCount({ enabled: ratesFeedback })
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -77,6 +81,31 @@ export default function Dashboard() {
                   </svg>
                 </div>
                 <h3 className="text-lg font-semibold text-gray-900 mb-1">Labour</h3>
+              </Link>
+            )}
+
+            {/* Feedback pending: tickets resolved in the last 30 days still waiting for a rating */}
+            {ratesFeedback && (
+              <Link
+                to="/feedback-pending"
+                className="relative bg-white p-6 rounded-lg shadow hover:shadow-md transition-shadow flex flex-col items-center text-center group"
+              >
+                {feedbackPending > 0 && (
+                  <span
+                    className="absolute top-3 right-3 min-w-[28px] h-7 px-2 rounded-full bg-red-600 text-white text-sm font-bold flex items-center justify-center"
+                    aria-label={`${feedbackPending} waiting from the last 30 days`}
+                  >
+                    {feedbackPending}
+                  </span>
+                )}
+                <div className="w-12 h-12 bg-amber-100 rounded-full flex items-center justify-center mb-4 group-hover:bg-amber-200 transition-colors">
+                  <svg className="w-6 h-6 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" strokeWidth={2} />
+                    <path strokeLinecap="round" strokeWidth={2} d="M8.5 14.5c.9 1.3 2.1 2 3.5 2s2.6-.7 3.5-2M9 10h.01M15 10h.01" />
+                  </svg>
+                </div>
+                <h3 className="text-lg font-semibold text-gray-900 mb-1">Feedback pending</h3>
+                <p className="text-sm text-gray-500">Last 30 days</p>
               </Link>
             )}
 
