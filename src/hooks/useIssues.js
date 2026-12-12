@@ -146,6 +146,8 @@ export function useUpdateIssue() {
             queryClient.invalidateQueries({ queryKey: ['issues'] })
             queryClient.invalidateQueries({ queryKey: ['ticket', data.ticket_id] })
             queryClient.invalidateQueries({ queryKey: ['audit_logs', data.ticket_id] })
+            // A rating changes what is waiting for feedback (MAIN-221).
+            queryClient.invalidateQueries({ queryKey: ['feedback_pending'] })
             // Also invalidate job card queries if this issue has a job_card_id
             if (data.job_card_id) {
                 queryClient.invalidateQueries({ queryKey: ['job_card'] })

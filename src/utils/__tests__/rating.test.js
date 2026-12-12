@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { ratingAccess, ratingTitle, ratingUpdates, RATING_NOT_DONE, RATING_BLOCKED, RATING_NOT_ALLOWED } from '../rating'
+import { ratingAccess, ratingTitle, ratingUpdates, ratingCommentError, commentLabel, RATING_NOT_DONE, RATING_BLOCKED, RATING_NOT_ALLOWED, RATING_COMMENT_REQUIRED } from '../rating'
 
 const done = { status: 'Done' }
 const supervisor = { role: 'supervisor', sites: [{ id: 1, name: 'BWNS' }, { id: 2, name: 'KUNS' }] }
@@ -56,5 +56,27 @@ describe('ratingTitle', () => {
 describe('ratingUpdates', () => {
     it('sends only the rating and its comment', () => {
         expect(ratingUpdates({ rating: 'Good', rating_remarks: 'x', rated_at: 'y' })).toEqual({ rating: 'Good', rating_remarks: 'x' })
+    })
+})
+
+describe('ratingCommentError (MAIN-221)', () => {
+    it('needs a comment for Bad', () => {
+        expect(ratingCommentError('Bad', '')).toBe(RATING_COMMENT_REQUIRED)
+        expect(ratingCommentError('Bad', null)).toBe(RATING_COMMENT_REQUIRED)
+        expect(ratingCommentError('Bad', '   ')).toBe(RATING_COMMENT_REQUIRED)
+    })
+
+    it('accepts Bad with a comment', () => {
+        expect(ratingCommentError('Bad', 'Still pulls left')).toBeNull()
+    })
+
+    it.each(['Good', 'Ok'])('leaves the comment optional for %s', rating => {
+        expect(ratingCommentError(rating, '')).toBeNull()
+    })
+
+    it('says the comment is required only for Bad', () => {
+        expect(commentLabel('Bad')).toBe('What went wrong? (required)')
+        expect(commentLabel('Good')).toBe('Comment (optional)')
+        expect(commentLabel(null)).toBe('Comment (optional)')
     })
 })

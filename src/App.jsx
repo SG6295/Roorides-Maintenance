@@ -17,6 +17,7 @@ import AnalyticsLayout, { AnalyticsIndex } from './pages/analytics/AnalyticsLayo
 import LabourUtilisation from './pages/analytics/LabourUtilisation'
 import MaintenanceCost from './pages/analytics/MaintenanceCost'
 import FeedbackReport from './pages/FeedbackReport'
+import FeedbackPending from './pages/FeedbackPending'
 import Inventory from './pages/Inventory'
 import Scrap from './pages/Scrap'
 import VehicleHistory from './pages/VehicleHistory'
@@ -218,6 +219,14 @@ function App() {
               element={
                 <ProtectedRoute>
                   <FeedbackReport />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/feedback-pending"
+              element={
+                <ProtectedRoute allowedRoles={['supervisor', 'super_admin']}>
+                  <FeedbackPending />
                 </ProtectedRoute>
               }
             />

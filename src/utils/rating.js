@@ -6,6 +6,21 @@ export const RATING_NOT_DONE = 'Feedback available after issue is marked Done'
 export const RATING_BLOCKED = 'Feedback waits until finance assigns this vehicle'
 export const RATING_NOT_ALLOWED = 'Only a supervisor of this site can give feedback'
 
+// A Bad rating says what is still wrong (MAIN-221). Mirrors guard_issue_rating's
+// RATING_COMMENT_REQUIRED, word for word, so the screen and the database say the same.
+export const RATING_COMMENT_REQUIRED = 'A comment is needed for Bad. Say what is still wrong.'
+
+/** The comment box's label for a rating. */
+export function commentLabel(rating) {
+    return rating === 'Bad' ? 'What went wrong? (required)' : 'Comment (optional)'
+}
+
+/** Why this rating and comment cannot be saved, or null when they can. */
+export function ratingCommentError(rating, comment) {
+    if (rating === 'Bad' && !(comment ?? '').trim()) return RATING_COMMENT_REQUIRED
+    return null
+}
+
 /**
  * @param {object} args
  * @param {object} args.issue        needs `status`
