@@ -951,10 +951,22 @@ export type Database = {
           purchase_invoice_id: string | null
           round_off: number
           submitted_on: string | null
+          tds_amount: number | null
+          tds_applicable: boolean | null
+          tds_labour: number | null
+          tds_pan: string | null
+          tds_rate: number | null
           updated_at: string
+          invoice_accept_tds_problem: string | null
+          invoice_advance_tds_problem: string | null
           invoice_submitted_day: string | null
+          tds_invoice_ref: string | null
         }
-        ComputedFields: "invoice_submitted_day"
+        ComputedFields:
+          | "invoice_accept_tds_problem"
+          | "invoice_advance_tds_problem"
+          | "invoice_submitted_day"
+          | "tds_invoice_ref"
         Insert: {
           accepted_at?: string | null
           advance_amount?: number | null
@@ -978,6 +990,11 @@ export type Database = {
           purchase_invoice_id?: string | null
           round_off?: number
           submitted_on?: string | null
+          tds_amount?: number | null
+          tds_applicable?: boolean | null
+          tds_labour?: number | null
+          tds_pan?: string | null
+          tds_rate?: number | null
           updated_at?: string
         }
         Update: {
@@ -1003,6 +1020,11 @@ export type Database = {
           purchase_invoice_id?: string | null
           round_off?: number
           submitted_on?: string | null
+          tds_amount?: number | null
+          tds_applicable?: boolean | null
+          tds_labour?: number | null
+          tds_pan?: string | null
+          tds_rate?: number | null
           updated_at?: string
         }
         Relationships: [
@@ -4132,6 +4154,24 @@ export type Database = {
         Args: { p_job_card_id: string }
         Returns: boolean
       }
+      invoice_accept_tds_problem: {
+        Args: {
+          p_invoice: Omit<
+            Database["public"]["Tables"]["outsource_invoices"]["Row"],
+            Database["public"]["Tables"]["outsource_invoices"]["ComputedFields"]
+          >
+        }
+        Returns: string
+      }
+      invoice_advance_tds_problem: {
+        Args: {
+          p_invoice: Omit<
+            Database["public"]["Tables"]["outsource_invoices"]["Row"],
+            Database["public"]["Tables"]["outsource_invoices"]["ComputedFields"]
+          >
+        }
+        Returns: string
+      }
       invoice_lines_gst_breakdown: { Args: { p_lines: Json }; Returns: Json }
       invoice_lines_problem: {
         Args: { p_invoice_value: number; p_lines: Json; p_round_off: number }
@@ -4149,6 +4189,16 @@ export type Database = {
           >
         }
         Returns: string
+      }
+      invoice_tds: {
+        Args: {
+          p_invoice: Omit<
+            Database["public"]["Tables"]["outsource_invoices"]["Row"],
+            Database["public"]["Tables"]["outsource_invoices"]["ComputedFields"]
+          >
+          p_live?: boolean
+        }
+        Returns: Json
       }
       is_finance: { Args: Record<PropertyKey, never>; Returns: boolean }
       is_issue_category_retired: {
@@ -4667,6 +4717,16 @@ export type Database = {
         Args: { p_named: boolean; p_pan: string; p_supplier_id: string }
         Returns: Json
       }
+      tds_invoice_ref: {
+        Args: {
+          p_invoice: Omit<
+            Database["public"]["Tables"]["outsource_invoices"]["Row"],
+            Database["public"]["Tables"]["outsource_invoices"]["ComputedFields"]
+          >
+        }
+        Returns: string
+      }
+      tds_rupees_short: { Args: { p: number }; Returns: string }
       ticket_list_rows: {
         Args: { p_from: string; p_to: string }
         Returns: Json[]
