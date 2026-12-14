@@ -26,7 +26,7 @@ export function useApprovedSuppliers() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('suppliers')
-        .select('id, supplier_number, entity_name, nature_of_work, owner_contact, created_via')
+        .select('id, supplier_number, entity_name, nature_of_work, owner_contact, created_via, pan_number')
         .eq('status', 'approved')
         .order('entity_name')
       if (error) throw error
@@ -122,6 +122,7 @@ export function useQuickAddSupplier() {
       owner_contact,
       registered_office_address,
       nature_of_work,
+      pan_number = null,
       created_by,
       submitted_by,
     }) => {
@@ -133,6 +134,7 @@ export function useQuickAddSupplier() {
           owner_contact,
           registered_office_address,
           nature_of_work,
+          pan_number,
           status: 'approved',
           created_via: 'quick_add',
           created_by,
@@ -149,9 +151,4 @@ export function useQuickAddSupplier() {
   })
 }
 
-// Callable by anonymous users via security-definer RPC
-export async function checkPanExists(pan) {
-  const { data, error } = await supabase.rpc('check_pan_exists', { p_pan: pan })
-  if (error) throw error
-  return data // boolean
-}
+// A PAN is checked through check_supplier_pan (useTds.js, MAIN-222).

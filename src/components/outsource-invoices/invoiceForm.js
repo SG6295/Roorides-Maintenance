@@ -13,6 +13,7 @@ import {
     savedToLines,
 } from '../../utils/invoiceLines'
 import { paiseToInput } from '../../utils/settlement'
+import { advanceTdsProblem, tdsOnLabour } from '../../utils/tds'
 
 /**
  * The outsource invoice form's values and rules — shared by the job card (one vehicle)
@@ -111,8 +112,11 @@ export function isInvoiceFormEmpty(f) {
  * object per filled line, in order, and `errors.linesMessage` says when there are none.
  * `issueCount` is the job card's number of work items (a Part line must name one when
  * there are several, MAIN-216).
+ * `tds` ({ pan, rates }: the supplier's PAN and the TDS rates) checks a job card invoice's Advance
+ * leaves room for the TDS on its labour (MAIN-222); the message is `errors.advanceTds` as well as
+ * `errors.advanceAmount`, so it can be shown in full under the totals.
  */
-export function validateInvoiceForm(f, today, { gst = false, lines = false, issueCount = 0 } = {}) {
+export function validateInvoiceForm(f, today, { gst = false, lines = false, issueCount = 0, tds = null } = {}) {
     const errors = {}
     if (lines) {
         const filled = filledLines(f.lines)
@@ -136,6 +140,10 @@ export function validateInvoiceForm(f, today, { gst = false, lines = false, issu
     const adv = parseFloat(f.advanceAmount)
     if (f.advanceAmount === '' || isNaN(adv) || adv < 0) errors.advanceAmount = 'Must be ≥ 0'
     else if (!isNaN(aa) && adv > aa) errors.advanceAmount = 'Must be ≤ approved amount'
+    else if (lines && tds?.rates) {
+        const problem = advanceTdsProblem({ approved: f.approvedAmount, advance: f.advanceAmount, tds: tdsOnLabour({ lines: f.lines, pan: tds.pan, rates: tds.rates }) })
+        if (problem) errors.advanceAmount = errors.advanceTds = problem
+    }
     if (!f.maintenancePaymentStatus) errors.maintenancePaymentStatus = 'Required'
     if (gst && !lines) {
         const problem = gstBreakdownProblem(f.gstRows, f.invoiceValue)
@@ -172,6 +180,7 @@ export function invoiceMissingList(errors) {
     if (errors.roundOff) out.push(`Round off (${errors.roundOff})`)
     else if (errors.invoiceValue && !errors.linesMessage && !errors.lines) out.push(say('Invoice Value', errors.invoiceValue))
     if (errors.approvedAmount && !errors.linesMessage && !errors.lines) out.push(say('Approved Amount', errors.approvedAmount))
-    if (errors.advanceAmount) out.push(say('Advance Amount', errors.advanceAmount))
+    if (errors.advanceTds) out.push(errors.advanceTds)
+    else if (errors.advanceAmount) out.push(say('Advance Amount', errors.advanceAmount))
     return out
 }

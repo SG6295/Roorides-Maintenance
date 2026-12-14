@@ -52,6 +52,7 @@ import { ChevronUpDownIcon, CheckIcon } from '@heroicons/react/20/solid'
 import { useToast, useConfirm } from '../hooks/useFeedback'
 import { canSeeCosts, jobCardValueLabel, jobCardValueBasis } from '../utils/jobCardValue'
 import { supplierLabel, partLabel } from '../utils/codeLabels'
+import { useTdsRates } from '../hooks/useTds'
 import { SupplierName } from '../components/shared/CodeName'
 
 const JOB_LOCATION_OPTIONS = [
@@ -68,6 +69,7 @@ export default function JobCardDetail() {
     const { userProfile } = useAuth()
 
     const { data: jobCard, isLoading, refetch: refetchJobCard } = useJobCard(id)
+    const { data: tdsRates } = useTdsRates()
     const updateJobCard = useUpdateJobCard()
     // In-house work draws from this card's workshop, so the picker must show that
     // workshop's stock rather than every workshop's total.
@@ -147,7 +149,8 @@ export default function JobCardDetail() {
     // ── Handlers ──────────────────────────────────────────────────────────────
 
     // A Part line must name its work item when the card has several (MAIN-216).
-    const invoiceRules = { lines: true, issueCount: jobCard.issues?.length ?? 0 }
+    // MAIN-222: the Advance must leave room for the TDS on the bill's labour, at the supplier's PAN rate.
+    const invoiceRules = { lines: true, issueCount: jobCard.issues?.length ?? 0, tds: { pan: jobCard.supplier?.pan_number, rates: tdsRates } }
 
 
     const handleSaveJobLocation = async () => {

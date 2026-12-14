@@ -102,7 +102,7 @@ function useLedgerMutation(mutationFn, alsoInvalidate = []) {
 }
 
 /**
- * payment: { amount_paid, tds_amount, paid_on, payment_method, bank, utr, is_advance,
+ * payment: { amount_paid, paid_on, payment_method, bank, utr, is_advance,
  * invoices: [{ invoice_id, amount }], advances_used: [{ id, amount }] } — always Bill accounted (MAIN-178).
  */
 export function useRecordSupplierPayment() {

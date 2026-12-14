@@ -1,7 +1,7 @@
 
 import { useState } from 'react'
 import { Link, useLocation, Outlet } from 'react-router-dom'
-import { BellIcon, UsersIcon, ClockIcon, CubeIcon, CircleStackIcon, BuildingOffice2Icon, MapIcon, TruckIcon } from '@heroicons/react/24/outline'
+import { BellIcon, UsersIcon, ClockIcon, CubeIcon, CircleStackIcon, BuildingOffice2Icon, MapIcon, TruckIcon, ReceiptPercentIcon } from '@heroicons/react/24/outline'
 import { useAuth } from '../../hooks/useAuth'
 
 const tabs = [
@@ -11,6 +11,8 @@ const tabs = [
     { name: 'Part Units', href: '/settings/units', icon: CubeIcon, roles: ['maintenance_exec', 'super_admin'] },
     // MAIN-155: everyone views; finance and super_admin edit (checked on the page and in the database)
     { name: 'Vehicle Registration Master', href: '/settings/vehicle-registration', icon: TruckIcon, roles: [] },
+    // MAIN-222: finance and super_admin edit; maintenance execs view (checked on the page and in the database)
+    { name: 'TDS Rates', href: '/settings/tds-rates', icon: ReceiptPercentIcon, roles: ['finance', 'super_admin', 'maintenance_exec'] },
     { name: 'Workshop Locations', href: '/settings/workshops', icon: BuildingOffice2Icon, roles: ['super_admin'] },
     { name: 'Workshop Hub Mapping', href: '/settings/workshop-hubs', icon: MapIcon, roles: ['super_admin'] },
     ...(import.meta.env.VITE_ENABLE_DANGER_ZONE === 'true'

@@ -27,12 +27,15 @@ const FIELD_LABELS = {
     // A job card invoice's lines and Round off (MAIN-214).
     invoice_lines:              'Invoice lines',
     round_off:                  'Round off',
+    // Finance's switch (MAIN-222).
+    tds_applicable:             'TDS applicable',
 }
 
 const MONEY_FIELDS = ['invoice_value', 'approved_amount', 'advance_amount']
 
 function fmtValue(field, value) {
     if (value == null || value === '') return '—'
+    if (field === 'tds_applicable') return value ? 'Yes' : 'No'
     if (field === 'gst_breakdown') return breakdownLines(value).join('; ') || '—'
     if (field === 'invoice_lines') return describeSavedLines(value)
     if (field === 'round_off') return `${Number(value) < 0 ? '−' : ''}${fmtMoney(Math.abs(Number(value)).toFixed(2))}`

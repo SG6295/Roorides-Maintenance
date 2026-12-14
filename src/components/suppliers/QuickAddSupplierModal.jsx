@@ -5,6 +5,8 @@ import { useAuth } from '../../hooks/useAuth'
 import { useQuickAddSupplier } from '../../hooks/useSuppliers'
 import { supabase } from '../../lib/supabase'
 import { useConfirm } from '../../hooks/useFeedback'
+import { checkSupplierPan, useTdsRates } from '../../hooks/useTds'
+import { NO_PAN_HINT, normalizePan, panProblem } from '../../utils/tds'
 
 const EMPTY_FORM = {
   entity_name: '',
@@ -30,6 +32,10 @@ export default function QuickAddSupplierModal({ isOpen, onClose, onSuccess, init
   const [initialForm] = useState(() => ({ ...EMPTY_FORM, entity_name: initialName }))
   const [form, setForm] = useState(initialForm)
   const [submitError, setSubmitError] = useState(null)
+  // MAIN-222: optional; checked here and by the database (format, 4th letter, not another supplier's).
+  const [pan, setPan] = useState('')
+  const [panError, setPanError] = useState(null)
+  const { data: tdsRates } = useTdsRates()
 
   const { data: nowSuggestions = [] } = useQuery({
     queryKey: ['suppliers', 'nature_of_work_suggestions'],
@@ -52,19 +58,34 @@ export default function QuickAddSupplierModal({ isOpen, onClose, onSuccess, init
   const allFilled = Object.values(form).every((v) => v.trim() !== '')
 
   const handleClose = async () => {
-    if (isFormDirty(form, initialForm) && !(await confirm({
+    if ((isFormDirty(form, initialForm) || pan.trim()) && !(await confirm({
       title: 'Discard changes?',
       message: 'The supplier details you typed will be lost.',
       confirmLabel: 'Discard',
     }))) return
     setForm(initialForm)
     setSubmitError(null)
+    setPan('')
+    setPanError(null)
     onClose()
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setSubmitError(null)
+    const typedPan = normalizePan(pan)
+    let problem = panProblem(typedPan, tdsRates)
+    if (!problem && typedPan) {
+      try {
+        problem = (await checkSupplierPan(typedPan))?.message ?? null
+      } catch (err) {
+        problem = err.message
+      }
+    }
+    if (problem) {
+      setPanError(problem)
+      return
+    }
     try {
       const newSupplier = await quickAdd.mutateAsync({
         entity_name: form.entity_name.trim(),
@@ -72,15 +93,19 @@ export default function QuickAddSupplierModal({ isOpen, onClose, onSuccess, init
         owner_contact: form.owner_contact.trim(),
         registered_office_address: form.registered_office_address.trim(),
         nature_of_work: form.nature_of_work.trim(),
+        pan_number: typedPan || null,
         created_by: userProfile?.id ?? null,
         submitted_by: userProfile?.name || userProfile?.email || 'Unknown',
       })
       setForm(EMPTY_FORM)
       setSubmitError(null)
+      setPan('')
       onSuccess(newSupplier)
       onClose()
     } catch (err) {
-      setSubmitError(err.message || 'Failed to add supplier. Please try again.')
+      // A PAN the database refused (e.g. taken a moment ago) goes under its box.
+      if (['PAN_FORMAT', 'PAN_LETTER', 'PAN_TAKEN'].includes(err.hint)) setPanError(err.message)
+      else setSubmitError(err.message || 'Failed to add supplier. Please try again.')
     }
   }
 
@@ -171,6 +196,20 @@ export default function QuickAddSupplierModal({ isOpen, onClose, onSuccess, init
                   ))}
                 </datalist>
               )}
+            </Field>
+
+            <Field label="PAN (optional)">
+              <input
+                type="text"
+                value={pan}
+                maxLength={12}
+                onChange={(e) => { setPan(e.target.value.toUpperCase()); setPanError(null) }}
+                placeholder="e.g. ABCPR1234K"
+                className={`w-full border rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 ${panError ? 'border-red-400' : 'border-gray-300'}`}
+              />
+              {panError
+                ? <p className="mt-1 text-xs text-red-600">{panError}</p>
+                : <p className="mt-1 text-xs text-gray-500">{NO_PAN_HINT}</p>}
             </Field>
 
           </div>

@@ -3,6 +3,7 @@ import { describeLine, describeAdvanceLine, invoiceOwner, LINE_TAGS } from './su
 import { formatAs } from './datetime'
 import { companyShortLabel } from '../constants/vehicleCompanies'
 import { formatSupplierNumber } from './supplierNumber'
+import { tdsReturnRows, tdsStatementRows } from './tdsLedger'
 
 /**
  * Supplier ledger exports (MAIN-119), built from what the page already holds so the
@@ -63,4 +64,13 @@ export function exportSupplierStatement(supplierName, company, lines, today) {
 
 export function exportAdvanceStatement(personName, company, lines, today) {
     write(statementSheet(lines, describeAdvanceLine), 'Advances', `advances_${safe(personName)}_${co(company)}_${today}.xlsx`)
+}
+
+// MAIN-222: TDS to pay the government, for a period (Indian dates).
+export function exportTdsStatement(company, lines, { from, to }, today) {
+    write(tdsStatementRows(lines, from, to), 'TDS statement', `tds_statement_${co(company)}_${from || 'start'}_to_${to || today}.xlsx`)
+}
+
+export function exportTdsReturn(company, lines, { from, to }, today) {
+    write(tdsReturnRows(lines, from, to), 'TDS return', `tds_return_${co(company)}_${from || 'start'}_to_${to || today}.xlsx`)
 }

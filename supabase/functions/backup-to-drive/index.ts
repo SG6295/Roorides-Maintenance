@@ -26,6 +26,8 @@ const TABLES = [
   'advance_ledger_adjustments',
   // Which invoices each payment or repayment covered, and which advances it used (MAIN-178)
   'supplier_payment_links', 'advance_repayment_links',
+  // TDS on labour (MAIN-222): rates and their history, and TDS paid to the government
+  'tds_rates', 'tds_rate_changes', 'tds_payments', 'tds_payment_links', 'tds_ledger_adjustments',
   // Multi-vehicle outsource invoices (MAIN-99)
   'batch_services', 'batch_service_vehicles',
   // Workshop locations

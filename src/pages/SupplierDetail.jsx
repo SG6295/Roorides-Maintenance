@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useSupplierById, useSupplierIdByNumber, useUpdateSupplierStatus } from '../hooks/useSuppliers'
 import { formatSupplierNumber } from '../utils/supplierNumber'
@@ -5,6 +6,9 @@ import Navigation from '../components/shared/Navigation'
 import { useAuth } from '../hooks/useAuth'
 import { useToast } from '../hooks/useFeedback'
 import { supplierLabel } from '../utils/codeLabels'
+import { useTdsRates } from '../hooks/useTds'
+import { EditPanModal, SupplierChangeHistory, TdsDefaultControl } from '../components/suppliers/SupplierTdsParts'
+import { panRateNote } from '../utils/tds'
 
 const STATUS_COLORS = {
   pending: 'bg-yellow-100 text-yellow-800 border-yellow-200',
@@ -50,6 +54,10 @@ export default function SupplierDetail() {
   const { mutateAsync: updateStatus, isPending: updating } = useUpdateSupplierStatus()
 
   const isExec = ['maintenance_exec', 'super_admin'].includes(userProfile?.role)
+  // MAIN-222: finance and super admin set the PAN and TDS applicable by default.
+  const canEditTds = ['finance', 'super_admin'].includes(userProfile?.role)
+  const { data: tdsRates } = useTdsRates()
+  const [editingPan, setEditingPan] = useState(false)
 
   const handleStatus = async (status) => {
     try {
@@ -164,7 +172,22 @@ export default function SupplierDetail() {
         {/* Section 2: Statutory & Compliance */}
         <Section title="2. Statutory & Compliance" />
         <div className="bg-white rounded-xl border border-gray-200 px-4 pt-1 pb-2">
-          <Row label="PAN No." value={supplier.pan_number} mono />
+          {/* MAIN-222: always shown, with the TDS rate its 4th letter gives */}
+          <div className="flex flex-col sm:flex-row sm:items-start gap-1 py-2.5 border-b border-gray-100">
+            <span className="text-xs font-medium text-gray-500 sm:w-56 flex-shrink-0">PAN No.</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className={`text-sm ${supplier.pan_number ? 'font-mono text-gray-900' : 'text-gray-500'}`}>
+                {supplier.pan_number || 'Not recorded'}
+              </span>
+              {tdsRates && <span className="text-xs text-gray-600">· {panRateNote(supplier.pan_number, tdsRates)}</span>}
+              {canEditTds && (
+                <button type="button" onClick={() => setEditingPan(true)}
+                  className="text-xs px-2.5 py-1 text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50">
+                  Edit PAN
+                </button>
+              )}
+            </div>
+          </div>
           <Row label="PAN Copy" value={supplier.pan_copy_url} link />
           <Row label="GSTIN" value={supplier.gstin} mono />
           <Row label="GST Registration Type" value={supplier.gst_registration_type} />
@@ -201,10 +224,15 @@ export default function SupplierDetail() {
 
         {/* Section 5: Payment Terms */}
         <Section title="5. Commercial & Payment Terms" />
-        <div className="bg-white rounded-xl border border-gray-200 px-4 pt-1 pb-2 mb-8">
+        <div className="bg-white rounded-xl border border-gray-200 px-4 pt-1 pb-2">
           <Row label="Payment Terms (Credit Days)" value={supplier.payment_terms_days} />
+          <TdsDefaultControl supplier={supplier} canEdit={canEditTds} />
         </div>
+
+        {/* MAIN-222: PAN, TDS default and credit-day changes */}
+        <SupplierChangeHistory supplierId={supplier.id} />
       </div>
+      {editingPan && <EditPanModal supplier={supplier} rates={tdsRates} onClose={() => setEditingPan(false)} />}
     </div>
   )
 }

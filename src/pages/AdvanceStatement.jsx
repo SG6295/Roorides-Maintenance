@@ -162,7 +162,7 @@ export default function AdvanceStatement() {
                     onSubmit={({ paid, ...p }) => record.mutate({
                         company,
                         person: person.ledger,
-                        payment: { ...p, tds: undefined, amount: paid },   // a repayment has no TDS
+                        payment: { ...p, amount: paid },
                     }, { onSuccess: close })}
                     onClose={close}
                 />

@@ -34,3 +34,27 @@ describe('invoice form GST', () => {
         ])
     })
 })
+
+// MAIN-222 — a job card invoice's Advance must leave room for the TDS on its labour.
+describe('invoice form: the Advance and the TDS on labour', () => {
+    const line = (type, rate) => ({ key: type, id: type, type, partId: type === 'part' ? 'p1' : '', description: 'x', issueId: '', hsn: '',
+        quantity: '1', rate, discount: '', gstRate: '18', total: '', entered: 'rate' })
+    const bill = advance => ({
+        ...EMPTY_INVOICE_FORM, dateOfActivity: '2026-12-12', invoiceNo: 'RM/241', paidBy: 'NVS 659 Manjunath',
+        maintenancePaymentStatus: 'Approved', lines: [line('part', '100'), line('labour', '1000')], roundOff: '',
+        approvedEntered: false, advanceAmount: advance,
+    })
+    const rates = [{ letter: 'P', rate: 1 }, { letter: 'NO_PAN', rate: 20 }]
+
+    it('allows up to Approved − TDS', () => {
+        expect(validateInvoiceForm(bill('1288'), '2026-12-14', { lines: true, tds: { pan: 'ABCPR1234K', rates } })).toEqual({})
+    })
+    it('refuses more, with the message under the Advance box', () => {
+        const e = validateInvoiceForm(bill('1298'), '2026-12-14', { lines: true, tds: { pan: 'ABCPR1234K', rates } })
+        expect(e.advanceTds).toBe('Advance can be at most ₹1,288.00: ₹10.00 TDS on the labour (1% of ₹1,000, PAN letter P) must be kept back from the supplier.')
+        expect(e.advanceAmount).toBe(e.advanceTds)
+    })
+    it('waits for the rates before checking', () => {
+        expect(validateInvoiceForm(bill('1298'), '2026-12-14', { lines: true, tds: { pan: null, rates: undefined } })).toEqual({})
+    })
+})

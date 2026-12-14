@@ -7,6 +7,7 @@ import JobCardInvoiceFields from './JobCardInvoiceFields'
 import DocumentUpload from '../suppliers/DocumentUpload'
 import SupplierPicker from '../suppliers/SupplierPicker'
 import { validateInvoiceForm } from './invoiceForm'
+import { useTdsRates } from '../../hooks/useTds'
 import {
     resubmissionStart,
     resubmissionChanges,
@@ -72,7 +73,10 @@ export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIs
     const { data: fetchedIssues = [] } = useJobCardIssues(invoice.job_card?.id, { enabled: jobCardInvoice && !givenIssues })
     const { data: parts = [] } = useParts()
     const issues = givenIssues ?? fetchedIssues
-    const errors = validateInvoiceForm(form, todayStr, { ...rules, issueCount: issues.length })
+    // MAIN-222: the Advance must leave room for the TDS on the labour, at the chosen supplier's PAN rate.
+    const { data: tdsRates } = useTdsRates()
+    const tds = jobCardInvoice && suppliers.length ? { pan: suppliers.find(sp => sp.id === supplierId)?.pan_number ?? null, rates: tdsRates } : null
+    const errors = validateInvoiceForm(form, todayStr, { ...rules, issueCount: issues.length, tds })
     const changes = resubmissionChanges(start, current, supplierName, rules)
     const problem = resubmissionProblem(invoice, start, current, {
         invalid: Object.keys(errors).length > 0,

@@ -11,7 +11,7 @@ import { supplierLabel } from '../../utils/codeLabels'
 
 /**
  * Records money going out (MAIN-119, MAIN-178): a Bill accounted payment to a supplier
- * (with TDS), or a repayment to a person who paid a supplier upfront (no TDS).
+ * (TDS is taken off each invoice on Accept, MAIN-222), or a repayment to a person who paid a supplier upfront.
  *
  * Finance ticks the invoices it covers — each filled with what is still due, lowered for
  * a part payment, never raised above it — and any unadjusted advances it uses; Paid value
@@ -30,21 +30,22 @@ import { supplierLabel } from '../../utils/codeLabels'
  * `tds` to its function's keys. `company` is the tab's (MAIN-162), shown fixed.
  */
 export default function RecordPaymentModal({ title, subtitle, company, balance, side, personName, choices, mutation, onSubmit, onClose }) {
-    const withTds = side === 'supplier'
+    // The supplier side; TDS is no longer typed here (MAIN-222) — it comes off each invoice on Accept.
+    const isSupplier = side === 'supplier'
     const today = todayLocal()
     const [form, setForm] = useState(() => emptyPaymentForm(today))
     const [showErrors, setShowErrors] = useState(false)
     const set = patch => setForm(f => ({ ...f, ...patch }))
 
     const data = choices.data ?? { invoices: [], advances: [] }
-    const r = computePayment(data, form, { withTds })
+    const r = computePayment(data, form, { supplier: isSupplier })
     const errors = { ...r.errors }
     if (!form.paidOn) errors.paidOn = 'Required'
     else if (form.paidOn > today) errors.paidOn = 'Cannot be in the future'
     const blocked = Object.keys(errors).length > 0
 
     const balancePaise = Math.round(Number(balance ?? 0) * 100)
-    const goesOut = Math.max(isNaN(r.paid) ? 0 : r.paid, 0) + r.tds
+    const goesOut = Math.max(isNaN(r.paid) ? 0 : r.paid, 0)
     const after = balancePaise - goesOut
 
     const toggleInvoice = row => setForm(f => {
@@ -68,7 +69,7 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
         onSubmit(paymentPayload(r, form))
     }
 
-    const words = withTds
+    const words = isSupplier
         ? {
             what: 'payment',
             advanceHint: 'Paying before the bill is accepted. No invoice is chosen; it stays on the statement as an unadjusted advance until a later payment uses it. Also the way to pay a bill that is still New or on Hold.',
@@ -148,9 +149,9 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
                                     key={row.invoice_id}
                                     row={row}
                                     title={isReconciliation(row) ? reconciliationTitle(row) : <InvoiceTitle row={row} />}
-                                    sub={isReconciliation(row) ? reconciliationSub(row, withTds ? 'paid' : 'repaid', `due ${fmtDate(row.due_date)}`) : invoiceSub(row, withTds)}
+                                    sub={isReconciliation(row) ? reconciliationSub(row, isSupplier ? 'paid' : 'repaid', `due ${fmtDate(row.due_date)}`) : invoiceSub(row, isSupplier)}
                                     chip={<RunChip row={row} />}
-                                    figureLabel={withTds ? 'Still due' : 'Still to repay'}
+                                    figureLabel={isSupplier ? 'Still due' : 'Still to repay'}
                                     figure={rupees(row.due)}
                                     onToggle={() => toggleInvoice(row)}
                                     onAmount={v => setForm(f => ({ ...f, sel: { ...f.sel, [row.invoice_id]: v } }))}
@@ -197,13 +198,6 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
                         {err('amount')}
                     </div>
                 )}
-                {withTds && (
-                    <div>
-                        {label('TDS (₹)', 'pm-tds', false)}
-                        <input id="pm-tds" inputMode="decimal" value={form.tds} onChange={e => set({ tds: e.target.value })} className={inputClass} />
-                        {errors.tds && <p className="text-xs text-red-600 mt-1">{errors.tds}</p>}
-                    </div>
-                )}
                 <div>
                     {label(r.adjustmentOnly ? 'Date' : 'Date paid', 'pm-date')}
                     <input id="pm-date" type="date" max={today} value={form.paidOn} onChange={e => set({ paidOn: e.target.value })} className={inputClass} />
@@ -215,7 +209,6 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
                 <div className="rounded-lg border border-gray-200 px-3 py-2.5 grid grid-cols-[1fr_auto] gap-y-1 text-sm">
                     <span className="text-gray-500">{words.ticked} ({r.invoiceRows.filter(x => x.on).length})</span>
                     <span className="text-right tabular-nums">{rupees(r.invoiceTotal)}</span>
-                    {withTds && <><span className="text-gray-500">Less TDS</span><span className="text-right tabular-nums">{r.tds ? `− ${rupees(r.tds)}` : '₹0.00'}</span></>}
                     <span className="text-gray-500">Less advances used</span>
                     <span className="text-right tabular-nums">{r.advanceTotal ? `− ${rupees(r.advanceTotal)}` : '₹0.00'}</span>
                     <span className="font-semibold text-gray-900 border-t border-gray-200 pt-1.5 mt-0.5">{words.amountLabel.replace(' (₹)', '')} — worked out</span>
@@ -227,7 +220,7 @@ export default function RecordPaymentModal({ title, subtitle, company, balance, 
 
             {r.adjustmentOnly && (
                 <p className="text-sm text-green-800 bg-green-50 border border-green-200 rounded-lg px-3 py-2">
-                    The advances cover these {withTds ? 'invoices' : 'advances'}, so no money goes out: no method, bank or UTR is needed. This is recorded as <b>Advance adjusted</b>.
+                    The advances cover these {isSupplier ? 'invoices' : 'advances'}, so no money goes out: no method, bank or UTR is needed. This is recorded as <b>Advance adjusted</b>.
                 </p>
             )}
 
@@ -335,12 +328,16 @@ function reconciliationSub(row, doneWord, tail) {
     ].filter(Boolean).join(' · ')
 }
 
-function invoiceSub(row, withTds) {
+function invoiceSub(row, isSupplier) {
     const paid = toPaise(row.paid)
-    const paidNote = paid > 0 ? ` · ${rupees(paid)} already ${withTds ? 'paid' : 'repaid'}` : ''
-    if (!withTds) return `${supplierLabel(row.supplier, row.supplier_number) ?? ''} · advance ${fmtMoney(row.payable)}${paidNote}`
+    const paidNote = paid > 0 ? ` · ${rupees(paid)} already ${isSupplier ? 'paid' : 'repaid'}` : ''
+    if (!isSupplier) return `${supplierLabel(row.supplier, row.supplier_number) ?? ''} · advance ${fmtMoney(row.payable)}${paidNote}`
+    // "Approved ₹1,298.00 − TDS ₹10.00 = ₹1,288.00 due" (MAIN-222): what the supplier is owed.
     const advance = Number(row.advance ?? 0)
-    return `Approved ${fmtMoney(row.approved)}${advance > 0 ? ` − advance ${fmtMoney(advance)} (${row.paid_by})` : ''}${paidNote} · due ${fmtDate(row.due_date)}`
+    const tds = Number(row.tds ?? 0)
+    const less = [advance > 0 && ` − advance ${fmtMoney(advance)} (${row.paid_by})`, tds > 0 && ` − TDS ${fmtMoney(tds)}`].filter(Boolean).join('')
+    const payable = less ? ` = ${fmtMoney(row.payable)} due` : ''
+    return `Approved ${fmtMoney(row.approved)}${less}${payable}${paidNote} · due date ${fmtDate(row.due_date)}`
 }
 
 function RunChip({ row }) {

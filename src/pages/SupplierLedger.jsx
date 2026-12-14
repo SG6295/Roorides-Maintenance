@@ -12,7 +12,8 @@ import { todayLocal, formatAs } from '../utils/datetime'
 import { fmtMoney, fmtDate } from '../components/outsource-invoices/format'
 import { formatSupplierNumber, supplierLedgerPath } from '../utils/supplierNumber'
 import { LEDGER_COMPANIES, companyLedgerPath } from '../utils/companyLedger'
-import { ledgerCompanyFrom, supplierLedgerHome, advanceStatementPath, possessive } from '../utils/ledgerCompany'
+import { ledgerCompanyFrom, supplierLedgerHome, advanceStatementPath, possessive, tdsPayablePath } from '../utils/ledgerCompany'
+import { useTdsBalance } from '../hooks/useTds'
 import { companyLabel } from '../constants/vehicleCompanies'
 import { invoicesHref } from '../utils/invoiceList'
 import { useLocalList } from '../hooks/useLocalList'
@@ -230,6 +231,8 @@ function Ledger({ company }) {
 
                 <AdvancesPanel company={company} thisRun={thisRun} nextRun={nextRun} />
 
+                <TdsPanel company={company} />
+
                 <p className="text-xs text-gray-500">
                     An invoice is due its submission date plus the supplier's credit days (blank counts as 0) and goes
                     in the first Wednesday run on or after that; it is overdue once that run has passed. Payments count
@@ -309,6 +312,63 @@ function AdvancesPanel({ company, thisRun, nextRun }) {
                     rowKey={r => r.person}
                     emptyText="No one matches."
                 />
+            )}
+        </section>
+    )
+}
+
+/**
+ * TDS to pay the government (MAIN-222): what this company has deducted from suppliers' labour on
+ * accepted invoices, less the TDS payments it has made. One row; the name opens its statement.
+ */
+function TdsPanel({ company }) {
+    const { data: b, isLoading, error } = useTdsBalance(company)
+    const th = 'px-3 py-2 text-xs font-semibold text-gray-500 uppercase tracking-wide whitespace-nowrap'
+    const td = 'px-3 py-3 whitespace-nowrap'
+    return (
+        <section id="tds" className="space-y-2">
+            <div>
+                <h2 className="text-lg font-semibold text-gray-900">TDS to pay the government</h2>
+                <p className="text-sm text-gray-500">
+                    TDS {companyLabel(company)} has deducted from suppliers&apos; labour on accepted invoices, less the TDS payments it has made.
+                    Each month&apos;s TDS is due by the 7th of the next month.
+                </p>
+            </div>
+            {error ? (
+                <div className="bg-white rounded-xl border border-gray-200 p-6 text-center text-sm text-red-600">Could not load the TDS to pay: {error.message}</div>
+            ) : (
+                <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                        <thead className="bg-gray-50">
+                            <tr>
+                                <th className={`${th} text-left`}>Account</th>
+                                <th className={`${th} text-right`}>To pay</th>
+                                <th className={`${th} text-right`}>Overdue</th>
+                                <th className={`${th} text-right bg-amber-50`}>{b ? `Due ${formatAs(b.next_due_date, 'dd MMM')}` : 'Due'}</th>
+                                <th className={`${th} text-right`}>Later</th>
+                                <th className={`${th} text-left`}>Last TDS payment</th>
+                                <th className={`${th} text-left`}>Last reconciled</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {isLoading || !b ? (
+                                <tr><td colSpan={7} className={`${td} text-gray-500`}>Loading…</td></tr>
+                            ) : (
+                                <tr>
+                                    <td className={td}>
+                                        <Link to={tdsPayablePath(company)} className="font-semibold text-blue-600 hover:underline">TDS payable</Link>
+                                    </td>
+                                    <td className={`${td} text-right tabular-nums font-semibold text-gray-900`}>{fmtBalance(b.owed, 'tds')}</td>
+                                    <td className={`${td} text-right tabular-nums ${b.overdue > 0 ? 'text-red-700 font-semibold' : 'text-gray-700'}`}>{money(b.overdue)}</td>
+                                    <td className={`${td} text-right tabular-nums bg-amber-50/60 ${b.due_next > 0 ? 'text-amber-800 font-semibold' : 'text-gray-700'}`}>{money(b.due_next)}</td>
+                                    <td className={`${td} text-right tabular-nums text-gray-700`}>{money(b.later)}</td>
+                                    <td className={td}>{b.last_paid_on ? fmtDate(b.last_paid_on) : <span className="text-gray-400">None yet</span>}</td>
+                                    <td className={td}>{b.last_reconciled_on ? fmtDate(b.last_reconciled_on) : <span className="text-gray-400">Never</span>}</td>
+                                </tr>
+                            )}
+                        </tbody>
+                    </table>
+                </div>
             )}
         </section>
     )

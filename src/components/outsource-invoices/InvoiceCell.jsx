@@ -9,6 +9,7 @@ import { formatPurchaseNumber, purchaseInvoicePath } from '../../utils/purchaseI
 import { INVOICE_TYPE_LABELS } from '../../constants/outsourceInvoices'
 import { companyShortLabel } from '../../constants/vehicleCompanies'
 import { SupplierCode } from '../shared/CodeName'
+import { TdsAmountCell, TdsApplicableCell } from './TdsCells'
 
 /**
  * One cell of the Invoices list (MAIN-98), by column key — the column
@@ -84,6 +85,8 @@ export default function InvoiceCell({ columnKey, invoice: inv, canEdit, canOpen 
             : fmtMoney(inv.gst)
         case 'discount':      return fmtPaise(inv.discount)
         case 'approved':      return fmtMoney(inv.approved_amount)
+        case 'tds_applicable': return <TdsApplicableCell invoice={inv} canEdit={canEdit} />
+        case 'tds':           return <TdsAmountCell invoice={inv} />
         case 'advance':       return fmtMoney(inv.advance_amount)
         case 'payable':       return <span className="font-medium">{fmtPaise(inv.payable)}</span>
         case 'maintenance_status':

@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import { useRegisterSupplier, checkPanExists } from '../hooks/useSuppliers'
+import { useRegisterSupplier } from '../hooks/useSuppliers'
+import { checkSupplierPan } from '../hooks/useTds'
+import { PAN_FORMAT_MESSAGE, normalizePan } from '../utils/tds'
 import DocumentUpload from '../components/suppliers/DocumentUpload'
 import CustomSelect from '../components/shared/CustomSelect'
 
@@ -127,6 +129,11 @@ export default function SupplierRegistration() {
       newErrors['payment_terms_days'] = 'Enter the number of days, 0 to 365'
     }
 
+    // MAIN-222: a PAN is 5 letters, 4 digits, then 1 letter (the database checks it too).
+    if (stepNum === 2 && form.pan_number && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(normalizePan(form.pan_number))) {
+      newErrors['pan_number'] = PAN_FORMAT_MESSAGE
+    }
+
     // If entity_type is Other, the text box is required
     if (stepNum === 1 && form.entity_type === 'Other' && !form.entity_type_other.trim()) {
       newErrors['entity_type_other'] = 'Please specify the entity type'
@@ -139,13 +146,14 @@ export default function SupplierRegistration() {
   const handleNext = async () => {
     if (!validate(step)) return
 
-    // PAN duplicate check when leaving step 2
+    // PAN checks when leaving step 2 (MAIN-222): its 4th letter must have a TDS rate, and it
+    // must not be registered already. The public form is never told which supplier has it.
     if (step === 2 && form.pan_number) {
       setPanChecking(true)
       try {
-        const exists = await checkPanExists(form.pan_number)
-        if (exists) {
-          setErrors((e) => ({ ...e, pan_number: 'A supplier with this PAN is already registered.' }))
+        const problem = await checkSupplierPan(normalizePan(form.pan_number))
+        if (problem) {
+          setErrors((e) => ({ ...e, pan_number: problem.message }))
           setPanChecking(false)
           return
         }
@@ -171,7 +179,7 @@ export default function SupplierRegistration() {
     try {
       const payload = { ...form }
       // Normalise PAN to uppercase
-      payload.pan_number = payload.pan_number.toUpperCase().trim()
+      payload.pan_number = normalizePan(payload.pan_number)
       // Remove entity_type_other when not applicable
       if (payload.entity_type !== 'Other') payload.entity_type_other = null
       payload.payment_terms_days = Number(String(payload.payment_terms_days).trim())
@@ -182,6 +190,8 @@ export default function SupplierRegistration() {
     } catch (err) {
       if (err.code === '23505') {
         setSubmitError('A supplier with this PAN number is already registered.')
+      } else if (['PAN_FORMAT', 'PAN_LETTER', 'PAN_TAKEN'].includes(err.hint)) {
+        setSubmitError(err.message)
       } else {
         setSubmitError(err.message || 'Submission failed. Please try again.')
       }

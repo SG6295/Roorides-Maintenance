@@ -131,10 +131,10 @@ export default function SupplierStatement() {
                     side="supplier"
                     choices={paymentChoices}
                     mutation={recordPayment}
-                    onSubmit={({ paid, tds, ...p }) => recordPayment.mutate({
+                    onSubmit={({ paid, ...p }) => recordPayment.mutate({
                         company,
                         supplierId: supplier.supplier_id,
-                        payment: { ...p, amount_paid: paid, tds_amount: tds },
+                        payment: { ...p, amount_paid: paid },
                     }, { onSuccess: close })}
                     onClose={close}
                 />
