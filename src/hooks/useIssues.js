@@ -119,7 +119,10 @@ export function useUpdateIssue() {
 
                 // Detect job card linking/unlinking for special labeling
                 let actionType = 'issue_updated'
-                if (changedFields.includes('job_card_id')) {
+                // MAIN-223: a rating taken away reads "Rating removed by …" in the history.
+                if (changedFields.includes('rating') && oldData.rating != null && data.rating == null) {
+                    actionType = 'rating_removed'
+                } else if (changedFields.includes('job_card_id')) {
                     if (oldData.job_card_id === null && data.job_card_id !== null) {
                         actionType = 'issue_linked_to_job_card'
                     } else if (oldData.job_card_id !== null && data.job_card_id === null) {

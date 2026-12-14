@@ -45,6 +45,7 @@ import { ratingAccess, ratingTitle, ratingUpdates } from '../utils/rating'
 import { useVehicleCompany } from '../hooks/useVehicleCompany'
 import { isUnassignedVehicle } from '../constants/vehicleCompanies'
 import UnassignedVehicleBanner from '../components/vehicles/UnassignedVehicleBanner'
+import SourceBadge from '../components/shared/SourceBadge'
 
 // The address carries the ticket number (MAIN-143); the page below works by id.
 export default function TicketDetail() {
@@ -85,7 +86,10 @@ function TicketDetailById({ id }) {
   const isSupervisor = userProfile?.role === 'supervisor'
   const isExec = ['maintenance_exec', 'super_admin'].includes(userProfile?.role)
   const vehicleBlocked = isUnassignedVehicle(vehicleRecord)
-  const canAct = isExec && !vehicleBlocked
+  // MAIN-223: a ticket raised from a multi-vehicle invoice is changed only on the invoice;
+  // rating works as on any ticket.
+  const raisedFromInvoice = !!ticket.source_batch_service_id
+  const canAct = isExec && !vehicleBlocked && !raisedFromInvoice
 
   // Handle ticket rejection
   const handleRejectTicket = async ({ rejection_reason, rejection_comment }) => {
@@ -126,6 +130,7 @@ function TicketDetailById({ id }) {
                 <div className="flex items-center gap-2">
                   <h1 className="text-2xl font-bold text-gray-900">Ticket #{ticket.ticket_number}</h1>
                   <StatusBadge status={ticket.status} />
+                  <SourceBadge batchNumber={ticket.source_batch_number} canOpen={isExec || userProfile?.role === 'finance'} />
                 </div>
                 <p className="text-sm text-gray-600 mt-1">
                   Created {format(toDate(ticket.created_at), 'MMM d, yyyy')} by {ticket.supervisor_name}
@@ -180,6 +185,7 @@ function TicketDetailById({ id }) {
 
           {/* SLA Warning Banner */}
           <SLAWarning ticket={ticket} issues={issues} />
+
           {vehicleBlocked && (
             <div className="mt-3">
               <UnassignedVehicleBanner registrationNumber={ticket.vehicle_number} />
@@ -359,6 +365,7 @@ function FeedbackSmileys({ issue, ticket, blocked = false, userProfile, onUpdate
         onSubmit={handleSubmitFeedback}
         isLoading={isUpdating}
         issueDescription={issue.description}
+        issueNumber={issue.issue_number}
         initialRating={issue.rating}
         initialRemarks={issue.rating_remarks}
       />
@@ -927,7 +934,7 @@ function IssuesTab({ ticket, issues, canEdit, blocked = false, userProfile }) {
                             oldData: issue
                           }, {
                             onSuccess: () => {
-                              toast.success('Rating saved')
+                              toast.success(feedbackData.rating ? 'Rating saved' : 'Rating removed')
                               onSuccess?.()
                             },
                             onError: (e) => toast.error(e.message || 'Failed to save the rating')

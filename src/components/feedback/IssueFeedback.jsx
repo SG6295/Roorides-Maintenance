@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import RatingFace from './RatingFace'
 import { RATING_FACES, faceOf } from '../../constants/ratingFaces'
-import { commentLabel, ratingCommentError } from '../../utils/rating'
+import { commentLabel, ratingCommentError, removeRatingConfirm, NO_RATING_SELECTED } from '../../utils/rating'
+import { useConfirm } from '../../hooks/useFeedback'
 import { workDone, istDay } from '../../utils/feedbackPending'
 
 // One issue on a Feedback pending card (MAIN-221): what was wrong, the work done, and its rating.
 // Tapping a face opens the comment box and Submit under this issue; each issue saves on its own.
 export default function IssueFeedback({ issue, onSubmit, saving }) {
+    const confirm = useConfirm()
     const [draft, setDraft] = useState(null) // { rating, comment, error }
     const rated = !!issue.rating
     const open = !rated || !!draft
@@ -15,9 +17,17 @@ export default function IssueFeedback({ issue, onSubmit, saving }) {
     const inputId = `feedback-comment-${issue.id}`
     const savedFace = faceOf(issue.rating)
 
-    const pick = (value) => setDraft(d => ({ rating: value, comment: d?.comment ?? '', error: null }))
+    // MAIN-223: tapping the chosen face again unselects it; on a rated issue, Submit with
+    // none selected removes the rating after a confirmation.
+    const pick = (value) => setDraft(d => ({ rating: d?.rating === value ? null : value, comment: d?.comment ?? '', error: null }))
+    const removing = rated && !!draft && !draft.rating
 
-    const submit = () => {
+    const submit = async () => {
+        if (removing) {
+            if (!(await confirm(removeRatingConfirm(issue.issue_number)))) return
+            onSubmit({ rating: null, rating_remarks: null }, { onSuccess: () => setDraft(null) })
+            return
+        }
         if (!draft?.rating) return
         const problem = ratingCommentError(draft.rating, draft.comment)
         if (problem) {
@@ -88,6 +98,30 @@ export default function IssueFeedback({ issue, onSubmit, saving }) {
                             )
                         })}
                     </div>
+
+                    {removing && (
+                        <div className="flex flex-col gap-1.5">
+                            <span className="text-[13px] text-amber-700">{NO_RATING_SELECTED.submit}</span>
+                            <div className="flex gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setDraft(null)}
+                                    disabled={saving}
+                                    className="h-12 px-4 rounded-lg border border-gray-300 bg-white text-[15px] font-medium text-gray-700"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={submit}
+                                    disabled={saving}
+                                    className="flex-1 h-12 rounded-lg bg-blue-600 text-white text-[15px] font-semibold disabled:opacity-60"
+                                >
+                                    {saving ? 'Saving…' : 'Submit'}
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                     {draft?.rating && (
                         <div className="flex flex-col gap-1.5">

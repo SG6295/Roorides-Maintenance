@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
     plainNumber, partLine, technicianLine, workDone, issuesLeftText, recentCountText,
-    olderQuestion, emptyText, headerCountText, deckPosition, swipeDirection, istDay,
-} from '../feedbackPending'
+    olderQuestion, emptyText, headerCountText, deckPosition, swipeDirection, istDay, cardSourceText } from '../feedbackPending'
 
 describe('partLine', () => {
     it('shows a count of pieces as ×n with the part code', () => {
@@ -160,5 +159,15 @@ describe('istDay', () => {
 
     it('shows a dash for no date', () => {
         expect(istDay(null, now)).toBe('—')
+    })
+})
+
+describe('cardSourceText (MAIN-223)', () => {
+    it('names the invoice and its supplier', () => {
+        const card = { source_batch_number: 12, issues: [{ supplier: { name: 'AR PUNCHAR WORK', supplier_number: 3 } }] }
+        expect(cardSourceText(card)).toBe('From MVI-12 · SUP-3 · AR PUNCHAR WORK')
+    })
+    it('says nothing for a ticket raised by hand', () => {
+        expect(cardSourceText({ issues: [] })).toBeNull()
     })
 })

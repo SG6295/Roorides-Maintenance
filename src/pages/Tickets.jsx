@@ -15,6 +15,7 @@ import TicketCard, { SLABadge, StatusBadge } from '../components/tickets/TicketC
 import StatusShortcuts from '../components/tickets/StatusShortcuts'
 import DataTable, { ActiveFilters, AnalyticsOrigin, ColumnsButton, ListSearch, Pagination } from '../components/shared/table/DataTable'
 import { ACCEPTANCE_LABELS, COMPLETION_LABELS, TICKET_JOB_CARD_TYPE_LABELS } from '../utils/analyticsDrill'
+import { SOURCE_COLUMN } from '../components/shared/sourceColumn'
 import ColumnMenu from '../components/shared/table/ColumnMenu'
 
 // The verdicts Analytics › SLA & tickets counts (MAIN-152): hidden on the plain list, shown
@@ -105,6 +106,8 @@ export default function Tickets() {
             key: 'sla', label: 'SLA', sortKey: 'sla_due', filter: 'values', filterKey: 'sla_state',
             render: r => <TicketSla row={r} now={now} />,
         },
+        // MAIN-223: raised by hand, or by the app from a multi-vehicle invoice.
+        SOURCE_COLUMN,
         {
             key: 'acceptance_sla', label: 'Acceptance SLA', sortKey: 'acceptance_sla', filter: 'values',
             formatValue: v => ACCEPTANCE_LABELS[v] || v,

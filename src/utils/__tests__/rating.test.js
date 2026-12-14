@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { ratingAccess, ratingTitle, ratingUpdates, ratingCommentError, commentLabel, RATING_NOT_DONE, RATING_BLOCKED, RATING_NOT_ALLOWED, RATING_COMMENT_REQUIRED } from '../rating'
+import { ratingAccess, ratingTitle, ratingUpdates, ratingCommentError, commentLabel, RATING_NOT_DONE, RATING_BLOCKED, RATING_NOT_ALLOWED, RATING_COMMENT_REQUIRED, removeRatingConfirm, NO_RATING_SELECTED } from '../rating'
 
 const done = { status: 'Done' }
 const supervisor = { role: 'supervisor', sites: [{ id: 1, name: 'BWNS' }, { id: 2, name: 'KUNS' }] }
@@ -78,5 +78,20 @@ describe('ratingCommentError (MAIN-221)', () => {
         expect(commentLabel('Bad')).toBe('What went wrong? (required)')
         expect(commentLabel('Good')).toBe('Comment (optional)')
         expect(commentLabel(null)).toBe('Comment (optional)')
+    })
+})
+
+describe('removing a rating (MAIN-223)', () => {
+    it('names the issue in the confirmation', () => {
+        expect(removeRatingConfirm('T-5262-02')).toEqual({
+            title: 'Remove the rating?',
+            message: 'Remove the rating for issue T-5262-02? The ticket goes back to Resolved and appears in Feedback pending again.',
+            confirmLabel: 'Remove rating',
+            tone: 'danger',
+        })
+    })
+    it('says which button removes it', () => {
+        expect(NO_RATING_SELECTED.updateRating).toBe('No rating selected — Update Rating will remove the rating.')
+        expect(NO_RATING_SELECTED.submit).toBe('No rating selected — Submit will remove the rating.')
     })
 })

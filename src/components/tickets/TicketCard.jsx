@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { formatAs, toDate } from '../../utils/datetime'
 import SLATimer from '../shared/SLATimer'
+import { sourceTag } from '../../utils/batchRaise'
 
 export default function TicketCard({ ticket, currentDate }) {
     // The deadline is read, not computed. It used to be built here with addDays() — plain
@@ -16,13 +17,20 @@ export default function TicketCard({ ticket, currentDate }) {
             to={`/tickets/${ticket.ticket_number}`}
             className="block bg-white rounded-lg shadow border border-gray-200 card-hover p-4 sm:p-5 active:scale-[0.99] transition-transform relative"
         >
-            {/* SLA Timer - Absolute Top Right */}
+            {/* SLA Timer - Absolute Top Right. A ticket raised from a multi-vehicle invoice
+                has no SLA, so its tag sits there instead (MAIN-223). */}
             <div className="absolute top-4 right-4">
-                <SLABadge
-                    ticket={ticket}
-                    currentDate={currentDate}
-                    acceptanceDeadline={acceptanceDeadline}
-                />
+                {ticket.source_batch_number ? (
+                    <span className="inline-flex px-2.5 py-0.5 rounded-md text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {sourceTag(ticket.source_batch_number)}
+                    </span>
+                ) : (
+                    <SLABadge
+                        ticket={ticket}
+                        currentDate={currentDate}
+                        acceptanceDeadline={acceptanceDeadline}
+                    />
+                )}
             </div>
 
             <div className="flex flex-col sm:flex-row justify-between items-start gap-4 mb-3">

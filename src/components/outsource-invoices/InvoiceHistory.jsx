@@ -81,6 +81,10 @@ function lineChange(line) {
     if (changed.includes('job_card_id')) {
         parts.push(!was('job_card_id') ? 'job card linked' : !now('job_card_id') ? 'job card removed' : 'job card changed')
     }
+    // MAIN-223: what the raised ticket and job card take from the line.
+    if (changed.includes('odometer')) parts.push(`odometer ${was('odometer') ?? '—'} → ${now('odometer') ?? '—'} km`)
+    if (changed.includes('issue_category')) parts.push(`category ${was('issue_category') ?? '—'} → ${now('issue_category') ?? '—'}`)
+    if (changed.includes('location_id')) parts.push('workshop changed')
     return `${which}: ${parts.join(', ')}`
 }
 

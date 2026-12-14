@@ -134,3 +134,15 @@ export function istDay(value, now = new Date()) {
         timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }),
     }).format(d)
 }
+
+/**
+ * "From MVI-12 · SUP-3 · AR PUNCHAR WORK" on a ticket the app raised from a multi-vehicle
+ * invoice (MAIN-223), so the supervisor knows whose work at the parking lot they rate;
+ * null for a ticket raised by hand.
+ */
+export function cardSourceText(card) {
+    if (!card?.source_batch_number) return null
+    const supplier = card.issues?.find(i => i.supplier)?.supplier
+    const who = supplier ? ` · ${supplierLabel(supplier.name, supplier.supplier_number)}` : ''
+    return `From MVI-${card.source_batch_number}${who}`
+}

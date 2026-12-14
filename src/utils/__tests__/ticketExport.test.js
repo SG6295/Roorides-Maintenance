@@ -47,7 +47,7 @@ function roundTrip(rows) {
 }
 
 describe('buildTicketExportRows', () => {
-    it('produces the six columns in the specified order', () => {
+    it('produces the columns in the specified order, Source last (MAIN-223)', () => {
         const [row] = buildTicketExportRows([ticket()], EMAILS)
         expect(Object.keys(row)).toEqual([
             'Ticket ID',
@@ -56,7 +56,13 @@ describe('buildTicketExportRows', () => {
             'Site',
             'Vehicle Number',
             'Status',
+            'Source',
         ])
+    })
+
+    it('names a ticket raised from a multi-vehicle invoice', () => {
+        expect(buildTicketExportRows([ticket()], EMAILS)[0].Source).toBe('Raised by hand')
+        expect(buildTicketExportRows([ticket({ source_batch_number: 12 })], EMAILS)[0].Source).toBe('Multi-vehicle invoice (MVI-12)')
     })
 
     it('keeps the ticket ID a number and maps each field', () => {

@@ -8,9 +8,20 @@ import {
     useBatchNumberById,
     useSaveBatchService,
     useCancelBatchService,
-    useRestoreBatchService,
     useOutsourceJobCardsForVehicles,
 } from '../hooks/useBatchServices'
+import { useSiteWorkshops } from '../hooks/useSiteWorkshops'
+import { useWorkshopLocations } from '../hooks/useWorkshopLocations'
+import { ISSUE_CATEGORIES } from '../constants/issueCategories'
+import {
+    raisesWork,
+    categoryError,
+    workshopError,
+    needsNewCard,
+    siteNeedsWorkshop,
+    raisedStatusText,
+    odometerError,
+} from '../utils/batchRaise'
 import { useApprovedSuppliers } from '../hooks/useSuppliers'
 import { useActiveSites } from '../hooks/useSites'
 import { useVehicles } from '../hooks/useVehicles'
@@ -56,6 +67,10 @@ const newLine = fields => ({
     quantity: '1',
     job_card_id: '',
     linked_job_card: null,
+    // MAIN-223: what the raised ticket and job card take from the line.
+    odometer: '',
+    issue_category: '',
+    location_id: '',
     ...fields,
 })
 
@@ -66,10 +81,12 @@ const inputClass = (hasError, padding = 'py-2') =>
 
 /**
  * A multi-vehicle outsource invoice (MAIN-99): one vendor invoice covering work on many
- * vehicles, recorded with no ticket and no job card. Each line is one vehicle and one
- * kind of work, priced rate × quantity (MAIN-112). `/multi-vehicle-invoices/new` creates
- * one; `/multi-vehicle-invoices/MVI-12` edits it until finance records a payment, and is
- * read-only after that and for finance.
+ * vehicles. Each line is one vehicle and one kind of work, priced rate × quantity
+ * (MAIN-112). Saving raises a ticket and an outsourced job card for every bus the exec
+ * leaves unlinked, with a Done issue per line, so the site's supervisor can rate the work
+ * (MAIN-223). `/multi-vehicle-invoices/new` creates one; `/multi-vehicle-invoices/MVI-12`
+ * edits it until finance accepts it, and is read-only after that, once cancelled, and for
+ * finance.
  */
 export default function BatchServiceDetail() {
     const { number } = useParams()
@@ -94,8 +111,8 @@ export default function BatchServiceDetail() {
                 ) : (
                     // Keyed by batch, not by its updated_at: the form already holds what it just
                     // saved, and a remount on every save would drop the "Saved." confirmation.
-                    // The status is in the key because cancelling and restoring change the lines'
-                    // job card links outside the form.
+                    // The status is in the key because cancelling changes the lines' job card
+                    // links outside the form.
                     <BatchForm key={batch ? `${batch.id}-${batch.status}` : 'new'} batch={isNew ? null : batch} />
                 )}
             </div>
@@ -130,6 +147,9 @@ function BatchForm({ batch }) {
             quantity: v.quantity != null ? String(v.quantity) : '1',
             job_card_id: v.job_card_id ?? '',
             linked_job_card: v.linked_job_card,
+            odometer: v.odometer != null ? String(v.odometer) : '',
+            issue_category: v.issue_category ?? '',
+            location_id: v.location_id ?? '',
         })),
     )
     const [rateForAll, setRateForAll] = useState('')
@@ -141,6 +161,8 @@ function BatchForm({ batch }) {
     const [resubmitNote, setResubmitNote] = useState('')
 
     const { data: jobCards = [] } = useOutsourceJobCardsForVehicles(lines.map(l => l.vehicle_number))
+    const { data: siteWorkshops = [] } = useSiteWorkshops()
+    const { data: workshops = [] } = useWorkshopLocations()
 
     const isExec = EXEC_ROLES.includes(userProfile?.role)
     // Once finance has accepted the invoice it is in the supplier ledger (MAIN-118).
@@ -148,7 +170,7 @@ function BatchForm({ batch }) {
     const cancelled = batch?.status === 'Cancelled'
     const rejected = isRejectedInvoice(batch?.invoice)
     if (batch && (!isExec || lockedByFinance || cancelled)) {
-        return <BatchReadOnly batch={batch} lockedByFinance={isExec && lockedByFinance && !cancelled} canRestore={isExec && cancelled} />
+        return <BatchReadOnly batch={batch} lockedByFinance={isExec && lockedByFinance && !cancelled} />
     }
 
     const invoiceErrs = validateInvoiceForm(invoiceForm, todayStr, { gst: true })
@@ -162,7 +184,13 @@ function BatchForm({ batch }) {
     // What each line still lacks. The database checks the same things.
     const isOther = line => line.work_type === OTHER_WORK_TYPE
     const lacksWork = line => !line.work_type || (isOther(line) && !line.work_type_other.trim())
-    const lacksJobCard = line => isOther(line) && !line.job_card_id
+    // MAIN-223: a line whose job card the app raises needs a category for Other work, and
+    // a workshop when its site has none in Workshop Hub Mapping.
+    const batchId = batch?.id ?? null
+    const siteNameById = new Map(sites.map(s => [s.id, s.name]))
+    const mappedSites = new Set(siteWorkshops.map(m => siteNameById.get(m.site_id)).filter(Boolean))
+    const lacksCategory = line => !!categoryError(line, batchId)
+    const lacksWorkshop = line => !!workshopError(line, batchId, mappedSites, lines)
     // A vehicle may have one line per standard work type; Other repeats freely.
     const duplicateKeys = new Set()
     const seen = new Map()
@@ -185,7 +213,9 @@ function BatchForm({ batch }) {
         company: wrongCompany.size,
         work: lines.filter(lacksWork).length,
         site: lines.filter(l => !l.site).length,
-        jobCard: lines.filter(lacksJobCard).length,
+        category: lines.filter(lacksCategory).length,
+        workshop: lines.filter(lacksWorkshop).length,
+        odometer: lines.filter(l => odometerError(l.odometer)).length,
         duplicate: duplicateKeys.size,
     }
     const linesAddUp = lines.length > 0 && summary.invalid.length === 0 && summary.difference === 0
@@ -255,6 +285,9 @@ function BatchForm({ batch }) {
                     site: l.site,
                     work_type: l.work_type,
                     work_type_other: isOther(l) ? l.work_type_other.trim() : null,
+                    issue_category: isOther(l) && raisesWork(l, batchId) ? (l.issue_category || null) : null,
+                    odometer: l.odometer.trim() || null,
+                    location_id: l.location_id || null,
                     rate: l.rate,
                     quantity: l.quantity,
                     job_card_id: l.job_card_id || null,
@@ -277,7 +310,7 @@ function BatchForm({ batch }) {
                 {batch ? `Multi-vehicle invoice ${formatBatchNumber(batch.batch_number)}` : 'New multi-vehicle invoice'}
             </h1>
             <p className="text-sm text-gray-500 -mt-2">
-                One vendor invoice covering several vehicles. No ticket or job card is created; each vehicle's history shows its work.
+                One vendor invoice covering several vehicles. Each bus gets a ticket and an outsourced job card, so its supervisor can rate the work. Link one that already exists, or leave it empty and one is raised when you save.
             </p>
             {rejected && (
                 <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
@@ -359,6 +392,7 @@ function BatchForm({ batch }) {
                                     <th className="text-left font-medium py-1">Vehicle</th>
                                     <th className="text-left font-medium py-1 px-2">Site</th>
                                     <th className="text-left font-medium py-1 px-2">Type of work</th>
+                                    <th className="text-right font-medium py-1 pl-2 pr-5">Odometer (km)</th>
                                     <th className="text-right font-medium py-1 pl-2 pr-5">Rate (₹)</th>
                                     <th className="text-right font-medium py-1 pl-2 pr-5">Qty</th>
                                     <th className="text-right font-medium py-1 px-2">Amount</th>
@@ -403,6 +437,23 @@ function BatchForm({ batch }) {
                                                             compact
                                                         />
                                                     )}
+                                                    {siteNeedsWorkshop(line.site, mappedSites) && needsNewCard(line, batchId, lines) && (
+                                                        <div className="mt-1 space-y-0.5">
+                                                            <CustomSelect
+                                                                value={line.location_id}
+                                                                onChange={location_id => setLine(line.key, { location_id })}
+                                                                options={workshops.map(w => ({ value: w.id, label: w.name }))}
+                                                                placeholder="Choose workshop"
+                                                                error={showErrors && lacksWorkshop(line)}
+                                                                compact
+                                                            />
+                                                            {lacksWorkshop(line) && (
+                                                                <p className={`text-xs ${showErrors ? 'text-red-600' : 'text-gray-500'}`}>
+                                                                    {workshopError(line, batchId, mappedSites, lines)}
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </td>
                                             <td className="py-1.5 px-2 min-w-[10rem] space-y-1">
@@ -425,7 +476,36 @@ function BatchForm({ batch }) {
                                                         className={`${inputClass(showErrors && !line.work_type_other.trim(), 'py-1.5')} text-xs`}
                                                     />
                                                 )}
+                                                {isOther(line) && raisesWork(line, batchId) && (
+                                                    <>
+                                                        <CustomSelect
+                                                            value={line.issue_category}
+                                                            onChange={issue_category => setLine(line.key, { issue_category })}
+                                                            options={ISSUE_CATEGORIES.map(c => ({ value: c, label: c }))}
+                                                            placeholder="Category"
+                                                            error={showErrors && lacksCategory(line)}
+                                                            compact
+                                                        />
+                                                        {showErrors && lacksCategory(line) && (
+                                                            <p className="text-xs text-red-600">{categoryError(line, batchId)}</p>
+                                                        )}
+                                                    </>
+                                                )}
                                                 {duplicate && <p className="text-xs text-red-600">Already on this invoice for this vehicle</p>}
+                                            </td>
+                                            <td className="py-1.5 px-2 min-w-[6.5rem]">
+                                                <input
+                                                    type="text"
+                                                    inputMode="numeric"
+                                                    value={line.odometer}
+                                                    onChange={e => setLine(line.key, { odometer: e.target.value })}
+                                                    placeholder="Optional"
+                                                    aria-label={`Odometer for ${line.vehicle_number}`}
+                                                    className={`${inputClass(!!odometerError(line.odometer), 'py-1')} text-right mt-1`}
+                                                />
+                                                {odometerError(line.odometer) && (
+                                                    <p className="text-xs text-red-600 text-right">{odometerError(line.odometer)}</p>
+                                                )}
                                             </td>
                                             <td className="py-1.5 px-2 min-w-[6.5rem]">
                                                 <input
@@ -454,13 +534,15 @@ function BatchForm({ batch }) {
                                                 {Number.isFinite(amount) ? fmtPaise(amount) : '—'}
                                             </td>
                                             <td className="py-1.5 px-2 min-w-[13rem]">
-                                                <JobCardPicker
-                                                    line={line}
-                                                    jobCards={jobCards}
-                                                    required={isOther(line)}
-                                                    showError={showErrors && lacksJobCard(line)}
-                                                    onChange={job_card_id => setLine(line.key, { job_card_id })}
-                                                />
+                                                {line.job_card_id && raisesWork(line, batchId) ? (
+                                                    <RaisedLinks line={line} issue={batch?.raisedByLine?.[line.id]} />
+                                                ) : (
+                                                    <JobCardPicker
+                                                        line={line}
+                                                        jobCards={jobCards}
+                                                        onChange={job_card_id => setLine(line.key, { job_card_id })}
+                                                    />
+                                                )}
                                             </td>
                                             <td className="py-1.5 pt-3 pl-2">
                                                 <button
@@ -536,7 +618,7 @@ function BatchForm({ batch }) {
             </button>
             {!linesReady && (
                 <p className="text-xs text-gray-500 text-center -mt-2">
-                    Save is enabled once every vehicle belongs to the company billed, every line has a site, a type of work, a rate and a quantity (and a job card for Other), and the amounts add up to the approved amount.
+                    Save is enabled once every vehicle belongs to the company billed, every line has a site, a type of work, a rate and a quantity (and a category for Other, and a workshop where the site has none), and the amounts add up to the approved amount.
                 </p>
             )}
 
@@ -547,8 +629,9 @@ function BatchForm({ batch }) {
 
 /**
  * Cancelling a multi-vehicle invoice, with a required reason (MAIN-112). Only offered
- * while no payment is recorded — the page is read-only after that — and it releases the
- * invoice's job card links. It can be restored later.
+ * while finance has not accepted it — the page is read-only after that. It deletes the
+ * tickets and job cards the invoice raised and releases the ones the exec linked; it is
+ * refused while a supervisor has rated any of that work, and can't be undone (MAIN-223).
  */
 function CancelInvoice({ batch }) {
     const cancel = useCancelBatchService()
@@ -583,8 +666,8 @@ function CancelInvoice({ batch }) {
         <section className="bg-white rounded-xl shadow-sm border border-red-200 p-4 space-y-2">
             <h2 className="text-sm font-semibold text-red-700">Cancel {formatBatchNumber(batch.batch_number)}</h2>
             <p className="text-xs text-gray-600">
-                The invoice stays in the list, marked Cancelled, but can no longer be edited. Its job card links are removed.
-                You can restore it later.
+                The invoice stays in the list, marked Cancelled, and can no longer be edited or restored. The tickets and job
+                cards raised from it are deleted. Job cards you linked yourself are kept and only detached from the invoice.
             </p>
             <textarea
                 value={reason}
@@ -618,79 +701,36 @@ function CancelInvoice({ batch }) {
 }
 
 /**
- * Restoring a cancelled invoice. Cancelling released its job card links, so each Other
- * line must be linked again (the other lines may be); the database checks the same.
+ * The ticket and job card this invoice raised for a line (MAIN-223), with whether the
+ * supervisor has rated the work yet — a rated line can't be changed or removed.
  */
-function RestoreInvoice({ batch }) {
-    const restore = useRestoreBatchService()
-    const { data: jobCards = [] } = useOutsourceJobCardsForVehicles(batch.vehicles.map(v => v.vehicle_number))
-    const [links, setLinks] = useState({})
-    const [error, setError] = useState(null)
-
-    const isOther = v => v.work_type === OTHER_WORK_TYPE
-    const missing = batch.vehicles.filter(v => isOther(v) && !links[v.id]).length
-
-    const handleRestore = async () => {
-        setError(null)
-        try {
-            await restore.mutateAsync({
-                batchId: batch.id,
-                links: Object.entries(links).filter(([, jc]) => jc).map(([id, job_card_id]) => ({ id, job_card_id })),
-            })
-        } catch (e) {
-            setError(e.message)
-        }
-    }
-
+function RaisedLinks({ line, issue }) {
+    const card = line.linked_job_card
     return (
-        <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 space-y-3">
-            <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider">Restore this invoice</h2>
-            <p className="text-xs text-gray-600">
-                Cancelling removed the job card links. Link a job card for every Other line (required); the rest are optional.
-            </p>
-            <table className="min-w-full text-sm">
-                <tbody className="divide-y divide-gray-100">
-                    {batch.vehicles.map(v => (
-                        <tr key={v.id} className="align-top">
-                            <td className="py-1.5 font-mono text-gray-800 whitespace-nowrap">{v.vehicle_number}</td>
-                            <td className="py-1.5 px-2 text-gray-700">{workTypeLabel(v)}</td>
-                            <td className="py-1.5 px-2 min-w-[14rem]">
-                                <JobCardPicker
-                                    line={{ ...v, job_card_id: links[v.id] ?? '', linked_job_card: null }}
-                                    jobCards={jobCards}
-                                    required={isOther(v)}
-                                    showError={false}
-                                    onChange={jc => setLinks(prev => ({ ...prev, [v.id]: jc }))}
-                                />
-                            </td>
-                        </tr>
-                    ))}
-                </tbody>
-            </table>
-            {error && <p className="text-xs text-red-600">{error}</p>}
-            <div className="flex items-center justify-end gap-3">
-                {missing > 0 && (
-                    <span className="text-xs text-amber-700">{missing} Other line{missing === 1 ? '' : 's'} still need{missing === 1 ? 's' : ''} a job card</span>
-                )}
-                <button
-                    type="button"
-                    onClick={handleRestore}
-                    disabled={missing > 0 || restore.isPending}
-                    className="text-sm px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                    {restore.isPending ? 'Restoring…' : 'Restore invoice'}
-                </button>
-            </div>
-        </section>
+        <div className="pt-1.5 text-sm leading-snug">
+            {issue?.ticket?.ticket_number && (
+                <>
+                    <Link to={`/tickets/${issue.ticket.ticket_number}`} className="text-blue-600 hover:underline">
+                        Ticket {issue.ticket.ticket_number}
+                    </Link>
+                    {' · '}
+                </>
+            )}
+            <Link to={`/job-cards/${card.job_card_number}`} className="text-blue-600 hover:underline">
+                JC-{card.job_card_number}
+            </Link>
+            <p className={`text-xs ${issue?.rating ? 'text-green-700' : 'text-gray-500'}`}>{raisedStatusText(issue)}</p>
+        </div>
     )
 }
 
 /**
- * The outsourced job card a line belongs to, from that vehicle's open cards and those
- * completed in the last 60 days, searchable by number or by issue text. A saved link
- * outside that window is kept as an option so the line still shows it.
+ * An existing outsourced job card the exec links a line to — optional: left empty, saving
+ * raises one (MAIN-223). Offers that vehicle's open cards and those completed in the last
+ * 60 days, searchable by number or by issue text; a saved link outside that window is
+ * kept as an option so the line still shows it.
  */
-function JobCardPicker({ line, jobCards, required, showError, onChange }) {
+function JobCardPicker({ line, jobCards, onChange }) {
     const options = jobCards
         .filter(c => c.vehicle_number === line.vehicle_number)
         // Open (and invoice-pending) cards first, newest first within each.
@@ -710,8 +750,8 @@ function JobCardPicker({ line, jobCards, required, showError, onChange }) {
 
     if (options.length === 0) {
         return (
-            <p className={`text-xs pt-1.5 ${showError ? 'text-red-600' : 'text-gray-400 italic'}`}>
-                No outsourced job card for this vehicle{required ? ' — needed for Other' : ''}
+            <p className="text-xs pt-1.5 text-gray-400 italic">
+                No outsourced job card for this vehicle — one is raised when you save
             </p>
         )
     }
@@ -722,9 +762,8 @@ function JobCardPicker({ line, jobCards, required, showError, onChange }) {
             onChange={onChange}
             options={options}
             showAllOnFocus
-            pinnedOption={line.job_card_id && !required ? { value: '', label: 'No job card' } : null}
-            placeholder={required ? 'Required — search…' : 'Optional — search…'}
-            error={showError ? { message: 'Required for Other' } : undefined}
+            pinnedOption={line.job_card_id ? { value: '', label: 'No job card — raise a new one' } : null}
+            placeholder="Optional — leave empty to raise a new one"
             compact
         />
     )
@@ -745,7 +784,9 @@ function LinesTotal({ summary, problems }) {
     else if (problems.work > 0) status = need(problems.work, 'a type of work')
     else if (invalid.length > 0) status = need(invalid.length, 'a rate and quantity')
     else if (problems.site > 0) status = need(problems.site, 'a site')
-    else if (problems.jobCard > 0) status = need(problems.jobCard, 'a job card')
+    else if (problems.category > 0) status = need(problems.category, 'a category')
+    else if (problems.workshop > 0) status = need(problems.workshop, 'a workshop')
+    else if (problems.odometer > 0) status = need(problems.odometer, 'a whole-km odometer')
     else if (!Number.isFinite(approved) || approved === 0) status = <span className="text-gray-500">Enter the approved amount</span>
     else if (difference === 0) status = <span className="text-green-700">✓ Adds up to the approved amount</span>
     else if (difference > 0) status = <span className="text-amber-700">{fmtPaise(difference)} left to allocate</span>
@@ -762,7 +803,7 @@ function LinesTotal({ summary, problems }) {
     )
 }
 
-function BatchReadOnly({ batch, lockedByFinance, canRestore }) {
+function BatchReadOnly({ batch, lockedByFinance }) {
     return (
         <>
             <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
@@ -774,7 +815,7 @@ function BatchReadOnly({ batch, lockedByFinance, canRestore }) {
             {batch.status === 'Cancelled' && (
                 <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                     Cancelled{batch.cancelled_at && ` on ${fmtDate(batch.cancelled_at)}`}. Reason: {batch.cancel_reason}
-                    <span className="block text-xs text-red-700 mt-0.5">It cannot be edited. The invoice history shows who cancelled it.</span>
+                    <span className="block text-xs text-red-700 mt-0.5">It cannot be edited or restored. The invoice history shows who cancelled it.</span>
                 </p>
             )}
             {lockedByFinance && (
@@ -783,7 +824,6 @@ function BatchReadOnly({ batch, lockedByFinance, canRestore }) {
                     To change it, finance must first move it back to Hold; if it has been paid, that payment has to be cancelled first.
                 </p>
             )}
-            {canRestore && <RestoreInvoice batch={batch} />}
 
             <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
                 <div className="flex flex-wrap gap-x-10 gap-y-3">
@@ -829,7 +869,9 @@ function BatchReadOnly({ batch, lockedByFinance, canRestore }) {
                                     </td>
                                     <td className="py-1.5 px-2 text-right text-gray-800">{fmtMoney(v.amount)}</td>
                                     <td className="py-1.5 px-2">
-                                        {v.linked_job_card ? (
+                                        {v.linked_job_card?.source_batch_service_id === batch.id ? (
+                                            <RaisedLinks line={v} issue={batch.raisedByLine?.[v.id]} />
+                                        ) : v.linked_job_card ? (
                                             <Link to={`/job-cards/${v.linked_job_card.job_card_number}`} className="text-blue-600 hover:underline">
                                                 #{v.linked_job_card.job_card_number}
                                             </Link>

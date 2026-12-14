@@ -11,6 +11,7 @@ import Navigation from '../components/shared/Navigation'
 import SLAStatusBadge from '../components/shared/SLAStatusBadge'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import DataTable, { ActiveFilters, AnalyticsOrigin, ColumnsButton, ListSearch } from '../components/shared/table/DataTable'
+import { SOURCE_COLUMN } from '../components/shared/sourceColumn'
 import { ISSUE_JOB_CARD_TYPE_LABELS as JOB_CARD_TYPE_LABELS } from '../utils/analyticsDrill'
 
 const RPC = 'get_issue_list'
@@ -100,6 +101,8 @@ export default function Issues() {
             key: 'sla_end_date', label: 'SLA Due', sortKey: 'sla_end_date', hiddenByDefault: true,
             render: r => <span className="text-gray-600">{r.sla_end_date ? formatAs(r.sla_end_date, 'd MMM') : '—'}</span>,
         },
+        // MAIN-223: raised by hand, or by the app from a multi-vehicle invoice.
+        SOURCE_COLUMN,
         {
             // The supervisor's rating (MAIN-152); blank = not rated.
             key: 'rating', label: 'Rating', sortKey: 'rating', filter: 'values', hiddenByDefault: !ratingWanted,
