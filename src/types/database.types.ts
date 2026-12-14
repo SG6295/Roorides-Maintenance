@@ -3249,6 +3249,153 @@ export type Database = {
         }
         Relationships: []
       }
+      tds_ledger_adjustments: {
+        Row: {
+          amount: number | null
+          as_of: string
+          company: string
+          confirmed_against: string
+          confirmed_balance: number
+          created_at: string
+          created_by: string | null
+          id: string
+          reason: string
+          reverse_reason: string | null
+          reversed_at: string | null
+          reversed_by: string | null
+          status: string
+          system_balance: number
+        }
+        ComputedFields: never
+        Insert: {
+          amount?: never
+          as_of: string
+          company?: string
+          confirmed_against: string
+          confirmed_balance: number
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          reason: string
+          reverse_reason?: string | null
+          reversed_at?: string | null
+          reversed_by?: string | null
+          status?: string
+          system_balance: number
+        }
+        Update: {
+          amount?: never
+          as_of?: string
+          company?: string
+          confirmed_against?: string
+          confirmed_balance?: number
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          reason?: string
+          reverse_reason?: string | null
+          reversed_at?: string | null
+          reversed_by?: string | null
+          status?: string
+          system_balance?: number
+        }
+        Relationships: []
+      }
+      tds_payment_links: {
+        Row: {
+          adjustment_id: string | null
+          amount: number
+          created_at: string
+          id: string
+          invoice_id: string | null
+          payment_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          adjustment_id?: string | null
+          amount: number
+          created_at?: string
+          id?: string
+          invoice_id?: string | null
+          payment_id: string
+        }
+        Update: {
+          adjustment_id?: string | null
+          amount?: number
+          created_at?: string
+          id?: string
+          invoice_id?: string | null
+          payment_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tds_payment_links_adjustment_id_fkey"
+            columns: ["adjustment_id"]
+            isOneToOne: false
+            referencedRelation: "tds_ledger_adjustments"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tds_payment_links_payment_id_fkey"
+            columns: ["payment_id"]
+            isOneToOne: false
+            referencedRelation: "tds_payments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tds_payments: {
+        Row: {
+          amount: number
+          bank: string | null
+          cancel_reason: string | null
+          cancelled_at: string | null
+          cancelled_by: string | null
+          challan_no: string
+          company: string
+          created_at: string
+          id: string
+          paid_on: string
+          payment_method: string
+          recorded_by: string | null
+          status: string
+          utr: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          bank?: string | null
+          cancel_reason?: string | null
+          cancelled_at?: string | null
+          cancelled_by?: string | null
+          challan_no: string
+          company?: string
+          created_at?: string
+          id?: string
+          paid_on: string
+          payment_method: string
+          recorded_by?: string | null
+          status?: string
+          utr?: string | null
+        }
+        Update: {
+          amount?: number
+          bank?: string | null
+          cancel_reason?: string | null
+          cancelled_at?: string | null
+          cancelled_by?: string | null
+          challan_no?: string
+          company?: string
+          created_at?: string
+          id?: string
+          paid_on?: string
+          payment_method?: string
+          recorded_by?: string | null
+          status?: string
+          utr?: string | null
+        }
+        Relationships: []
+      }
       tds_rate_changes: {
         Row: {
           changes: NonNullable<Json>
@@ -3887,6 +4034,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
+      assert_tds_reader: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       assert_tds_writer: { Args: { p_message: string }; Returns: undefined }
       assert_vehicle_assigned: {
         Args: { p_registration: string }
@@ -3909,6 +4060,10 @@ export type Database = {
         Returns: undefined
       }
       cancel_supplier_payment: {
+        Args: { p_payment_id: string; p_reason: string }
+        Returns: undefined
+      }
+      cancel_tds_payment: {
         Args: { p_payment_id: string; p_reason: string }
         Returns: undefined
       }
@@ -4139,6 +4294,32 @@ export type Database = {
           invoice_id: string
           invoice_no: string
           job_card_number: number
+          kind: string
+          line_id: string
+        }[]
+      }
+      get_tds_balance: {
+        Args: { p_company: string }
+        Returns: {
+          due_next: number
+          last_paid_on: string
+          last_reconciled_on: string
+          later: number
+          next_due_date: string
+          overdue: number
+          owed: number
+        }[]
+      }
+      get_tds_payment_choices: { Args: { p_company: string }; Returns: Json }
+      get_tds_statement: {
+        Args: { p_company: string }
+        Returns: {
+          amount: number
+          balance: number
+          counts: boolean
+          detail: Json
+          due_date: string
+          entry_at: string
           kind: string
           line_id: string
         }[]
@@ -4444,6 +4625,10 @@ export type Database = {
         }
         Returns: string
       }
+      reconcile_tds_balance: {
+        Args: { p_reconciliation: Json }
+        Returns: string
+      }
       record_advance_repayment: {
         Args: { p_payment: Json; p_person: string }
         Returns: string
@@ -4464,6 +4649,7 @@ export type Database = {
         Args: { p_payment: Json; p_supplier_id: string }
         Returns: string
       }
+      record_tds_payment: { Args: { p_payment: Json }; Returns: string }
       refresh_backfill_transfers: {
         Args: { p_company: string; p_part_id: string }
         Returns: undefined
@@ -4490,6 +4676,10 @@ export type Database = {
         Returns: undefined
       }
       reverse_ledger_adjustment: {
+        Args: { p_adjustment_id: string; p_reason: string }
+        Returns: undefined
+      }
+      reverse_tds_adjustment: {
         Args: { p_adjustment_id: string; p_reason: string }
         Returns: undefined
       }
@@ -4717,6 +4907,7 @@ export type Database = {
         Args: { p_named: boolean; p_pan: string; p_supplier_id: string }
         Returns: Json
       }
+      tds_due_date: { Args: { p_day: string }; Returns: string }
       tds_invoice_ref: {
         Args: {
           p_invoice: Omit<
@@ -4725,6 +4916,35 @@ export type Database = {
           >
         }
         Returns: string
+      }
+      tds_ledger_lines: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          amount: number
+          company: string
+          counts: boolean
+          detail: Json
+          due_date: string
+          entry_at: string
+          kind: string
+          line_id: string
+          seq: number
+        }[]
+      }
+      tds_next_due: { Args: { p_today: string }; Returns: string }
+      tds_open_items: {
+        Args: { p_today: string }
+        Returns: {
+          amount: number
+          bucket: string
+          company: string
+          detail: Json
+          due_date: string
+          entry_at: string
+          kind: string
+          line_id: string
+          remaining: number
+        }[]
       }
       tds_rupees_short: { Args: { p: number }; Returns: string }
       ticket_list_rows: {
