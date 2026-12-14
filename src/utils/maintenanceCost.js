@@ -50,9 +50,13 @@ export function linesFromResponse(response) {
 
 export const isCostLine = line => COST_KINDS.includes(line.kind)
 
-/** What a line counts under in "by category": its issue category, or the MVI's work. */
+/**
+ * What a line counts under in "by category": its issue category. A multi-vehicle invoice
+ * line takes the category of the issue it raised (MAIN-223); one with none (linked to a
+ * job card the exec raised, or from before MAIN-223) counts under its work.
+ */
 export function categoryOf(line) {
-    if (line.kind === 'mvi') return `Multi-vehicle: ${workTypeLabel(line)}`
+    if (line.kind === 'mvi') return line.category || `Multi-vehicle: ${workTypeLabel(line)}`
     return line.category || 'Uncategorised'
 }
 
