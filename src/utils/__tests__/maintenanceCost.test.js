@@ -40,7 +40,9 @@ describe('reading the response', () => {
 
     it('names categories and hubs', () => {
         expect(categoryOf(line({}))).toBe('Tyre')
-        expect(categoryOf(line({ kind: 'mvi', work_type: 'Other', work_type_other: 'Seat repair' }))).toBe('Multi-vehicle: Seat repair')
+        expect(categoryOf(line({ kind: 'mvi', work_type: 'Other', work_type_other: 'Seat repair', category: null }))).toBe('Multi-vehicle: Seat repair')
+        // MAIN-223: a line that raised an issue counts under that issue's category.
+        expect(categoryOf(line({ kind: 'mvi', work_type: 'Greasing', category: 'Mechanical' }))).toBe('Mechanical')
         expect(hubOf(line({ hub: null }))).toBe(NO_HUB)
     })
 })

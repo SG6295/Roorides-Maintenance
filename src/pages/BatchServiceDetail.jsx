@@ -110,17 +110,22 @@ export default function BatchServiceDetail() {
                 ) : notFound ? (
                     <p className="text-sm text-gray-600">There is no multi-vehicle invoice {number}.</p>
                 ) : (
-                    // Keyed by batch, not by its updated_at: the form already holds what it just
-                    // saved, and a remount on every save would drop the "Saved." confirmation.
-                    // The status is in the key because cancelling changes the lines' job card
-                    // links outside the form.
-                    <BatchForm key={batch ? `${batch.id}-${batch.status}` : 'new'} batch={isNew ? null : batch} />
+                    // Keyed by batch, its status and its lines' job cards, not by its updated_at:
+                    // saving raises job cards for unlinked lines (MAIN-223) and cancelling
+                    // releases links, both outside the form, so the form reloads to show them.
+                    <BatchForm key={batch ? batchFormKey(batch) : 'new'} batch={isNew ? null : batch} />
                 )}
             </div>
         </div>
     )
 }
 
+
+/** Changes whenever saving or cancelling changes the lines' job cards outside the form. */
+function batchFormKey(batch) {
+    const links = (batch.vehicles ?? []).map(v => `${v.id}:${v.job_card_id ?? ''}`).join(',')
+    return `${batch.id}-${batch.status}-${links}`
+}
 
 function BatchForm({ batch }) {
     const toast = useToast()
@@ -156,7 +161,6 @@ function BatchForm({ batch }) {
     const [rateForAll, setRateForAll] = useState('')
     const [showErrors, setShowErrors] = useState(false)
     const [saveError, setSaveError] = useState(null)
-    const [saved, setSaved] = useState(false)
     // A rejected invoice is saved only by resubmitting it (MAIN-120), with an optional
     // note to finance.
     const [resubmitNote, setResubmitNote] = useState('')
@@ -267,7 +271,6 @@ function BatchForm({ batch }) {
 
     const handleSave = async () => {
         setSaveError(null)
-        setSaved(false)
         if (!isValid) {
             setShowErrors(true)
             return
@@ -294,7 +297,9 @@ function BatchForm({ batch }) {
                     job_card_id: l.job_card_id || null,
                 })),
             })
-            if (batch) setSaved(true)
+            // The form reloads with the raised tickets and job cards (MAIN-223), so the
+            // confirmation is a message that outlives it.
+            if (batch) toast.success(`${formatBatchNumber(batch.batch_number)} saved.`)
             else {
                 // Same pattern as a new ticket: confirm, then back to the list (MAIN-126).
                 toast.success(`Multi-vehicle invoice ${formatBatchNumber(savedNumber)} submitted successfully!`)
@@ -607,7 +612,6 @@ function BatchForm({ batch }) {
             )}
 
             {saveError && <p className="text-sm text-red-600">{saveError}</p>}
-            {saved && <p className="text-sm text-green-700">Saved.</p>}
 
             <button
                 type="button"
