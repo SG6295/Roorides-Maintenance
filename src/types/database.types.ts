@@ -265,7 +265,10 @@ export type Database = {
           batch_service_id: string
           created_at: string
           id: string
+          issue_category: Database["public"]["Enums"]["issue_category"] | null
           job_card_id: string | null
+          location_id: string | null
+          odometer: number | null
           quantity: number | null
           rate: number | null
           site: string | null
@@ -279,7 +282,10 @@ export type Database = {
           batch_service_id: string
           created_at?: string
           id?: string
+          issue_category?: Database["public"]["Enums"]["issue_category"] | null
           job_card_id?: string | null
+          location_id?: string | null
+          odometer?: number | null
           quantity?: number | null
           rate?: number | null
           site?: string | null
@@ -292,7 +298,10 @@ export type Database = {
           batch_service_id?: string
           created_at?: string
           id?: string
+          issue_category?: Database["public"]["Enums"]["issue_category"] | null
           job_card_id?: string | null
+          location_id?: string | null
+          odometer?: number | null
           quantity?: number | null
           rate?: number | null
           site?: string | null
@@ -313,6 +322,13 @@ export type Database = {
             columns: ["job_card_id"]
             isOneToOne: false
             referencedRelation: "job_cards"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "batch_service_vehicles_location_id_fkey"
+            columns: ["location_id"]
+            isOneToOne: false
+            referencedRelation: "workshop_locations"
             referencedColumns: ["id"]
           },
         ]
@@ -723,6 +739,7 @@ export type Database = {
           sla_end_date: string | null
           sla_status: Database["public"]["Enums"]["sla_status_enum"] | null
           sla_version_id: string | null
+          source_batch_line_id: string | null
           status: Database["public"]["Enums"]["issue_status"] | null
           ticket_id: string
         }
@@ -747,6 +764,7 @@ export type Database = {
           sla_end_date?: string | null
           sla_status?: Database["public"]["Enums"]["sla_status_enum"] | null
           sla_version_id?: string | null
+          source_batch_line_id?: string | null
           status?: Database["public"]["Enums"]["issue_status"] | null
           ticket_id: string
         }
@@ -770,6 +788,7 @@ export type Database = {
           sla_end_date?: string | null
           sla_status?: Database["public"]["Enums"]["sla_status_enum"] | null
           sla_version_id?: string | null
+          source_batch_line_id?: string | null
           status?: Database["public"]["Enums"]["issue_status"] | null
           ticket_id?: string
         }
@@ -809,6 +828,8 @@ export type Database = {
           odometer: number | null
           remarks: string | null
           site: string
+          source_batch_number: number | null
+          source_batch_service_id: string | null
           status: Database["public"]["Enums"]["job_card_status"] | null
           supplier_id: string | null
           type: Database["public"]["Enums"]["work_type_enum"]
@@ -828,6 +849,8 @@ export type Database = {
           odometer?: number | null
           remarks?: string | null
           site: string
+          source_batch_number?: number | null
+          source_batch_service_id?: string | null
           status?: Database["public"]["Enums"]["job_card_status"] | null
           supplier_id?: string | null
           type: Database["public"]["Enums"]["work_type_enum"]
@@ -844,6 +867,8 @@ export type Database = {
           odometer?: number | null
           remarks?: string | null
           site?: string
+          source_batch_number?: number | null
+          source_batch_service_id?: string | null
           status?: Database["public"]["Enums"]["job_card_status"] | null
           supplier_id?: string | null
           type?: Database["public"]["Enums"]["work_type_enum"]
@@ -862,6 +887,13 @@ export type Database = {
             columns: ["location_id"]
             isOneToOne: false
             referencedRelation: "workshop_locations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "job_cards_source_batch_service_id_fkey"
+            columns: ["source_batch_service_id"]
+            isOneToOne: false
+            referencedRelation: "batch_services"
             referencedColumns: ["id"]
           },
           {
@@ -3468,6 +3500,8 @@ export type Database = {
           resolved_at: string | null
           site: string
           sla_version_id: string | null
+          source_batch_number: number | null
+          source_batch_service_id: string | null
           status: Database["public"]["Enums"]["ticket_status_new"] | null
           supervisor_contact: string | null
           supervisor_id: string
@@ -3501,6 +3535,8 @@ export type Database = {
           resolved_at?: string | null
           site: string
           sla_version_id?: string | null
+          source_batch_number?: number | null
+          source_batch_service_id?: string | null
           status?: Database["public"]["Enums"]["ticket_status_new"] | null
           supervisor_contact?: string | null
           supervisor_id: string
@@ -3533,6 +3569,8 @@ export type Database = {
           resolved_at?: string | null
           site?: string
           sla_version_id?: string | null
+          source_batch_number?: number | null
+          source_batch_service_id?: string | null
           status?: Database["public"]["Enums"]["ticket_status_new"] | null
           supervisor_contact?: string | null
           supervisor_id?: string
@@ -3568,6 +3606,13 @@ export type Database = {
             columns: ["sla_version_id"]
             isOneToOne: false
             referencedRelation: "sla_versions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tickets_source_batch_service_id_fkey"
+            columns: ["source_batch_service_id"]
+            isOneToOne: false
+            referencedRelation: "batch_services"
             referencedColumns: ["id"]
           },
         ]
@@ -4042,6 +4087,21 @@ export type Database = {
       assert_vehicle_assigned: {
         Args: { p_registration: string }
         Returns: undefined
+      }
+      batch_line_category: {
+        Args: {
+          p_chosen: Database["public"]["Enums"]["issue_category"]
+          p_work_type: string
+        }
+        Returns: Database["public"]["Enums"]["issue_category"]
+      }
+      batch_line_issue_text: {
+        Args: { p_batch_number: number; p_other: string; p_work_type: string }
+        Returns: string
+      }
+      batch_rated_message: {
+        Args: { p_action: string; p_issue_ids: string[] }
+        Returns: string
       }
       can_read_outsource_invoice: {
         Args: { p_batch_service_id: string; p_job_card_id: string }
@@ -4602,6 +4662,7 @@ export type Database = {
         Args: { p_purchase_invoice_id: string }
         Returns: boolean
       }
+      raise_batch_work: { Args: { p_batch_id: string }; Returns: undefined }
       rebuild_part_cost: {
         Args: { p_company: string; p_part_id: string }
         Returns: undefined
@@ -4659,10 +4720,6 @@ export type Database = {
         Returns: undefined
       }
       refresh_ticket_sla: { Args: { p_ticket_id: string }; Returns: undefined }
-      restore_batch_service_invoice: {
-        Args: { p_batch_id: string; p_links: Json }
-        Returns: undefined
-      }
       resubmit_outsource_invoice: {
         Args: { p_invoice_id: string; p_resubmission: Json }
         Returns: undefined

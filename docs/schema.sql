@@ -1664,7 +1664,8 @@ CREATE FUNCTION public.analytics_issue_rows(p_filters jsonb) RETURNS TABLE(issue
     CROSS  JOIN f
     JOIN   public.tickets t ON t.id = i.ticket_id
     LEFT   JOIN public.job_cards jc ON jc.id = i.job_card_id
-    WHERE (f.d_from IS NULL OR i.ist_day >= f.d_from)
+    WHERE t.source_batch_service_id IS NULL   -- MAIN-223
+      AND (f.d_from IS NULL OR i.ist_day >= f.d_from)
       AND (f.d_to   IS NULL OR i.ist_day <= f.d_to)
       AND (f.sites  IS NULL OR t.site = ANY (f.sites))
 $$;
@@ -1756,6 +1757,8 @@ CREATE FUNCTION public.analytics_ticket_rows(p_filters jsonb) RETURNS TABLE(tick
         SELECT tk.*,
                ((tk.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date AS ist_day
         FROM   public.tickets tk
+        -- MAIN-223: tickets raised from a multi-vehicle invoice have no SLA and are not counted.
+        WHERE  tk.source_batch_service_id IS NULL
     )
     SELECT t.id,
            t.ticket_number,
@@ -2068,6 +2071,66 @@ $$;
 ALTER FUNCTION public.backfill_transfers_on_assignment() OWNER TO postgres;
 
 --
+-- Name: batch_line_category(text, public.issue_category); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_line_category(p_work_type text, p_chosen public.issue_category) RETURNS public.issue_category
+    LANGUAGE sql IMMUTABLE
+    AS $$
+    SELECT CASE p_work_type
+               WHEN 'Greasing'    THEN 'Mechanical'
+               WHEN 'Puncture'    THEN 'Tyre'
+               WHEN 'Air filling' THEN 'Tyre'
+               WHEN 'Washing'     THEN 'Body'
+               ELSE p_chosen::text
+           END::public.issue_category;
+$$;
+
+
+ALTER FUNCTION public.batch_line_category(p_work_type text, p_chosen public.issue_category) OWNER TO postgres;
+
+--
+-- Name: batch_line_issue_text(text, text, integer); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_line_issue_text(p_work_type text, p_other text, p_batch_number integer) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    AS $$
+    SELECT CASE WHEN p_work_type = 'Other' THEN btrim(p_other) ELSE p_work_type END
+           || ' (MVI-' || p_batch_number || ')';
+$$;
+
+
+ALTER FUNCTION public.batch_line_issue_text(p_work_type text, p_other text, p_batch_number integer) OWNER TO postgres;
+
+--
+-- Name: batch_rated_message(uuid[], text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    -- One sentence per ticket and rater, however many of its issues they rated.
+    SELECT string_agg(
+               format('%s (%s, %s) has rated %s''s work on ticket %s. Ask %s to remove the rating, then %s.',
+                      d.rater, d.role_label, d.site, d.vehicle_number, d.ticket_number, d.rater, p_action),
+               ' ' ORDER BY d.ticket_number, d.rater)
+    FROM (
+        SELECT DISTINCT coalesce(i.rated_by_name, 'Someone') AS rater,
+               CASE u.role WHEN 'super_admin' THEN 'super admin' ELSE coalesce(u.role, 'supervisor') END AS role_label,
+               t.site, t.vehicle_number, t.ticket_number
+        FROM   issues i
+        JOIN   tickets t ON t.id = i.ticket_id
+        LEFT   JOIN users u ON u.id = i.rated_by
+        WHERE  i.id = ANY (p_issue_ids)
+    ) d;
+$$;
+
+
+ALTER FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) OWNER TO postgres;
+
+--
 -- Name: calculate_issue_sla_dynamic(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -2079,6 +2142,7 @@ DECLARE
     v_raised       timestamp;
     v_ticket_offs  integer[];
     v_days         integer;
+    v_raised_from  uuid;
 BEGIN
     IF TG_OP = 'UPDATE'
        AND NEW.category IS NOT DISTINCT FROM OLD.category
@@ -2086,9 +2150,17 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    SELECT t.created_at, v.weekly_offs INTO v_raised, v_ticket_offs
+    SELECT t.created_at, v.weekly_offs, t.source_batch_service_id INTO v_raised, v_ticket_offs, v_raised_from
     FROM tickets t LEFT JOIN sla_versions v ON v.id = t.sla_version_id
     WHERE t.id = NEW.ticket_id;
+
+    -- MAIN-223: no SLA on a ticket raised from a multi-vehicle invoice.
+    IF v_raised_from IS NOT NULL THEN
+        NEW.sla_version_id := NULL;
+        NEW.sla_days       := NULL;
+        NEW.sla_end_date   := NULL;
+        RETURN NEW;
+    END IF;
 
     IF TG_OP = 'INSERT' THEN
         IF auth.uid() IS NOT NULL OR NEW.sla_version_id IS NULL THEN
@@ -2221,6 +2293,7 @@ CREATE FUNCTION public.cancel_batch_service_invoice(p_batch_id uuid, p_reason te
 DECLARE
     v_invoice_id uuid;
     v_status     text;
+    v_rated      uuid[];
 BEGIN
     IF NOT public.is_maintenance_exec() THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -2262,11 +2335,28 @@ BEGIN
         )::text;
     END IF;
 
+    -- MAIN-223: what the invoice raised is deleted, unless someone has rated it.
+    v_rated := ARRAY(
+        SELECT i.id FROM public.issues i JOIN public.tickets t ON t.id = i.ticket_id
+        WHERE  t.source_batch_service_id = p_batch_id AND i.rating IS NOT NULL);
+    IF cardinality(v_rated) > 0 THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'BATCH_RATED',
+            'error_message', public.batch_rated_message(v_rated, 'cancel this invoice')
+        )::text;
+    END IF;
+
+    PERFORM set_config('app.batch_raising', 'on', true);
+
     -- Release the job cards first, so the history reads "links removed, then cancelled".
     UPDATE public.batch_service_vehicles
     SET    job_card_id = NULL
     WHERE  batch_service_id = p_batch_id
       AND  job_card_id IS NOT NULL;
+
+    DELETE FROM public.tickets  WHERE source_batch_service_id = p_batch_id;
+    DELETE FROM public.job_cards WHERE source_batch_service_id = p_batch_id;
+    PERFORM set_config('app.batch_raising', 'off', true);
 
     UPDATE public.batch_services
     SET    status        = 'Cancelled',
@@ -4308,6 +4398,7 @@ BEGIN
                 -- tickets.created_at is timestamp without time zone holding UTC.
                 'raised_at',      t.created_at AT TIME ZONE 'UTC',
                 'resolved_at',    t.resolved_at,
+                'source_batch_number', t.source_batch_number,
                 'issues', coalesce((
                     SELECT jsonb_agg(jsonb_build_object(
                         'id',             i.id,
@@ -5564,9 +5655,14 @@ BEGIN
             USING HINT = 'RATING_NOT_DONE';
     END IF;
 
+    -- MAIN-223: a rating can be removed by whoever may rate; its comment and who rated
+    -- go with it.
     IF NEW.rating IS NULL THEN
-        RAISE EXCEPTION 'A rating can be changed but not removed.'
-            USING HINT = 'RATING_REQUIRED';
+        NEW.rating_remarks := NULL;
+        NEW.rated_at       := NULL;
+        NEW.rated_by       := NULL;
+        NEW.rated_by_name  := NULL;
+        RETURN NEW;
     END IF;
 
     -- MAIN-221: a Bad rating says what is still wrong.
@@ -5634,6 +5730,11 @@ CREATE FUNCTION public.guard_job_card_odometer() RETURNS trigger
 BEGIN
     -- Service-role writes (the prod→staging seed) pass, like the other guards.
     IF auth.uid() IS NULL THEN
+        RETURN NEW;
+    END IF;
+
+    -- MAIN-223: a job card raised from a multi-vehicle invoice has an optional odometer.
+    IF NEW.source_batch_service_id IS NOT NULL THEN
         RETURN NEW;
     END IF;
 
@@ -5979,6 +6080,147 @@ $$;
 
 
 ALTER FUNCTION public.guard_purchase_invoice_kind() OWNER TO postgres;
+
+--
+-- Name: guard_raised_job_card(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.guard_raised_job_card() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+    IF auth.uid() IS NULL OR current_setting('app.batch_raising', true) = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+
+    -- Execution remarks stay editable; everything that is the work or its bill is not.
+    IF OLD.source_batch_service_id IS NOT NULL
+       AND (TG_OP = 'DELETE'
+            OR NEW.status IS DISTINCT FROM OLD.status
+            OR NEW.type IS DISTINCT FROM OLD.type
+            OR NEW.vehicle_number IS DISTINCT FROM OLD.vehicle_number
+            OR NEW.site IS DISTINCT FROM OLD.site
+            OR NEW.supplier_id IS DISTINCT FROM OLD.supplier_id
+            OR NEW.invoice_url IS DISTINCT FROM OLD.invoice_url
+            OR NEW.odometer IS DISTINCT FROM OLD.odometer
+            OR NEW.location_id IS DISTINCT FROM OLD.location_id
+            OR NEW.source_batch_service_id IS DISTINCT FROM OLD.source_batch_service_id
+            OR NEW.source_batch_number IS DISTINCT FROM OLD.source_batch_number) THEN
+        RAISE EXCEPTION 'Job card % was raised from multi-vehicle invoice MVI-% — correct the work or amount there.',
+                        OLD.job_card_number, OLD.source_batch_number
+            USING HINT = 'RAISED_FROM_INVOICE';
+    END IF;
+
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+
+ALTER FUNCTION public.guard_raised_job_card() OWNER TO postgres;
+
+--
+-- Name: guard_raised_job_card_invoice(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.guard_raised_job_card_invoice() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_card job_cards%ROWTYPE;
+BEGIN
+    IF auth.uid() IS NULL OR NEW.job_card_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+    SELECT * INTO v_card FROM job_cards WHERE id = NEW.job_card_id;
+    IF v_card.source_batch_service_id IS NOT NULL THEN
+        RAISE EXCEPTION 'Job card % was raised from multi-vehicle invoice MVI-% — correct the work or amount there.',
+                        v_card.job_card_number, v_card.source_batch_number
+            USING HINT = 'RAISED_FROM_INVOICE';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.guard_raised_job_card_invoice() OWNER TO postgres;
+
+--
+-- Name: guard_raised_ticket(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.guard_raised_ticket() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+    IF auth.uid() IS NULL OR current_setting('app.batch_raising', true) = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+
+    IF OLD.source_batch_service_id IS NOT NULL
+       AND (TG_OP = 'DELETE'
+            OR NEW.site IS DISTINCT FROM OLD.site
+            OR NEW.vehicle_number IS DISTINCT FROM OLD.vehicle_number
+            OR NEW.initial_remarks IS DISTINCT FROM OLD.initial_remarks
+            OR NEW.source_batch_service_id IS DISTINCT FROM OLD.source_batch_service_id
+            OR NEW.source_batch_number IS DISTINCT FROM OLD.source_batch_number) THEN
+        RAISE EXCEPTION 'Ticket % was raised from multi-vehicle invoice MVI-% — change its work on the invoice.',
+                        OLD.ticket_number, OLD.source_batch_number
+            USING HINT = 'RAISED_FROM_INVOICE';
+    END IF;
+
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+
+ALTER FUNCTION public.guard_raised_ticket() OWNER TO postgres;
+
+--
+-- Name: guard_raised_ticket_work(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.guard_raised_ticket_work() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_ticket tickets%ROWTYPE;
+BEGIN
+    -- Service-role writes (the prod→staging seed) and raise_batch_work pass.
+    IF auth.uid() IS NULL OR current_setting('app.batch_raising', true) = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+
+    SELECT * INTO v_ticket FROM tickets WHERE id = COALESCE(NEW.ticket_id, OLD.ticket_id);
+    IF v_ticket.source_batch_service_id IS NULL THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+
+    -- Rating, and the SLA columns the triggers keep, are not the ticket's work.
+    IF TG_OP = 'UPDATE'
+       AND NEW.ticket_id    IS NOT DISTINCT FROM OLD.ticket_id
+       AND NEW.job_card_id  IS NOT DISTINCT FROM OLD.job_card_id
+       AND NEW.description  IS NOT DISTINCT FROM OLD.description
+       AND NEW.category     IS NOT DISTINCT FROM OLD.category
+       AND NEW.severity     IS NOT DISTINCT FROM OLD.severity
+       AND NEW.status       IS NOT DISTINCT FROM OLD.status
+       AND NEW.completed_on IS NOT DISTINCT FROM OLD.completed_on
+       AND NEW.completed_at IS NOT DISTINCT FROM OLD.completed_at
+       AND NEW.source_batch_line_id IS NOT DISTINCT FROM OLD.source_batch_line_id THEN
+        RETURN NEW;
+    END IF;
+
+    RAISE EXCEPTION 'Ticket % was raised from multi-vehicle invoice MVI-% — change its work on the invoice.',
+                    v_ticket.ticket_number, v_ticket.source_batch_number
+        USING HINT = 'RAISED_FROM_INVOICE';
+END;
+$$;
+
+
+ALTER FUNCTION public.guard_raised_ticket_work() OWNER TO postgres;
 
 --
 -- Name: guard_rated_issue_reopen(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -6904,13 +7146,15 @@ CREATE FUNCTION public.issue_list_rows(p_from date, p_to date) RETURNS SETOF jso
         'ticket_number',    t.ticket_number,
         'vehicle_number',   t.vehicle_number,
         'site',             t.site,
+        'source',           CASE WHEN t.source_batch_service_id IS NULL THEN 'Raised by hand' ELSE 'Multi-vehicle invoice' END,
+        'source_batch_number', t.source_batch_number,
         'job_card_id',      i.job_card_id,
         'job_card_number',  jc.job_card_number,
         -- The job card's own type (MAIN-171). NULL when the card exists but this reader
         -- cannot see job cards (supervisors), rather than a wrong "No job card yet".
         'job_card_type',    CASE WHEN i.job_card_id IS NULL THEN 'None'
                                  ELSE jc.type::text END,
-        '_q', lower(concat_ws(' ', i.issue_number, i.description, t.ticket_number, t.vehicle_number, t.site, jc.job_card_number))
+        '_q', lower(concat_ws(' ', i.issue_number, i.description, t.ticket_number, t.vehicle_number, t.site, jc.job_card_number, 'mvi-' || t.source_batch_number))
     ))
     FROM public.issues i
     LEFT JOIN public.tickets   t  ON t.id  = i.ticket_id
@@ -7028,11 +7272,13 @@ CREATE FUNCTION public.job_card_list_rows(p_from date, p_to date) RETURNS SETOF 
         'location_id',      jc.location_id,
         'workshop',         wl.name,
         'status',           jc.status,
+        'source',           CASE WHEN jc.source_batch_service_id IS NULL THEN 'Raised by hand' ELSE 'Multi-vehicle invoice' END,
+        'source_batch_number', jc.source_batch_number,
         'open_issues',      coalesce(iss.open_count, 0),
         'issue_count',      coalesce(iss.issue_count, 0),
         -- NULL for anyone who may not see costs (job_card_value checks).
         'value',            public.job_card_value(jc),
-        '_q', lower(concat_ws(' ', jc.job_card_number, jc.vehicle_number, jc.site, s.entity_name, 'sup-' || s.supplier_number, lab.names, wl.name))
+        '_q', lower(concat_ws(' ', jc.job_card_number, jc.vehicle_number, jc.site, s.entity_name, 'sup-' || s.supplier_number, lab.names, wl.name, 'mvi-' || jc.source_batch_number))
     ))
     FROM public.job_cards jc
     LEFT JOIN public.suppliers          s  ON s.id  = jc.supplier_id
@@ -7074,6 +7320,8 @@ CREATE TABLE public.job_cards (
     invoice_url text,
     odometer integer,
     location_id uuid DEFAULT 'a1e1d4c0-0000-4000-8000-000000000001'::uuid NOT NULL,
+    source_batch_service_id uuid,
+    source_batch_number integer,
     CONSTRAINT check_completed_after_created CHECK (((completed_at IS NULL) OR (completed_at >= created_at))),
     CONSTRAINT job_cards_odometer_check CHECK (((odometer IS NULL) OR (odometer >= 0)))
 );
@@ -7609,7 +7857,8 @@ BEGIN
         v_batch  := coalesce(NEW.id, OLD.id);
     ELSE
         v_fields := array['vehicle_number', 'site', 'work_type', 'work_type_other',
-                          'rate', 'quantity', 'amount', 'job_card_id'];
+                          'rate', 'quantity', 'amount', 'job_card_id',
+                          'odometer', 'issue_category', 'location_id'];
         v_batch  := coalesce(NEW.batch_service_id, OLD.batch_service_id);
     END IF;
 
@@ -7873,7 +8122,9 @@ BEGIN
         SELECT 'mvi:' || bsv.id::text, 'mvi',
                coalesce(oi.date_of_activity, ((bs.created_at) AT TIME ZONE 'Asia/Kolkata')::date),
                bsv.vehicle_number, bs.billed_to, NULL::text, bsv.site,
-               NULL::text, NULL::integer,
+               -- MAIN-223: the category of the issue the line raised, when it has one.
+               (SELECT i.category::text FROM public.issues i WHERE i.source_batch_line_id = bsv.id LIMIT 1),
+               NULL::integer,
                bsv.amount, NULL::numeric,
                false,
                coalesce(oi.finance_payment_status, 'New') NOT IN ('Accepted', 'GST reconciled & closed', 'GST not applicable & closed'),
@@ -8582,6 +8833,196 @@ $$;
 
 
 ALTER FUNCTION public.purchase_invoice_file_missing(p_purchase_invoice_id uuid) OWNER TO postgres;
+
+--
+-- Name: raise_batch_work(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.raise_batch_work(p_batch_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_number   integer;
+    v_date     date;
+    v_supplier uuid;
+    v_remarks  text;
+    v_me       users%ROWTYPE;
+    v_rated    uuid[];
+    v_drop     uuid[] := '{}';
+    r          record;
+    l          record;
+    v_ticket   uuid;
+    v_card     uuid;
+    v_location uuid;
+BEGIN
+    SELECT bs.batch_number, bs.supplier_id, oi.date_of_activity,
+           format('Raised from multi-vehicle invoice MVI-%s · SUP-%s · %s',
+                  bs.batch_number, s.supplier_number, s.entity_name)
+    INTO   v_number, v_supplier, v_date, v_remarks
+    FROM   batch_services bs
+    LEFT   JOIN outsource_invoices oi ON oi.batch_service_id = bs.id
+    LEFT   JOIN suppliers s ON s.id = bs.supplier_id
+    WHERE  bs.id = p_batch_id;
+
+    SELECT * INTO v_me FROM users WHERE id = auth.uid();
+
+    -- The lock guards let this function through.
+    PERFORM set_config('app.batch_raising', 'on', true);
+
+    -- (a) Each raised issue still matches its line, or goes. A rated one can't change.
+    v_rated := ARRAY(
+        SELECT i.id
+        FROM   issues i
+        JOIN   tickets t ON t.id = i.ticket_id
+        LEFT   JOIN batch_service_vehicles bsv ON bsv.id = i.source_batch_line_id
+        LEFT   JOIN job_cards lj ON lj.id = bsv.job_card_id
+        WHERE  t.source_batch_service_id = p_batch_id
+          AND  i.rating IS NOT NULL
+          AND  (bsv.id IS NULL
+                OR (bsv.job_card_id IS NOT NULL AND lj.source_batch_service_id IS DISTINCT FROM p_batch_id)
+                OR bsv.vehicle_number <> t.vehicle_number
+                OR bsv.site <> t.site
+                OR i.description <> batch_line_issue_text(bsv.work_type, bsv.work_type_other, v_number)
+                OR i.category IS DISTINCT FROM batch_line_category(bsv.work_type, bsv.issue_category)));
+    IF cardinality(v_rated) > 0 THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'BATCH_LINE_RATED',
+            'error_message', batch_rated_message(v_rated, 'change this line')
+        )::text;
+    END IF;
+
+    FOR r IN
+        SELECT i.id, i.description, i.category, i.completed_on, bsv.id AS line_id,
+               (bsv.id IS NULL
+                OR (bsv.job_card_id IS NOT NULL AND lj.source_batch_service_id IS DISTINCT FROM p_batch_id)
+                OR bsv.vehicle_number <> t.vehicle_number
+                OR bsv.site <> t.site) AS gone,
+               batch_line_issue_text(bsv.work_type, bsv.work_type_other, v_number) AS want_text,
+               batch_line_category(bsv.work_type, bsv.issue_category)               AS want_cat
+        FROM   issues i
+        JOIN   tickets t ON t.id = i.ticket_id
+        LEFT   JOIN batch_service_vehicles bsv ON bsv.id = i.source_batch_line_id
+        LEFT   JOIN job_cards lj ON lj.id = bsv.job_card_id
+        WHERE  t.source_batch_service_id = p_batch_id
+    LOOP
+        IF r.gone THEN
+            v_drop := v_drop || r.id;          -- deleted after the new issues are in place
+        ELSIF r.description <> r.want_text OR r.category IS DISTINCT FROM r.want_cat
+              OR r.completed_on IS DISTINCT FROM v_date THEN
+            UPDATE issues
+            SET    description = r.want_text, category = r.want_cat, completed_on = v_date
+            WHERE  id = r.id;
+        END IF;
+    END LOOP;
+
+    -- (b) Every raised line without an issue gets one, on its bus's open raised ticket.
+    FOR l IN
+        SELECT bsv.*
+        FROM   batch_service_vehicles bsv
+        LEFT   JOIN job_cards lj ON lj.id = bsv.job_card_id
+        WHERE  bsv.batch_service_id = p_batch_id
+          AND  (bsv.job_card_id IS NULL OR lj.source_batch_service_id = p_batch_id)
+          AND  NOT EXISTS (SELECT 1 FROM issues i
+                           WHERE i.source_batch_line_id = bsv.id AND NOT (i.id = ANY (v_drop)))
+        ORDER  BY bsv.created_at, bsv.id
+    LOOP
+        v_ticket := NULL;
+        v_card   := NULL;
+        SELECT t.id, i.job_card_id INTO v_ticket, v_card
+        FROM   tickets t
+        JOIN   issues i ON i.ticket_id = t.id
+        WHERE  t.source_batch_service_id = p_batch_id
+          AND  t.vehicle_number = l.vehicle_number
+          AND  t.site = l.site
+          AND  t.status <> 'Closed'
+        ORDER  BY t.created_at
+        LIMIT  1;
+
+        IF v_ticket IS NULL THEN
+            SELECT sw.location_id INTO v_location
+            FROM   sites s JOIN site_workshops sw ON sw.site_id = s.id
+            WHERE  s.name = l.site;
+            v_location := coalesce(v_location, l.location_id);
+            IF v_location IS NULL THEN
+                RAISE EXCEPTION '%', json_build_object(
+                    'error_code',    'WORKSHOP_REQUIRED',
+                    'error_message', format('Choose a workshop for %s — it has no workshop in Workshop Hub Mapping.', l.site)
+                )::text;
+            END IF;
+
+            INSERT INTO tickets (site, vehicle_number, supervisor_name, supervisor_id, supervisor_contact,
+                                 created_by_user_id, initial_remarks, source_batch_service_id, source_batch_number)
+            VALUES (l.site, l.vehicle_number, v_me.name, coalesce(v_me.employee_id, ''), v_me.contact,
+                    v_me.id, v_remarks, p_batch_id, v_number)
+            RETURNING id INTO v_ticket;
+
+            INSERT INTO job_cards (type, vehicle_number, site, status, completed_at, supplier_id,
+                                   odometer, location_id, source_batch_service_id, source_batch_number)
+            VALUES ('Outsource', l.vehicle_number, l.site, 'Completed', now() AT TIME ZONE 'UTC', v_supplier,
+                    l.odometer, v_location, p_batch_id, v_number)
+            RETURNING id INTO v_card;
+        END IF;
+
+        INSERT INTO issues (ticket_id, job_card_id, description, category, severity, status,
+                            completed_on, source_batch_line_id)
+        VALUES (v_ticket, v_card,
+                batch_line_issue_text(l.work_type, l.work_type_other, v_number),
+                batch_line_category(l.work_type, l.issue_category),
+                'Minor', 'Done', v_date, l.id);
+    END LOOP;
+
+    -- (c) Issues whose line went, or moved to another bus or site.
+    DELETE FROM issues WHERE id = ANY (v_drop);
+
+    -- (d) Each raised line points at its issue's job card (written only when it differs,
+    --     so an unchanged save leaves no history).
+    UPDATE batch_service_vehicles bsv
+    SET    job_card_id = i.job_card_id
+    FROM   issues i
+    WHERE  i.source_batch_line_id = bsv.id
+      AND  bsv.batch_service_id = p_batch_id
+      AND  bsv.job_card_id IS DISTINCT FROM i.job_card_id;
+
+    -- (e) Raised job cards follow the invoice's vendor and their lines' odometer.
+    UPDATE job_cards jc
+    SET    supplier_id = v_supplier,
+           odometer    = (SELECT max(bsv.odometer) FROM batch_service_vehicles bsv WHERE bsv.job_card_id = jc.id)
+    WHERE  jc.source_batch_service_id = p_batch_id
+      AND  (jc.supplier_id IS DISTINCT FROM v_supplier
+            OR jc.odometer IS DISTINCT FROM (SELECT max(bsv.odometer) FROM batch_service_vehicles bsv WHERE bsv.job_card_id = jc.id));
+
+    UPDATE tickets
+    SET    initial_remarks = v_remarks
+    WHERE  source_batch_service_id = p_batch_id
+      AND  initial_remarks IS DISTINCT FROM v_remarks;
+
+    -- (f) Raised job cards and tickets left with no work are deleted.
+    DELETE FROM job_cards jc
+    WHERE  jc.source_batch_service_id = p_batch_id
+      AND  NOT EXISTS (SELECT 1 FROM issues i WHERE i.job_card_id = jc.id)
+      AND  NOT EXISTS (SELECT 1 FROM batch_service_vehicles bsv WHERE bsv.job_card_id = jc.id);
+    DELETE FROM tickets t
+    WHERE  t.source_batch_service_id = p_batch_id
+      AND  NOT EXISTS (SELECT 1 FROM issues i WHERE i.ticket_id = t.id);
+
+    -- (g) A raised ticket is Resolved, or Closed once every issue on it is rated.
+    UPDATE tickets t
+    SET    status = s.want::ticket_status_new
+    FROM  (SELECT i.ticket_id,
+                  CASE WHEN bool_and(i.rating IS NOT NULL) THEN 'Closed' ELSE 'Resolved' END AS want
+           FROM   issues i JOIN tickets tt ON tt.id = i.ticket_id
+           WHERE  tt.source_batch_service_id = p_batch_id
+           GROUP  BY i.ticket_id) s
+    WHERE  t.id = s.ticket_id
+      AND  t.status::text <> s.want;
+
+    PERFORM set_config('app.batch_raising', 'off', true);
+END;
+$$;
+
+
+ALTER FUNCTION public.raise_batch_work(p_batch_id uuid) OWNER TO postgres;
 
 --
 -- Name: rebuild_part_cost(uuid, text); Type: FUNCTION; Schema: public; Owner: postgres
@@ -10302,7 +10743,8 @@ BEGIN
     IF NOT FOUND THEN
         RETURN;
     END IF;
-    v_tracked := is_sla_tracked(v_ticket.created_at);
+    -- MAIN-223: a ticket raised from a multi-vehicle invoice is never tracked.
+    v_tracked := is_sla_tracked(v_ticket.created_at) AND v_ticket.source_batch_service_id IS NULL;
 
     UPDATE issues i
     SET sla_status = v.verdict
@@ -10345,97 +10787,6 @@ $$;
 
 
 ALTER FUNCTION public.refresh_ticket_sla(p_ticket_id uuid) OWNER TO postgres;
-
---
--- Name: restore_batch_service_invoice(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
---
-
-CREATE FUNCTION public.restore_batch_service_invoice(p_batch_id uuid, p_links jsonb) RETURNS void
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-DECLARE
-    v_links jsonb := coalesce(p_links, '[]'::jsonb);
-BEGIN
-    IF NOT public.is_maintenance_exec() THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'UNAUTHORIZED',
-            'error_message', 'Only maintenance executives can restore a multi-vehicle invoice.'
-        )::text;
-    END IF;
-
-    PERFORM 1 FROM public.outsource_invoices WHERE batch_service_id = p_batch_id FOR UPDATE;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'BATCH_NOT_FOUND',
-            'error_message', 'Multi-vehicle invoice not found.'
-        )::text;
-    END IF;
-
-    IF (SELECT status FROM public.batch_services WHERE id = p_batch_id) <> 'Cancelled' THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'BATCH_NOT_CANCELLED',
-            'error_message', 'This multi-vehicle invoice is not cancelled.'
-        )::text;
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_links) l
-               WHERE NOT EXISTS (
-                   SELECT 1 FROM public.batch_service_vehicles v
-                   WHERE  v.id = nullif(l->>'id', '')::uuid AND v.batch_service_id = p_batch_id
-               )) THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'LINE_NOT_FOUND',
-            'error_message', 'A vehicle line no longer exists. Reload the page and try again.'
-        )::text;
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM public.batch_service_vehicles v
-               WHERE  v.batch_service_id = p_batch_id
-                 AND  v.work_type = 'Other'
-                 AND  NOT EXISTS (
-                          SELECT 1 FROM jsonb_array_elements(v_links) l
-                          WHERE  (l->>'id')::uuid = v.id AND nullif(l->>'job_card_id', '') IS NOT NULL
-                      )) THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'OTHER_WORK_INCOMPLETE',
-            'error_message', 'Every line of type Other needs its job card linked again before the invoice can be restored.'
-        )::text;
-    END IF;
-
-    IF EXISTS (SELECT 1
-               FROM   jsonb_array_elements(v_links) l
-               JOIN   public.batch_service_vehicles v ON v.id = (l->>'id')::uuid
-               WHERE  nullif(l->>'job_card_id', '') IS NOT NULL
-                 AND  NOT EXISTS (
-                          SELECT 1 FROM public.job_cards jc
-                          WHERE  jc.id = (l->>'job_card_id')::uuid
-                            AND  jc.vehicle_number = v.vehicle_number
-                            AND  jc.type = 'Outsource'
-                      )) THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'JOB_CARD_MISMATCH',
-            'error_message', 'A linked job card must be an outsourced job card of the same vehicle.'
-        )::text;
-    END IF;
-
-    UPDATE public.batch_services
-    SET    status        = 'Active',
-           cancel_reason = NULL,
-           cancelled_at  = NULL,
-           cancelled_by  = NULL
-    WHERE  id = p_batch_id;
-
-    UPDATE public.batch_service_vehicles v
-    SET    job_card_id = (l->>'job_card_id')::uuid
-    FROM   jsonb_array_elements(v_links) l
-    WHERE  v.id = (l->>'id')::uuid
-      AND  nullif(l->>'job_card_id', '') IS NOT NULL;
-END;
-$$;
-
-
-ALTER FUNCTION public.restore_batch_service_invoice(p_batch_id uuid, p_links jsonb) OWNER TO postgres;
 
 --
 -- Name: restore_part_to_inventory(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -10946,11 +11297,36 @@ BEGIN
 
     IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
                WHERE l->>'work_type' = 'Other'
-                 AND (nullif(btrim(l->>'work_type_other'), '') IS NULL
-                      OR nullif(l->>'job_card_id', '') IS NULL)) THEN
+                 AND nullif(btrim(l->>'work_type_other'), '') IS NULL) THEN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'OTHER_WORK_INCOMPLETE',
-            'error_message', 'A line of type Other needs a description of the work and a job card.'
+            'error_message', 'A line of type Other needs a description of the work.'
+        )::text;
+    END IF;
+
+    -- MAIN-223: a line whose job card the app raises needs a category for Other work,
+    -- and the odometer, when given, is a whole number of km.
+    SELECT l->>'vehicle_number' INTO v_vehicle
+    FROM   jsonb_array_elements(p_lines) l
+    LEFT   JOIN public.job_cards jc ON jc.id = nullif(l->>'job_card_id', '')::uuid
+    WHERE  l->>'work_type' = 'Other'
+      AND  (jc.id IS NULL OR (p_batch_id IS NOT NULL AND jc.source_batch_service_id = p_batch_id))
+      AND  coalesce(l->>'issue_category', '') NOT IN ('Mechanical', 'Electrical', 'Body', 'Tyre', 'GPS', 'Emission')
+    LIMIT  1;
+    IF v_vehicle IS NOT NULL THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'OTHER_CATEGORY_REQUIRED',
+            'error_message', format('Pick a category for the Other work on %s.', v_vehicle)
+        )::text;
+    END IF;
+    v_vehicle := NULL;
+
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
+               WHERE nullif(l->>'odometer', '') IS NOT NULL
+                 AND (l->>'odometer') !~ '^[0-9]{1,8}$') THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'ODOMETER_INVALID',
+            'error_message', 'The odometer reading is a whole number of km.'
         )::text;
     END IF;
 
@@ -10969,8 +11345,11 @@ BEGIN
                  AND NOT EXISTS (
                      SELECT 1 FROM public.job_cards jc
                      WHERE  jc.id = (l->>'job_card_id')::uuid
-                       AND  jc.vehicle_number = l->>'vehicle_number'
-                       AND  jc.type = 'Outsource'
+                       AND  ((jc.vehicle_number = l->>'vehicle_number'
+                              AND jc.type = 'Outsource'
+                              AND jc.source_batch_service_id IS NULL)
+                             -- MAIN-223: a card this invoice raised follows its line.
+                             OR (p_batch_id IS NOT NULL AND jc.source_batch_service_id = p_batch_id))
                  )) THEN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'JOB_CARD_MISMATCH',
@@ -11077,7 +11456,7 @@ BEGIN
         IF (SELECT status FROM public.batch_services WHERE id = v_batch_id) = 'Cancelled' THEN
             RAISE EXCEPTION '%', json_build_object(
                 'error_code',    'BATCH_CANCELLED',
-                'error_message', 'This multi-vehicle invoice is cancelled. Restore it before editing.'
+                'error_message', 'This multi-vehicle invoice is cancelled, so it can no longer be edited.'
             )::text;
         END IF;
 
@@ -11153,7 +11532,15 @@ BEGIN
                rate            = (l->>'rate')::numeric,
                quantity        = (l->>'quantity')::integer,
                amount          = (l->>'rate')::numeric * (l->>'quantity')::integer,
-               job_card_id     = nullif(l->>'job_card_id', '')::uuid
+               odometer        = nullif(l->>'odometer', '')::integer,
+               issue_category  = CASE WHEN l->>'work_type' = 'Other' THEN nullif(l->>'issue_category', '')::public.issue_category END,
+               location_id     = nullif(l->>'location_id', '')::uuid,
+               -- A card this invoice raised is kept here and re-pointed by raise_batch_work.
+               job_card_id     = CASE WHEN EXISTS (SELECT 1 FROM public.job_cards jc
+                                                   WHERE jc.id = nullif(l->>'job_card_id', '')::uuid
+                                                     AND jc.source_batch_service_id = v_batch_id)
+                                      THEN v.job_card_id
+                                      ELSE nullif(l->>'job_card_id', '')::uuid END
         FROM   jsonb_array_elements(p_lines) l
         WHERE  v.batch_service_id = v_batch_id
           AND  nullif(l->>'id', '') IS NOT NULL
@@ -11161,7 +11548,8 @@ BEGIN
     END IF;
 
     INSERT INTO public.batch_service_vehicles
-        (batch_service_id, vehicle_number, site, work_type, work_type_other, rate, quantity, amount, job_card_id)
+        (batch_service_id, vehicle_number, site, work_type, work_type_other, rate, quantity, amount, job_card_id,
+         odometer, issue_category, location_id)
     SELECT v_batch_id,
            l->>'vehicle_number',
            btrim(l->>'site'),
@@ -11170,9 +11558,18 @@ BEGIN
            (l->>'rate')::numeric,
            (l->>'quantity')::integer,
            (l->>'rate')::numeric * (l->>'quantity')::integer,
-           nullif(l->>'job_card_id', '')::uuid
+           CASE WHEN EXISTS (SELECT 1 FROM public.job_cards jc
+                             WHERE jc.id = nullif(l->>'job_card_id', '')::uuid
+                               AND jc.source_batch_service_id = v_batch_id)
+                THEN NULL ELSE nullif(l->>'job_card_id', '')::uuid END,
+           nullif(l->>'odometer', '')::integer,
+           CASE WHEN l->>'work_type' = 'Other' THEN nullif(l->>'issue_category', '')::public.issue_category END,
+           nullif(l->>'location_id', '')::uuid
     FROM   jsonb_array_elements(p_lines) l
     WHERE  nullif(l->>'id', '') IS NULL;
+
+    -- MAIN-223: the tickets, job cards and issues for every line the exec left unlinked.
+    PERFORM public.raise_batch_work(v_batch_id);
 
     IF v_resubmit THEN
         PERFORM public.complete_invoice_resubmission(v_invoice_id, v_before, p_invoice->>'resubmit_note');
@@ -12822,6 +13219,8 @@ CREATE FUNCTION public.stamp_ticket_resolved_closed_at() RETURNS trigger
 BEGIN
     IF NEW.status = 'Resolved' AND OLD.status IS DISTINCT FROM 'Resolved' THEN
         NEW.resolved_at := now();
+        -- Back from Closed when a rating is removed (MAIN-223).
+        NEW.closed_at   := NULL;
     END IF;
 
     IF NEW.status = 'Closed' AND OLD.status IS DISTINCT FROM 'Closed' THEN
@@ -13961,6 +14360,8 @@ CREATE FUNCTION public.ticket_list_rows(p_from date, p_to date) RETURNS SETOF js
         'site',                     t.site,
         'status',                   t.status,
         'remarks',                  t.initial_remarks,
+        'source',                   CASE WHEN t.source_batch_service_id IS NULL THEN 'Raised by hand' ELSE 'Multi-vehicle invoice' END,
+        'source_batch_number',      t.source_batch_number,
         'supervisor_name',          t.supervisor_name,
         'created_by_user_id',       t.created_by_user_id,
         'acceptance_sla_end_date',  t.acceptance_sla_end_date,
@@ -13984,7 +14385,7 @@ CREATE FUNCTION public.ticket_list_rows(p_from date, p_to date) RETURNS SETOF js
         'acceptance_sla',           a.acceptance,
         'completion_sla',           a.completion,
         'job_card_type',            a.job_card_type,
-        '_q', lower(concat_ws(' ', t.ticket_number, t.vehicle_number, t.site, t.initial_remarks, t.supervisor_name))
+        '_q', lower(concat_ws(' ', t.ticket_number, t.vehicle_number, t.site, t.initial_remarks, t.supervisor_name, 'mvi-' || t.source_batch_number))
     ))
     FROM public.tickets t
     LEFT JOIN public.analytics_ticket_rows(jsonb_build_object('from', p_from, 'to', p_to)) a ON a.ticket_id = t.id
@@ -14117,6 +14518,14 @@ CREATE FUNCTION public.trg_stamp_acceptance_deadline() RETURNS trigger
 DECLARE
     v_version sla_versions%ROWTYPE;
 BEGIN
+    -- MAIN-223: a ticket raised from a multi-vehicle invoice comes after the work, so it
+    -- has no SLA version and no deadline, and every verdict reads NA.
+    IF NEW.source_batch_service_id IS NOT NULL THEN
+        NEW.sla_version_id := NULL;
+        NEW.acceptance_sla_end_date := NULL;
+        RETURN NEW;
+    END IF;
+
     IF auth.uid() IS NOT NULL OR NEW.sla_version_id IS NULL THEN
         NEW.sla_version_id := CASE WHEN is_sla_tracked(NEW.created_at)
                                    THEN sla_version_at(NEW.created_at AT TIME ZONE 'UTC') END;
@@ -14183,6 +14592,11 @@ BEGIN
   -- Resolved → Work In Progress (an issue added, or an unrated issue reopened; MAIN-135)
   IF ticket_status = 'Resolved' AND done_issues < total_issues THEN
     UPDATE tickets SET status = 'Work In Progress' WHERE id = COALESCE(NEW.ticket_id, OLD.ticket_id);
+  END IF;
+
+  -- Closed → Resolved (a rating removed; MAIN-223)
+  IF ticket_status = 'Closed' AND rated_issues < total_issues THEN
+    UPDATE tickets SET status = 'Resolved' WHERE id = COALESCE(NEW.ticket_id, OLD.ticket_id);
   END IF;
 
   -- Resolved → Closed (all issues have rating/feedback)
@@ -18469,8 +18883,12 @@ CREATE TABLE public.batch_service_vehicles (
     rate numeric(12,2),
     quantity integer,
     job_card_id uuid,
+    odometer integer,
+    issue_category public.issue_category,
+    location_id uuid,
     CONSTRAINT batch_service_vehicles_amount_check CHECK ((amount > (0)::numeric)),
     CONSTRAINT batch_service_vehicles_amount_rate_check CHECK (((rate IS NULL) OR (quantity IS NULL) OR (amount = (rate * (quantity)::numeric)))),
+    CONSTRAINT batch_service_vehicles_odometer_check CHECK (((odometer IS NULL) OR (odometer >= 0))),
     CONSTRAINT batch_service_vehicles_quantity_check CHECK ((quantity >= 1)),
     CONSTRAINT batch_service_vehicles_rate_check CHECK ((rate > (0)::numeric)),
     CONSTRAINT batch_service_vehicles_site_check CHECK ((btrim(site) <> ''::text)),
@@ -18664,6 +19082,7 @@ CREATE TABLE public.issues (
     sla_version_id uuid,
     rated_by uuid,
     rated_by_name text,
+    source_batch_line_id uuid,
     CONSTRAINT check_rated_at_after_created CHECK (((rated_at IS NULL) OR (rated_at >= created_at)))
 );
 
@@ -18743,6 +19162,8 @@ CREATE TABLE public.tickets (
     rejected_at timestamp with time zone,
     acceptance_sla_end_date timestamp with time zone,
     sla_version_id uuid,
+    source_batch_service_id uuid,
+    source_batch_number integer,
     CONSTRAINT check_closed_after_resolved CHECK (((closed_at IS NULL) OR (resolved_at IS NULL) OR (closed_at >= resolved_at))),
     CONSTRAINT check_resolved_after_created CHECK (((resolved_at IS NULL) OR (resolved_at >= created_at)))
 );
@@ -22664,10 +23085,24 @@ CREATE INDEX issues_sla_version_id_idx ON public.issues USING btree (sla_version
 
 
 --
+-- Name: issues_source_batch_line_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX issues_source_batch_line_idx ON public.issues USING btree (source_batch_line_id) WHERE (source_batch_line_id IS NOT NULL);
+
+
+--
 -- Name: job_cards_location_idx; Type: INDEX; Schema: public; Owner: postgres
 --
 
 CREATE INDEX job_cards_location_idx ON public.job_cards USING btree (location_id);
+
+
+--
+-- Name: job_cards_source_batch_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX job_cards_source_batch_idx ON public.job_cards USING btree (source_batch_service_id) WHERE (source_batch_service_id IS NOT NULL);
 
 
 --
@@ -23018,6 +23453,13 @@ CREATE INDEX tds_payment_links_payment_idx ON public.tds_payment_links USING btr
 --
 
 CREATE INDEX tickets_sla_version_id_idx ON public.tickets USING btree (sla_version_id);
+
+
+--
+-- Name: tickets_source_batch_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX tickets_source_batch_idx ON public.tickets USING btree (source_batch_service_id) WHERE (source_batch_service_id IS NOT NULL);
 
 
 --
@@ -23396,6 +23838,34 @@ CREATE TRIGGER trg_guard_issue_sla_version BEFORE UPDATE OF sla_version_id ON pu
 --
 
 CREATE TRIGGER trg_guard_job_card_odometer BEFORE UPDATE OF status, odometer ON public.job_cards FOR EACH ROW EXECUTE FUNCTION public.guard_job_card_odometer();
+
+
+--
+-- Name: job_cards trg_guard_raised_job_card; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_guard_raised_job_card BEFORE DELETE OR UPDATE ON public.job_cards FOR EACH ROW EXECUTE FUNCTION public.guard_raised_job_card();
+
+
+--
+-- Name: outsource_invoices trg_guard_raised_job_card_invoice; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_guard_raised_job_card_invoice BEFORE INSERT OR UPDATE OF job_card_id ON public.outsource_invoices FOR EACH ROW EXECUTE FUNCTION public.guard_raised_job_card_invoice();
+
+
+--
+-- Name: tickets trg_guard_raised_ticket; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_guard_raised_ticket BEFORE DELETE OR UPDATE ON public.tickets FOR EACH ROW EXECUTE FUNCTION public.guard_raised_ticket();
+
+
+--
+-- Name: issues trg_guard_raised_ticket_work; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_guard_raised_ticket_work BEFORE INSERT OR DELETE OR UPDATE ON public.issues FOR EACH ROW EXECUTE FUNCTION public.guard_raised_ticket_work();
 
 
 --
@@ -24071,6 +24541,14 @@ ALTER TABLE ONLY public.batch_service_vehicles
 
 
 --
+-- Name: batch_service_vehicles batch_service_vehicles_location_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.batch_service_vehicles
+    ADD CONSTRAINT batch_service_vehicles_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.workshop_locations(id);
+
+
+--
 -- Name: batch_services batch_services_supplier_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -24204,6 +24682,14 @@ ALTER TABLE ONLY public.job_cards
 
 ALTER TABLE ONLY public.job_cards
     ADD CONSTRAINT job_cards_location_id_fkey FOREIGN KEY (location_id) REFERENCES public.workshop_locations(id);
+
+
+--
+-- Name: job_cards job_cards_source_batch_service_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.job_cards
+    ADD CONSTRAINT job_cards_source_batch_service_id_fkey FOREIGN KEY (source_batch_service_id) REFERENCES public.batch_services(id);
 
 
 --
@@ -24916,6 +25402,14 @@ ALTER TABLE ONLY public.tickets
 
 ALTER TABLE ONLY public.tickets
     ADD CONSTRAINT tickets_sla_version_id_fkey FOREIGN KEY (sla_version_id) REFERENCES public.sla_versions(id);
+
+
+--
+-- Name: tickets tickets_source_batch_service_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.tickets
+    ADD CONSTRAINT tickets_source_batch_service_id_fkey FOREIGN KEY (source_batch_service_id) REFERENCES public.batch_services(id);
 
 
 --
@@ -27489,6 +27983,33 @@ GRANT ALL ON FUNCTION public.backfill_transfers_on_assignment() TO service_role;
 
 
 --
+-- Name: FUNCTION batch_line_category(p_work_type text, p_chosen public.issue_category); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_line_category(p_work_type text, p_chosen public.issue_category) TO anon;
+GRANT ALL ON FUNCTION public.batch_line_category(p_work_type text, p_chosen public.issue_category) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_line_category(p_work_type text, p_chosen public.issue_category) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_line_issue_text(p_work_type text, p_other text, p_batch_number integer); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_line_issue_text(p_work_type text, p_other text, p_batch_number integer) TO anon;
+GRANT ALL ON FUNCTION public.batch_line_issue_text(p_work_type text, p_other text, p_batch_number integer) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_line_issue_text(p_work_type text, p_other text, p_batch_number integer) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_rated_message(p_issue_ids uuid[], p_action text); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO anon;
+GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO service_role;
+
+
+--
 -- Name: FUNCTION calculate_issue_sla_dynamic(); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -28082,6 +28603,42 @@ GRANT ALL ON FUNCTION public.guard_paid_invoice_status() TO service_role;
 GRANT ALL ON FUNCTION public.guard_purchase_invoice_kind() TO anon;
 GRANT ALL ON FUNCTION public.guard_purchase_invoice_kind() TO authenticated;
 GRANT ALL ON FUNCTION public.guard_purchase_invoice_kind() TO service_role;
+
+
+--
+-- Name: FUNCTION guard_raised_job_card(); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.guard_raised_job_card() TO anon;
+GRANT ALL ON FUNCTION public.guard_raised_job_card() TO authenticated;
+GRANT ALL ON FUNCTION public.guard_raised_job_card() TO service_role;
+
+
+--
+-- Name: FUNCTION guard_raised_job_card_invoice(); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.guard_raised_job_card_invoice() TO anon;
+GRANT ALL ON FUNCTION public.guard_raised_job_card_invoice() TO authenticated;
+GRANT ALL ON FUNCTION public.guard_raised_job_card_invoice() TO service_role;
+
+
+--
+-- Name: FUNCTION guard_raised_ticket(); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.guard_raised_ticket() TO anon;
+GRANT ALL ON FUNCTION public.guard_raised_ticket() TO authenticated;
+GRANT ALL ON FUNCTION public.guard_raised_ticket() TO service_role;
+
+
+--
+-- Name: FUNCTION guard_raised_ticket_work(); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.guard_raised_ticket_work() TO anon;
+GRANT ALL ON FUNCTION public.guard_raised_ticket_work() TO authenticated;
+GRANT ALL ON FUNCTION public.guard_raised_ticket_work() TO service_role;
 
 
 --
@@ -28750,6 +29307,14 @@ GRANT ALL ON FUNCTION public.purchase_invoice_file_missing(p_purchase_invoice_id
 
 
 --
+-- Name: FUNCTION raise_batch_work(p_batch_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.raise_batch_work(p_batch_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.raise_batch_work(p_batch_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION rebuild_part_cost(p_part_id uuid, p_company text); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -28890,15 +29455,6 @@ GRANT ALL ON FUNCTION public.refresh_overdue_slas() TO service_role;
 GRANT ALL ON FUNCTION public.refresh_ticket_sla(p_ticket_id uuid) TO anon;
 GRANT ALL ON FUNCTION public.refresh_ticket_sla(p_ticket_id uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.refresh_ticket_sla(p_ticket_id uuid) TO service_role;
-
-
---
--- Name: FUNCTION restore_batch_service_invoice(p_batch_id uuid, p_links jsonb); Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON FUNCTION public.restore_batch_service_invoice(p_batch_id uuid, p_links jsonb) TO anon;
-GRANT ALL ON FUNCTION public.restore_batch_service_invoice(p_batch_id uuid, p_links jsonb) TO authenticated;
-GRANT ALL ON FUNCTION public.restore_batch_service_invoice(p_batch_id uuid, p_links jsonb) TO service_role;
 
 
 --
