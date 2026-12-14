@@ -299,7 +299,7 @@ function BatchForm({ batch }) {
             })
             // The form reloads with the raised tickets and job cards (MAIN-223), so the
             // confirmation is a message that outlives it.
-            if (batch) toast.success(`${formatBatchNumber(batch.batch_number)} saved.`)
+            if (batch) toast.success(`${formatBatchNumber(batch.batch_number)} ${rejected ? 'resubmitted to finance' : 'saved'}.`)
             else {
                 // Same pattern as a new ticket: confirm, then back to the list (MAIN-126).
                 toast.success(`Multi-vehicle invoice ${formatBatchNumber(savedNumber)} submitted successfully!`)
