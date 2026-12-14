@@ -335,7 +335,9 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                                 }}
                                 className="text-xs border border-gray-300 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-500"
                             />
-                        ) : isExec ? (
+                        ) : isExec && !raisedFromBatch ? (
+                            // MAIN-223: a raised work item's date is the invoice's Date of
+                            // Activity, changed on the invoice — shown, not edited, here.
                             <button
                                 type="button"
                                 onClick={() => { setDateError(null); setEditingDate(true) }}
