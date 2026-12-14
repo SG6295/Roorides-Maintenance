@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { XMarkIcon } from '@heroicons/react/24/outline'
-import { commentLabel, ratingCommentError } from '../../utils/rating'
+import { commentLabel, ratingCommentError, removeRatingConfirm, NO_RATING_SELECTED } from '../../utils/rating'
+import { useConfirm } from '../../hooks/useFeedback'
 
 // Rating options matching database enum: 'Good', 'Ok', 'Bad'
 const RATING_OPTIONS = [
@@ -15,9 +16,11 @@ export default function FeedbackModal({
     onSubmit,
     isLoading,
     issueDescription,
+    issueNumber,
     initialRating = null,
     initialRemarks = ''
 }) {
+    const confirm = useConfirm()
     const [selectedRating, setSelectedRating] = useState(initialRating)
     const [remarks, setRemarks] = useState(initialRemarks || '')
     const [error, setError] = useState(null)
@@ -31,7 +34,16 @@ export default function FeedbackModal({
         }
     }, [isOpen, initialRating, initialRemarks])
 
-    const handleSubmit = () => {
+    // MAIN-223: tapping the chosen face again unselects it; saving with none removes the
+    // rating, after a confirmation. The database clears its comment and "Rated by".
+    const removing = initialRating !== null && selectedRating === null
+
+    const handleSubmit = async () => {
+        if (removing) {
+            if (!(await confirm(removeRatingConfirm(issueNumber)))) return
+            onSubmit({ rating: null, rating_remarks: null })
+            return
+        }
         if (selectedRating === null) return
         // A Bad rating needs a comment (MAIN-221); the database refuses one without.
         const problem = ratingCommentError(selectedRating, remarks)
@@ -94,7 +106,8 @@ export default function FeedbackModal({
                                 {RATING_OPTIONS.map((option) => (
                                     <button
                                         key={option.value}
-                                        onClick={() => { setSelectedRating(option.value); setError(null) }}
+                                        onClick={() => { setSelectedRating(prev => (prev === option.value ? null : option.value)); setError(null) }}
+                                        aria-pressed={selectedRating === option.value}
                                         className={`flex flex-col items-center p-4 rounded-xl border-2 transition-all ${selectedRating === option.value
                                             ? `${option.bgColor} ${option.borderColor}`
                                             : 'border-gray-300 hover:border-gray-300 hover:bg-gray-50'
@@ -110,6 +123,9 @@ export default function FeedbackModal({
                                     </button>
                                 ))}
                             </div>
+                            {removing && (
+                                <p className="mt-3 text-sm text-amber-700 text-center">{NO_RATING_SELECTED.updateRating}</p>
+                            )}
                         </div>
 
                         {/* Comment/Remarks */}
@@ -123,6 +139,7 @@ export default function FeedbackModal({
                                 onChange={(e) => { setRemarks(e.target.value); setError(null) }}
                                 placeholder={selectedRating === 'Bad' ? 'Tell maintenance what is still wrong' : 'Share details about the work...'}
                                 rows={3}
+                                disabled={removing}
                                 aria-invalid={!!error}
                                 className={`w-full px-3 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 resize-none ${error ? 'border-red-500' : 'border-gray-300'}`}
                             />
@@ -140,7 +157,7 @@ export default function FeedbackModal({
                         </button>
                         <button
                             onClick={handleSubmit}
-                            disabled={selectedRating === null || isLoading}
+                            disabled={(selectedRating === null && !removing) || isLoading}
                             className="flex-1 px-4 py-3 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed min-h-[48px]"
                         >
                             {isLoading ? 'Submitting...' : isEditing ? 'Update Rating' : 'Submit Rating'}

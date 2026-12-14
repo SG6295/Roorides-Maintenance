@@ -54,6 +54,7 @@ export function useVehicleWorkHistory(registration) {
                 .from('job_cards')
                 .select(`
                     id, job_card_number, created_at, completed_at, status, type, site, odometer,
+                    source_batch_number,
                     value:job_card_value,
                     location:location_id(name),
                     supplier:supplier_id(supplier_number, entity_name),

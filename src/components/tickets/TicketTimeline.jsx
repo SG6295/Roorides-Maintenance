@@ -88,6 +88,7 @@ function getEventColor(event) {
         switch (actionType) {
             case 'issue_linked_to_job_card': return 'bg-purple-500'
             case 'issue_unlinked_from_job_card': return 'bg-orange-400'
+            case 'rating_removed': return 'bg-amber-400'
             default:
                 // Check action type for issues
                 if (event.table_name === 'issues') {
@@ -118,6 +119,7 @@ function getEventIcon(event) {
         switch (actionType) {
             case 'issue_linked_to_job_card': return '🔗'
             case 'issue_unlinked_from_job_card': return '🔓'
+            case 'rating_removed': return '↩️'
             default:
                 // Check action type for issues
                 if (event.table_name === 'issues') {
@@ -149,6 +151,7 @@ function getEventLabel(event) {
         switch (actionType) {
             case 'issue_linked_to_job_card': return 'Issue linked to Job Card by'
             case 'issue_unlinked_from_job_card': return 'Issue unlinked from Job Card by'
+            case 'rating_removed': return 'Rating removed by'
             default:
                 // Check action type for issues
                 if (event.table_name === 'issues') {

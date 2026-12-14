@@ -37,6 +37,7 @@ import QuickAddSupplierModal from '../components/suppliers/QuickAddSupplierModal
 import ScrapDecisionModal from '../components/job-cards/ScrapDecisionModal'
 import IssueWorkCard from '../components/job-cards/IssueWorkCard'
 import LinkedBatchInvoices from '../components/job-cards/LinkedBatchInvoices'
+import SourceBadge from '../components/shared/SourceBadge'
 import { useJobCardBatchLines } from '../hooks/useBatchServices'
 import { formatBatchNumber } from '../utils/batchNumber'
 
@@ -344,6 +345,9 @@ export default function JobCardDetail() {
     const progress = totalIssues > 0 ? (completedIssues / totalIssues) * 100 : 0
     const isAllDone = totalIssues > 0 && totalIssues === completedIssues
     const isOutsource = jobCard.type === 'Outsource'
+    // MAIN-223: a job card raised from a multi-vehicle invoice is billed on that invoice
+    // and corrected there — no invoice of its own and no Reopen.
+    const raisedFromInvoice = !!jobCard.source_batch_service_id
     const labourRows = (jobCard.issues || []).flatMap(i => i.issue_labour || [])
     const cardLabourHours = isOutsource ? 0 : totalLabourHours(jobCard.issues)
     const invoiceErrs = isOutsource ? validateInvoiceForm(invoiceForm, todayStr, invoiceRules) : {}
@@ -475,6 +479,7 @@ export default function JobCardDetail() {
                             }`}>
                                 {jobCard.status === 'Completed - Invoice Pending' ? 'Invoice Pending' : jobCard.status}
                             </span>
+                            <SourceBadge batchNumber={jobCard.source_batch_number} canOpen={isExec || userProfile?.role === 'finance'} />
                         </div>
                         <span className="text-xs text-gray-500">
                             {formatAs(jobCard.created_at, 'MMM d, yyyy')}
@@ -748,7 +753,9 @@ export default function JobCardDetail() {
                                 <span className="text-gray-900">
                                     {jobCard.odometer != null
                                         ? `${jobCard.odometer.toLocaleString('en-IN')} km`
-                                        : jobCard.status === 'Open'
+                                        : raisedFromInvoice
+                                            ? <span className="text-gray-500">Not recorded — optional for job cards raised from an invoice</span>
+                                            : jobCard.status === 'Open'
                                             ? <span className="text-amber-800">Not recorded — required before closing</span>
                                             : <span className="text-gray-400 italic">Not recorded</span>}
                                 </span>
@@ -831,8 +838,15 @@ export default function JobCardDetail() {
                     </div>
                 )}
 
+                {/* ── Raised from a multi-vehicle invoice (MAIN-223): no invoice of its own ── */}
+                {raisedFromInvoice && (
+                    <div className="rounded-xl bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-900 font-medium">
+                        Billed on multi-vehicle invoice MVI-{jobCard.source_batch_number} — correct the work or amount there.
+                    </div>
+                )}
+
                 {/* ── Invoice Details form (Outsource only) ────────────────── */}
-                {isOutsource && (
+                {isOutsource && !raisedFromInvoice && (
                     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
                         <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">
                             Invoice Details
@@ -892,7 +906,7 @@ export default function JobCardDetail() {
                 )}
 
                 {/* ── Invoice file upload (Outsource only) ─────────────────── */}
-                {jobCard.type === 'Outsource' && (
+                {jobCard.type === 'Outsource' && !raisedFromInvoice && (
                     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
                         <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">
                             Invoice
@@ -947,6 +961,7 @@ export default function JobCardDetail() {
                     <LinkedBatchInvoices
                         jobCardId={jobCard.id}
                         enabled={isExec || userProfile?.role === 'finance'}
+                        raised={raisedFromInvoice}
                     />
                 )}
 
@@ -1035,7 +1050,7 @@ export default function JobCardDetail() {
                 )}
 
                 {/* ── Reopen Job Card — exec only ──────────────────────────── */}
-                {canAct && (jobCard.status === 'Completed' || isInvoicePending) && (
+                {canAct && !raisedFromInvoice && (jobCard.status === 'Completed' || isInvoicePending) && (
                     <>
                         {lockedByFinance && (
                             <p className="text-sm text-red-600 text-center px-4">

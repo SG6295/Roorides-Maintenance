@@ -8,11 +8,13 @@ import { formatBatchNumber, batchPath } from '../../utils/batchNumber'
  * The multi-vehicle invoice lines linked to an outsourced job card (MAIN-112), shown
  * beside the card's own invoice. The same work can end up on both — the card needs its
  * own invoice to complete — so they sit side by side for the exec and finance to compare.
+ * A card the invoice raised itself (`raised`, MAIN-223) has no invoice of its own: the
+ * multi-vehicle invoice is its bill.
  *
  * Only exec, super_admin and finance can read multi-vehicle invoices; for anyone else
  * (`enabled` false) this renders nothing.
  */
-export default function LinkedBatchInvoices({ jobCardId, enabled }) {
+export default function LinkedBatchInvoices({ jobCardId, enabled, raised = false }) {
     const { data: lines = [] } = useJobCardBatchLines(jobCardId, { enabled })
     if (!enabled || lines.length === 0) return null
 
@@ -22,7 +24,9 @@ export default function LinkedBatchInvoices({ jobCardId, enabled }) {
                 Multi-vehicle invoices
             </h2>
             <p className="text-xs text-gray-500 mb-3">
-                Work on this job card that was also billed on a multi-vehicle invoice.
+                {raised
+                    ? 'This job card was raised from this multi-vehicle invoice, which is its bill.'
+                    : 'Work on this job card that was also billed on a multi-vehicle invoice.'}
             </p>
             <ul className="divide-y divide-gray-100">
                 {lines.map(line => (

@@ -15,6 +15,10 @@ export function isSlaTracked(raisedAt) {
 
 /** Why a ticket's Turnaround status is Not applicable. */
 export function notApplicableReason(ticket) {
+    // MAIN-223: raised by the app from a multi-vehicle invoice, after the work.
+    if (ticket.source_batch_number) {
+        return `Raised from multi-vehicle invoice MVI-${ticket.source_batch_number} after the work was done, so it has no SLA and is not counted in the SLA & tickets report.`
+    }
     if (!isSlaTracked(ticket.created_at)) return 'Raised before SLA tracking started (14 Aug 2026)'
     if (ticket.status === 'Rejected') return 'Rejected with no issues'
     return 'No issues yet'

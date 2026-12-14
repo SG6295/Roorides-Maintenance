@@ -11,6 +11,10 @@ import MultiFilterSelect from '../components/shared/MultiFilterSelect'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import { buildSlaReport, slaReportCsv, percentText, percent } from '../utils/slaReport'
 import { analyticsHref } from '../utils/analyticsDrill'
+import FormulaTip from '../components/shared/FormulaTip'
+
+// MAIN-223: the ⓘ beside the title.
+const RAISED_TICKETS_NOTE = 'Tickets raised from multi-vehicle invoices are not counted here: the app raises them after the work is done, so they have no SLA. Find them in Tickets with Source: Multi-vehicle invoice.'
 import { ArrowDownTrayIcon, CheckCircleIcon, ClockIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline'
 
 /**
@@ -94,7 +98,16 @@ export default function Analytics({ embedded = false }) {
             <div className={embedded ? 'bg-white rounded-xl border border-gray-200' : 'bg-white border-b sticky top-0 z-10'}>
                 <div className={embedded ? 'px-4 py-4' : 'max-w-7xl mx-auto px-4 sm:px-6 py-4'}>
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                        <h1 className="text-2xl font-bold text-gray-900 mb-4 sm:mb-0">SLA &amp; tickets</h1>
+                        <h1 className="text-2xl font-bold text-gray-900 mb-4 sm:mb-0 flex items-center gap-2">
+                            SLA &amp; tickets
+                            {/* MAIN-223: tickets raised from multi-vehicle invoices are left out of every figure. */}
+                            <FormulaTip
+                                title="Not counted here"
+                                label="Which tickets this report counts"
+                                align="left"
+                                text={RAISED_TICKETS_NOTE}
+                            />
+                        </h1>
 
                         <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
                             {/* Date Filter */}

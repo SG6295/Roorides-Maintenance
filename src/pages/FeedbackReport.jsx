@@ -14,6 +14,8 @@ import { useUnknownVehicleNumbers } from '../hooks/useVehicleCompany'
 import { ratingAccess, ratingTitle, ratingUpdates } from '../utils/rating'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import { useLocalList } from '../hooks/useLocalList'
+import SourceBadge from '../components/shared/SourceBadge'
+import { sourceLabel } from '../utils/batchRaise'
 import DataTable, { ActiveFilters, ListSearch } from '../components/shared/table/DataTable'
 
 const SMILEYS = [
@@ -101,8 +103,10 @@ const OPTIONS = {
         created_on: r => istDayOf(r.created_at),
         rated_on: r => istDayOf(r.rated_at),
         rated_by: r => r.rated_by_name,
+        source: r => sourceLabel(r.ticket?.source_batch_number),
     },
-    search: r => [r.issue_number, r.description, r.ticket?.vehicle_number, r.ticket?.ticket_number, r.rating_remarks, r.rated_by_name],
+    search: r => [r.issue_number, r.description, r.ticket?.vehicle_number, r.ticket?.ticket_number, r.rating_remarks, r.rated_by_name,
+        r.ticket?.source_batch_number ? `MVI-${r.ticket.source_batch_number}` : null],
     dateField: r => istDayOf(r.created_at),
 }
 
@@ -126,7 +130,7 @@ export default function FeedbackReport() {
                 id, issue_number, description, category, severity, status,
                 created_at, rating, rating_remarks, rated_at, rated_by_name, ticket_id,
                 ticket:ticket_id (
-                    ticket_number, vehicle_number, site, supervisor_id
+                    ticket_number, vehicle_number, site, supervisor_id, source_batch_number
                 )
             `)
             .eq('status', 'Done')
@@ -149,7 +153,7 @@ export default function FeedbackReport() {
         }, {
             onSuccess: () => {
                 queryClient.invalidateQueries({ queryKey: ['feedback-report'] })
-                toast.success('Rating saved')
+                toast.success(form.rating ? 'Rating saved' : 'Rating removed')
                 setModalOpen(false)
                 setSelectedIssue(null)
             },
@@ -186,6 +190,13 @@ export default function FeedbackReport() {
                     #{r.ticket?.ticket_number}
                 </Link>
             ),
+        },
+        {
+            // MAIN-223: raised by hand, or by the app from a multi-vehicle invoice.
+            key: 'source', label: 'Source', sortKey: 'source', filter: 'values',
+            render: r => r.ticket?.source_batch_number
+                ? <SourceBadge batchNumber={r.ticket.source_batch_number} canOpen={['maintenance_exec', 'super_admin', 'finance'].includes(userProfile?.role)} />
+                : <span className="text-gray-600">Raised by hand</span>,
         },
         { key: 'creator', label: 'Ticket Creator', sortKey: 'creator', filter: 'values', render: r => <span className="text-gray-700">{r.ticket?.supervisor_id || '-'}</span> },
         {
@@ -255,6 +266,7 @@ export default function FeedbackReport() {
                 onSubmit={handleRatingSubmit}
                 isLoading={updateIssue.isPending}
                 issueDescription={selectedIssue?.description || ''}
+                issueNumber={selectedIssue?.issue_number}
                 initialRating={selectedIssue?.rating}
                 initialRemarks={selectedIssue?.rating_remarks}
             />

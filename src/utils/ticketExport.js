@@ -23,7 +23,7 @@ function toExcelSerial(value) {
 }
 
 /**
- * Tickets as export rows, columns in the order MAIN-84 specifies.
+ * Tickets as export rows, columns in the order MAIN-84 specifies, then Source (MAIN-223).
  *
  * @param {object[]} tickets
  * @param {Record<string, string>} emailByUserId
@@ -36,6 +36,8 @@ export function buildTicketExportRows(tickets, emailByUserId) {
         'Site': ticket.site,
         'Vehicle Number': ticket.vehicle_number,
         'Status': ticket.status,
+        // MAIN-223: raised by hand, or by the app from a multi-vehicle invoice.
+        'Source': ticket.source_batch_number ? `Multi-vehicle invoice (MVI-${ticket.source_batch_number})` : 'Raised by hand',
     }))
 }
 

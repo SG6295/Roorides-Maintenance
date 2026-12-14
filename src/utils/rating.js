@@ -51,3 +51,21 @@ export function ratingTitle(label, issue) {
 export function ratingUpdates(form) {
     return { rating: form.rating, rating_remarks: form.rating_remarks }
 }
+
+// MAIN-223: a rating can be removed — tapping the chosen face again unselects it, and
+// saving with none selected asks to confirm. The database clears its comment and who
+// rated, and a Closed ticket goes back to Resolved.
+export const NO_RATING_SELECTED = {
+    updateRating: 'No rating selected — Update Rating will remove the rating.',
+    submit: 'No rating selected — Submit will remove the rating.',
+}
+
+/** The confirmation asked before a rating is removed (for useConfirm). */
+export function removeRatingConfirm(issueNumber) {
+    return {
+        title: 'Remove the rating?',
+        message: `Remove the rating for issue ${issueNumber ?? 'this issue'}? The ticket goes back to Resolved and appears in Feedback pending again.`,
+        confirmLabel: 'Remove rating',
+        tone: 'danger',
+    }
+}

@@ -12,6 +12,11 @@ describe('isSlaTracked', () => {
 })
 
 describe('notApplicableReason', () => {
+    it('explains a ticket raised from a multi-vehicle invoice (MAIN-223)', () => {
+        expect(notApplicableReason({ created_at: '2026-12-15 10:00:00', status: 'Resolved', source_batch_number: 12 }))
+            .toBe('Raised from multi-vehicle invoice MVI-12 after the work was done, so it has no SLA and is not counted in the SLA & tickets report.')
+    })
+
     it('names pre-tracking first, then rejection, then no issues', () => {
         expect(notApplicableReason({ created_at: '2026-06-01 10:00:00', status: 'Rejected' })).toMatch(/before SLA tracking/)
         expect(notApplicableReason({ created_at: '2026-10-01 10:00:00', status: 'Rejected' })).toBe('Rejected with no issues')

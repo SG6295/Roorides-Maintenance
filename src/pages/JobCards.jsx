@@ -10,6 +10,7 @@ import { formatSiteLabel } from '../utils/siteLabel'
 import Navigation from '../components/shared/Navigation'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import DataTable, { ActiveFilters, ColumnsButton, ListSearch } from '../components/shared/table/DataTable'
+import { SOURCE_COLUMN } from '../components/shared/sourceColumn'
 import { SupplierName } from '../components/shared/CodeName'
 
 const RPC = 'get_job_card_list'
@@ -95,6 +96,8 @@ export default function JobCards() {
                 ? <span className="text-red-600 font-medium">{r.open_issues} Open</span>
                 : <span className="text-green-600">All Done</span>,
         },
+        // MAIN-223: raised by hand, or by the app from a multi-vehicle invoice.
+        SOURCE_COLUMN,
         ...(showValue ? [{
             key: 'value', label: 'Value', sortKey: 'value', filter: 'number', align: 'right',
             formatValue: v => `₹${Number(v).toLocaleString('en-IN')}`,

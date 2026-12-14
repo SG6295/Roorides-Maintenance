@@ -3,8 +3,10 @@ import { supabase } from '../lib/supabase'
 
 /**
  * Multi-vehicle outsource invoices (MAIN-99): one invoice, a line per vehicle and work
- * (MAIN-112), no ticket and no job card. The batch, its lines and its invoice are written
- * only through save_batch_service_invoice; the tables have no client write policies.
+ * (MAIN-112). Since MAIN-223 saving raises a ticket and an outsourced job card for every
+ * bus the exec leaves unlinked, with a Done issue per line. The batch, its lines and its
+ * invoice are written only through save_batch_service_invoice; the tables have no client
+ * write policies.
  */
 
 // The batch functions raise { error_code, error_message } as JSON; show the message.
@@ -18,12 +20,17 @@ function readableError(error) {
 const BATCH_QUERY_KEYS = [
     ['batch_service'], ['vehicle_batch_services'], ['outsource_invoices'],
     ['outsource_invoice_history'], ['job_card_batch_lines'], ['outsource_job_cards_for_vehicles'],
+    // Saving and cancelling raise and delete tickets, job cards and issues (MAIN-223).
+    ['tickets'], ['ticket'], ['issues'], ['job_cards'], ['job_card'], ['feedback_pending'],
+    ['vehicle_work_history'], ['maintenance_cost'],
 ]
 
 // A line's columns as every reader shows them; linked_job_card is the outsourced job
-// card an Other line (or any line) was linked to.
+// card the line is on — one the exec picked, or the one the invoice raised (MAIN-223,
+// source_batch_service_id set).
 const LINE_COLUMNS = `id, vehicle_number, site, work_type, work_type_other, rate, quantity, amount, job_card_id,
-    linked_job_card:job_cards!job_card_id(job_card_number, status)`
+    odometer, issue_category, location_id,
+    linked_job_card:job_cards!job_card_id(job_card_number, status, vehicle_number, site, source_batch_service_id, source_batch_number)`
 
 /**
  * One batch, by its running number (MVI-12 → 12), with its supplier, vehicle lines and
@@ -44,7 +51,16 @@ export function useBatchService(batchNumber) {
                 .order('created_at', { referencedTable: 'batch_service_vehicles' })
                 .maybeSingle()
             if (error) throw error
-            return data
+            if (!data) return data
+            // MAIN-223: the issue each line raised, with its ticket and rating, so the form
+            // shows "Ticket 5264 · JC-4558 — Not yet rated".
+            const { data: raised, error: raisedError } = await supabase
+                .from('issues')
+                .select('id, source_batch_line_id, rating, rated_by_name, ticket:tickets!inner(ticket_number, source_batch_service_id)')
+                .eq('ticket.source_batch_service_id', data.id)
+            if (raisedError) throw raisedError
+            const raisedByLine = Object.fromEntries((raised ?? []).map(i => [i.source_batch_line_id, i]))
+            return { ...data, raisedByLine }
         },
         enabled: !!batchNumber,
     })
@@ -70,12 +86,15 @@ export function useBatchNumberById(id) {
 /**
  * Creates (batchId null) or edits a batch. The database re-checks everything the form
  * does — lines add up to the approved amount, no vehicle twice with the same standard
- * work, Other lines name their work and an outsourced job card of that vehicle, nothing
- * changes once a payment exists — and its refusal comes back as a readable message.
+ * work, Other lines name their work (and a category when the app raises its job card),
+ * a site with no workshop gets one, nothing changes once finance has accepted it, and a
+ * rated line can't change (MAIN-223) — and its refusal comes back as a readable message.
+ * It then raises the tickets, job cards and issues of every unlinked line.
  *
- * batch:   { supplier_id, invoice_url }
+ * batch:   { supplier_id, invoice_url, billed_to }
  * invoice: outsource_invoices columns (invoiceFormToRow)
- * lines:   [{ id?, vehicle_number, site, work_type, work_type_other, rate, quantity, job_card_id }]
+ * lines:   [{ id?, vehicle_number, site, work_type, work_type_other, issue_category,
+ *             odometer, location_id, rate, quantity, job_card_id }]
  *          — a line with an id is that saved line; the amount is worked out server-side.
  *
  * Resolves to the batch's running number, which its page is addressed by.
@@ -105,29 +124,16 @@ export function useSaveBatchService() {
 }
 
 /**
- * Cancels a batch with a reason (MAIN-112). Refused while finance has an active payment
- * on it. Releases its job card links, so a cancelled batch holds no job card back.
+ * Cancels a batch with a reason (MAIN-112). Refused while finance has accepted it, and
+ * while a supervisor has rated any of the work it raised (MAIN-223). Deletes the tickets
+ * and job cards it raised and releases the ones the exec linked. A cancelled batch can't
+ * be restored (MAIN-223).
  */
 export function useCancelBatchService() {
     const queryClient = useQueryClient()
     return useMutation({
         mutationFn: async ({ batchId, reason }) => {
             const { error } = await supabase.rpc('cancel_batch_service_invoice', { p_batch_id: batchId, p_reason: reason })
-            if (error) throw readableError(error)
-        },
-        onSuccess: () => BATCH_QUERY_KEYS.forEach(queryKey => queryClient.invalidateQueries({ queryKey })),
-    })
-}
-
-/**
- * Restores a cancelled batch. Its links were released on cancelling, so `links`
- * ([{ id, job_card_id }]) must give every Other line its outsourced job card again.
- */
-export function useRestoreBatchService() {
-    const queryClient = useQueryClient()
-    return useMutation({
-        mutationFn: async ({ batchId, links }) => {
-            const { error } = await supabase.rpc('restore_batch_service_invoice', { p_batch_id: batchId, p_links: links })
             if (error) throw readableError(error)
         },
         onSuccess: () => BATCH_QUERY_KEYS.forEach(queryKey => queryClient.invalidateQueries({ queryKey })),
@@ -171,6 +177,8 @@ export function useOutsourceJobCardsForVehicles(vehicleNumbers) {
                 .from('job_cards')
                 .select('id, job_card_number, vehicle_number, status, created_at, completed_at, issues(description, category)')
                 .eq('type', 'Outsource')
+                // A card raised from a multi-vehicle invoice belongs to that invoice (MAIN-223).
+                .is('source_batch_service_id', null)
                 .in('vehicle_number', vehicles)
                 .or(`status.neq.Completed,completed_at.gte.${since}`)
                 .order('created_at', { ascending: false })

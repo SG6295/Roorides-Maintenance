@@ -5,6 +5,7 @@ import FilterSelect from '../shared/FilterSelect'
 import { mechanicPath } from '../../utils/employeeId'
 import { batchPath, formatBatchNumber } from '../../utils/batchNumber'
 import { workTypeLabel } from '../../constants/batchWorkTypes'
+import SourceBadge from '../shared/SourceBadge'
 import { companyShortLabel } from '../../constants/vehicleCompanies'
 import { issueLabourHours, formatHours } from '../../utils/labour'
 import { inr, inrExact, istDayOf, explainSplit } from '../../utils/maintenanceCost'
@@ -33,8 +34,12 @@ const one = v => (Array.isArray(v) ? v[0] ?? null : v ?? null)
 // day is an Indian date 'YYYY-MM-DD'; parseISO reads it as a calendar date, no zone shift.
 const dateText = day => (day ? format(parseISO(day), 'd MMM yyyy') : '—')
 
-/** One work history row from a job card. */
-function jobCardRow(jc) {
+/**
+ * One work history row from a job card. `billedLines` are the multi-vehicle invoice lines
+ * linked to it (MAIN-223): shown inside its row, never as rows of their own, so the work
+ * and its value appear once.
+ */
+function jobCardRow(jc, billedLines = [], awaitingMvi = new Set()) {
     const issues = [...(jc.issues || [])].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))
     const tickets = [...new Set(issues.map(i => i.ticket?.ticket_number).filter(Boolean))].sort((a, b) => a - b)
     const invoice = one(jc.invoice)
@@ -44,12 +49,14 @@ function jobCardRow(jc) {
         ...spares.map(p => p.part && partLabel(p.part.name, p.part.part_code)),
         ...issues.flatMap(i => (i.issue_labour || []).map(l => l.technician?.name)),
         jc.supplier && supplierLabel(jc.supplier.entity_name, jc.supplier.supplier_number),
+        ...billedLines.map(l => formatBatchNumber(l.batch.batch_number)),
     ].filter(Boolean).join(' ').toLowerCase()
     return {
         kind: 'job_card',
         key: jc.id,
         day: istDayOf(jc.created_at),
-        jc, issues, tickets, invoice, spares, searchText,
+        jc, issues, tickets, invoice, spares, searchText, billedLines,
+        billedAwaiting: billedLines.some(l => awaitingMvi.has(l.id)),
         categories: new Set(issues.map(i => i.category)),
     }
 }
@@ -77,9 +84,19 @@ export default function WorkHistoryTable({ jobCards, batchLines, period, awaitin
     const [type, setType] = useState('')
 
     const rows = useMemo(() => {
+        // MAIN-223: a line linked to one of this vehicle's job cards is shown in that card's
+        // row; only an unlinked line keeps a row of its own.
+        const live = batchLines.filter(l => l.batch?.status !== 'Cancelled')
+        const cardIds = new Set(jobCards.map(jc => jc.id))
+        const byCard = new Map()
+        for (const l of live) {
+            if (l.job_card_id && cardIds.has(l.job_card_id)) {
+                byCard.set(l.job_card_id, [...(byCard.get(l.job_card_id) ?? []), l])
+            }
+        }
         const all = [
-            ...jobCards.map(jobCardRow),
-            ...batchLines.filter(l => l.batch?.status !== 'Cancelled').map(l => mviRow(l, awaitingMvi.has(l.id))),
+            ...jobCards.map(jc => jobCardRow(jc, byCard.get(jc.id) ?? [], awaitingMvi)),
+            ...live.filter(l => !(l.job_card_id && cardIds.has(l.job_card_id))).map(l => mviRow(l, awaitingMvi.has(l.id))),
         ]
         return all
             .filter(r => r.day && r.day >= period.start && r.day <= period.end)
@@ -89,7 +106,8 @@ export default function WorkHistoryTable({ jobCards, batchLines, period, awaitin
     const filtered = useMemo(() => {
         const q = search.trim().toLowerCase()
         return rows.filter(r =>
-            (!type || r.kind === type) &&
+            // A job card billed on a multi-vehicle invoice shows under that filter too (MAIN-223).
+            (!type || r.kind === type || (type === 'mvi' && r.billedLines?.length > 0)) &&
             (!category || r.categories.has(category)) &&
             (!q || r.searchText.includes(q))
         )
@@ -167,9 +185,11 @@ export default function WorkHistoryTable({ jobCards, batchLines, period, awaitin
 }
 
 function JobCardRow({ row }) {
-    const { jc, issues, tickets, invoice, spares } = row
+    const { jc, issues, tickets, invoice, spares, billedLines } = row
     const outsourced = jc.type === 'Outsource'
-    const awaiting = outsourced && invoice?.approved_amount != null && !ACCEPTED.includes(invoice.finance_payment_status)
+    const awaiting = outsourced && (invoice?.approved_amount != null
+        ? !ACCEPTED.includes(invoice.finance_payment_status)
+        : row.billedAwaiting)
     const splitCount = issues.length
     // MAIN-214: an invoice entered line by line is shared by its lines, not equally.
     const shares = outsourced ? savedIssueShares(invoice, issues.map(i => i.id)) : null
@@ -185,6 +205,9 @@ function JobCardRow({ row }) {
                 {tickets.map(t => (
                     <div key={t}><Link to={`/tickets/${t}`} className="text-xs text-blue-700 hover:underline">Ticket {t}</Link></div>
                 ))}
+                {jc.source_batch_number && (
+                    <div className="mt-0.5"><SourceBadge batchNumber={jc.source_batch_number} canOpen className="text-[11px] px-1.5" /></div>
+                )}
             </td>
             <td className="px-2 py-3 space-y-1">
                 <div><Badge className={STATUS_BADGE[jc.status] ?? 'bg-gray-100 text-gray-700'}>{jc.status}</Badge></div>
@@ -255,7 +278,7 @@ function JobCardRow({ row }) {
                                 </div>
                             )}
                         </>
-                    ) : <span className="text-gray-500">Invoice pending</span>
+                    ) : billedLines.length === 0 && <span className="text-gray-500">Invoice pending</span>
                 ) : spares.length === 0 ? (
                     <span className="text-gray-500">No spares used</span>
                 ) : (
@@ -276,6 +299,16 @@ function JobCardRow({ row }) {
                         )
                     })
                 )}
+                {/* MAIN-223: the multi-vehicle invoice lines this card is billed on. */}
+                {billedLines.map(l => (
+                    <div key={l.id} className={invoice?.approved_amount != null ? 'mt-1.5' : ''}>
+                        <div>
+                            Billed on <Link to={batchPath(l.batch.batch_number)} className="text-blue-700 hover:underline">{formatBatchNumber(l.batch.batch_number)}</Link>
+                            {' '}· Invoice {one(l.batch.invoice)?.invoice_no || '—'}
+                        </div>
+                        {l.rate != null && <div className="text-xs text-gray-700">{workTypeLabel(l)} · {l.quantity} × {inrExact(l.rate)} for this vehicle</div>}
+                    </div>
+                ))}
             </td>
             <td className="pl-2 pr-5 py-3 text-right font-bold whitespace-nowrap">
                 {jc.value != null ? inr(jc.value) : <span className="font-normal text-gray-500">{outsourced ? 'Invoice pending' : 'Price missing'}</span>}
