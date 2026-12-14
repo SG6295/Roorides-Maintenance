@@ -33,6 +33,7 @@ import SupplierRegistration from './pages/SupplierRegistration'
 import SupplierLedger from './pages/SupplierLedger'
 import SupplierStatement from './pages/SupplierStatement'
 import AdvanceStatement from './pages/AdvanceStatement'
+import TdsPayable from './pages/TdsPayable'
 import CompanyLedger from './pages/CompanyLedger'
 import Users from './pages/Users'
 import Profile from './pages/Profile'
@@ -45,6 +46,7 @@ import PartUnitsSettings from './pages/settings/PartUnitsSettings'
 import VehicleRegistrationMaster from './pages/settings/VehicleRegistrationMaster'
 import WorkshopLocationSettings from './pages/settings/WorkshopLocationSettings'
 import WorkshopHubMappingSettings from './pages/settings/WorkshopHubMappingSettings'
+import TdsRatesSettings from './pages/settings/TdsRatesSettings'
 import SeedStaging from './pages/settings/SeedStaging'
 
 import { sendEmail } from './lib/email'
@@ -324,6 +326,15 @@ function App() {
                 </ProtectedRoute>
               }
             />
+            {/* TDS to pay the government (MAIN-222) — before :supplierNumber, which would take "tds". */}
+            <Route
+              path="/supplier-ledger/tds"
+              element={
+                <ProtectedRoute allowedRoles={['maintenance_exec', 'super_admin', 'finance']}>
+                  <TdsPayable />
+                </ProtectedRoute>
+              }
+            />
             <Route
               path="/supplier-ledger/:supplierNumber"
               element={
@@ -393,6 +404,7 @@ function App() {
               <Route path="vehicle-registration" element={<VehicleRegistrationMaster />} />
               <Route path="workshops" element={<WorkshopLocationSettings />} />
               <Route path="workshop-hubs" element={<WorkshopHubMappingSettings />} />
+              <Route path="tds-rates" element={<TdsRatesSettings />} />
               {import.meta.env.VITE_ENABLE_DANGER_ZONE === 'true' && (
                 <Route path="seed-staging" element={<SeedStaging />} />
               )}

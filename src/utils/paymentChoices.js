@@ -8,8 +8,9 @@ import { toPaise, paiseToInput } from './settlement'
  *
  *  - an invoice's amount is above 0 and at most what is still due on it;
  *  - an advance's amount is above 0 and at most what is left of it;
- *  - Paid value = invoices − TDS − advances used, worked out, never typed — so a payment
- *    can't overpay; it can't go below 0 either;
+ *  - Paid value = invoices − advances used, worked out, never typed — so a payment
+ *    can't overpay; it can't go below 0 either. TDS is no longer typed here: since MAIN-222
+ *    it is taken off each invoice when finance accepts it, so `still_due` already leaves it out;
  *  - Is advance: no invoices, the amount typed freely;
  *  - Paid value ₹0 (advances cover the invoices): no method, bank or UTR.
  *
@@ -20,7 +21,7 @@ import { toPaise, paiseToInput } from './settlement'
  * one that raised what the company owes among `invoices` (its id as `invoice_id`), one
  * that lowered it among `advances`. It is ticked, capped and sent exactly like the rest;
  * the database tells them apart by the id.
- * `form`: { isAdvance, sel: { [invoice_id]: text }, adv: { [id]: text }, amount, tds,
+ * `form`: { isAdvance, sel: { [invoice_id]: text }, adv: { [id]: text }, amount,
  * method, bank, utr }.
  */
 
@@ -31,7 +32,7 @@ export const rupees = paise =>
 export const isReconciliation = row => row?.kind === 'adjustment'
 
 export function emptyPaymentForm(today) {
-    return { isAdvance: false, sel: {}, adv: {}, amount: '', tds: '', paidOn: today, method: 'NEFT', bank: '', utr: '' }
+    return { isAdvance: false, sel: {}, adv: {}, amount: '', paidOn: today, method: 'NEFT', bank: '', utr: '' }
 }
 
 function rowAmount(text, cap, capMessage, untickWhat) {
@@ -43,13 +44,11 @@ function rowAmount(text, cap, capMessage, untickWhat) {
 }
 
 /**
- * Everything the popup shows and checks. `withTds`: the supplier side. Returns the rows
- * with their amounts and errors, the totals, Paid value, and `errors` — field → message —
- * which is empty when the payment can be saved.
+ * Everything the popup shows and checks. `supplier`: the supplier side (else a person's).
+ * Returns the rows with their amounts and errors, the totals, Paid value, and `errors` —
+ * field → message — which is empty when the payment can be saved.
  */
-export function computePayment(choices, form, { withTds = false } = {}) {
-    const tds = withTds ? toPaise(form.tds) : 0
-    const tdsOk = !isNaN(tds)
+export function computePayment(choices, form, { supplier = false } = {}) {
 
     const invoiceRows = (choices?.invoices ?? []).map(inv => {
         const due = toPaise(inv.still_due)
@@ -76,49 +75,47 @@ export function computePayment(choices, form, { withTds = false } = {}) {
     const rowError = invoiceRows.some(r => r.on && r.error) || advanceRows.some(r => r.on && r.error)
 
     const errors = {}
-    if (!tdsOk) errors.tds = 'Enter an amount with at most two decimals'
 
     let paid
     if (form.isAdvance) {
         paid = toPaise(form.amount)
         if (isNaN(paid)) errors.amount = 'Enter an amount with at most two decimals'
-        else if (paid + (tdsOk ? tds : 0) <= 0) errors.amount = withTds ? 'Enter a paid value or TDS' : 'Enter the amount'
+        else if (paid <= 0) errors.amount = supplier ? 'Enter the paid value' : 'Enter the amount'
     } else {
-        paid = invoiceTotal - (tdsOk ? tds : 0) - advanceTotal
+        paid = invoiceTotal - advanceTotal
         if (rowError) errors.rows = 'Correct the amounts marked in red'
         else if (!anyTicked) {
-            errors.general = withTds
+            errors.general = supplier
                 ? 'Tick the invoices this payment covers, or tick Is advance to pay ahead of the bill.'
                 : 'Tick the advances this repayment covers, or tick Is advance to give money ahead of time.'
         } else if (paid < 0) {
-            errors.general = `${withTds ? 'TDS and the advances used' : 'The money already given'} come to ${rupees(-paid)} more than the ${withTds ? 'invoices' : 'advances'} ticked. Use less of the advance.`
+            errors.general = `${supplier ? 'The advances used' : 'The money already given'} come to ${rupees(-paid)} more than the ${supplier ? 'invoices' : 'advances'} ticked. Use less of the advance.`
         }
     }
 
     // Nothing paid out: an "Advance adjusted" entry needs no method, bank or UTR.
-    const adjustmentOnly = !form.isAdvance && anyTicked && !rowError && tdsOk && paid === 0
-    // Money leaving the bank needs a method; TDS alone does not (the database's rule).
+    const adjustmentOnly = !form.isAdvance && anyTicked && !rowError && paid === 0
+    // Money leaving the bank needs a method (the database's rule).
     const needsMethod = !adjustmentOnly && paid > 0
     if (needsMethod && !form.method) errors.method = 'Required'
     if (needsMethod && form.method !== 'Cash' && !form.bank) errors.bank = 'Required'
     if (needsMethod && form.method !== 'Cash' && !String(form.utr ?? '').trim()) errors.utr = 'Required'
 
     return {
-        invoiceRows, advanceRows, tds: tdsOk ? tds : 0, invoiceTotal, advanceTotal, paid,
+        invoiceRows, advanceRows, invoiceTotal, advanceTotal, paid,
         anyTicked, adjustmentOnly, needsMethod, errors,
     }
 }
 
 /**
  * The amount an advance fills in when ticked: what the ticked invoices still need after
- * TDS and the other advances, capped at what is left of it; all of it when nothing is
- * needed yet.
+ * the other advances, capped at what is left of it; all of it when nothing is needed yet.
  */
 export function advanceDefault(result, advanceId) {
     const row = result.advanceRows.find(r => r.id === advanceId)
     if (!row) return 0
     const others = result.advanceRows.filter(r => r.id !== advanceId && r.on && !r.error).reduce((s, r) => s + r.amount, 0)
-    const needed = result.invoiceTotal - result.tds - others
+    const needed = result.invoiceTotal - others
     return needed > 0 ? Math.min(row.left, needed) : row.left
 }
 
@@ -127,14 +124,13 @@ export const invoiceDefault = row => paiseToInput(row.due)
 
 /**
  * What the record function takes inside p_payment, amounts as two-decimal strings.
- * The caller adds the side's own amount keys (amount_paid + tds_amount, or amount).
+ * The caller adds the side's own amount key (amount_paid, or amount).
  */
 export function paymentPayload(result, form) {
     const needs = result.needsMethod
     return {
         is_advance: !!form.isAdvance,
         paid: paiseToInput(Math.max(result.paid, 0)),
-        tds: paiseToInput(result.tds),
         paid_on: form.paidOn,
         payment_method: needs ? form.method : null,
         bank: needs && form.method !== 'Cash' ? form.bank : null,

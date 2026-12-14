@@ -37,6 +37,9 @@ export const COLUMNS = [
     { key: 'gst',                label: 'GST',                default: true,  align: 'right', sortKey: 'gst', filter: 'number', formatValue: money },
     { key: 'discount',           label: 'Discount',           default: false, align: 'right', sortKey: 'discount', filter: 'number', formatValue: money },
     { key: 'approved',           label: 'Approved',           default: true,  align: 'right', sortKey: 'approved_amount', filter: 'number', filterKey: 'approved_amount', formatValue: money },
+    // MAIN-222: finance's switch, and the TDS it gives (live until accepted, then fixed).
+    { key: 'tds_applicable',     label: 'TDS applicable',     default: true, sortKey: 'tds_applicable_label', filter: 'values', filterKey: 'tds_applicable_label', blankLabel: '—' },
+    { key: 'tds',                label: 'TDS',                default: true, align: 'right', sortKey: 'tds_value', filter: 'number', filterKey: 'tds_value', formatValue: money },
     { key: 'advance',            label: 'Advance',            default: false, align: 'right', sortKey: 'advance_amount', filter: 'number', filterKey: 'advance_amount', formatValue: money },
     { key: 'payable',            label: 'Payable',            default: false, align: 'right', sortKey: 'payable', filter: 'number', formatValue: money },
     { key: 'maintenance_status', label: 'Maintenance Status', default: false, sortKey: 'maintenance_payment_status', filter: 'values', filterKey: 'maintenance_payment_status' },

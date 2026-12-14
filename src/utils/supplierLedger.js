@@ -7,7 +7,7 @@ import { toPaise } from './settlement'
 
 /**
  * How ledger lines read (MAIN-119). Supplier lines come from get_supplier_statement
- * (invoice | advance | payment | advance_paid | cancelled | adjustment | reversed); a
+ * (invoice | advance | tds — MAIN-222 | payment | advance_paid | cancelled | adjustment | reversed); a
  * person's from get_advance_statement (advance | repayment | advance_paid | cancelled |
  * adjustment | reversed — the last two since MAIN-179).
  * `detail` carries each kind's own fields. Lines are in recording order, by `entry_at`.
@@ -21,6 +21,8 @@ import { toPaise } from './settlement'
 export const LINE_TAGS = {
     invoice:    { label: 'Invoice',    className: 'bg-blue-100 text-blue-800' },
     advance:    { label: 'Advance',    className: 'bg-violet-100 text-violet-800' },
+    // MAIN-222: the TDS kept back from the supplier, to be paid to the government.
+    tds:        { label: 'TDS deducted', className: 'bg-fuchsia-100 text-fuchsia-800' },
     payment:    { label: 'Payment',    className: 'bg-green-100 text-green-800' },
     repayment:  { label: 'Repayment',  className: 'bg-green-100 text-green-800' },
     advance_paid: { label: 'Advance paid', className: 'bg-amber-100 text-amber-800' },
@@ -128,11 +130,13 @@ function reconciliationStatus(d, entryWord, words) {
  */
 export function invoiceSplit(d) {
     const advance = Number(d.advance ?? 0)
-    if (!(advance > 0)) return `${rupees(d.to_supplier)} to the supplier`
+    // MAIN-222: the TDS on its labour goes to the government, not the supplier.
+    const tdsPart = Number(d.tds ?? 0) > 0 ? ` + ${rupees(d.tds)} TDS to the government` : ''
+    if (!(advance > 0)) return `${rupees(d.to_supplier)} to the supplier${tdsPart}`
     const advancePart = d.advance_by_person
         ? `${rupees(advance)} advance to repay ${personName(d.paid_by)}`
         : `${rupees(advance)} advance paid from ${d.paid_by}`
-    return `${rupees(d.to_supplier)} to the supplier + ${advancePart}`
+    return `${rupees(d.to_supplier)} to the supplier + ${advancePart}${tdsPart}`
 }
 
 /** { title, sub } for a supplier statement line; the owner link is added by the page. */
@@ -153,6 +157,11 @@ export function describeLine(line) {
                 sub: d.advance_by_person
                     ? `Paid to the vendor upfront on ${line.invoice_no || 'the invoice'}; repaid to ${personName(d.paid_by)} under Advances to repay`
                     : `Paid to the vendor upfront on ${line.invoice_no || 'the invoice'} from ${d.paid_by}`,
+            }
+        case 'tds':
+            return {
+                title: `${Number(d.rate)}% of ${rupees(d.labour)} labour`,
+                sub: `${d.pan ? `PAN ${d.pan}` : 'No PAN recorded'} · to be paid to the government`,
             }
         case 'payment': {
             const out = paidOut(line, d)
@@ -263,9 +272,10 @@ export function describeAdvanceLine(line) {
  * A ledger balance as it is shown (MAIN-210): never with a minus sign. Below zero is money
  * in the company's favour, said in words — a supplier is "in credit", a person has it
  * "held" (company money with them). Zero and above read as a plain amount.
- * side: 'supplier' | 'person'.
+ * side: 'supplier' | 'person' | 'tds'.
  */
-export const FAVOUR_WORD = { supplier: 'in credit', person: 'held' }
+// MAIN-222: TDS paid to the government beyond what was deducted.
+export const FAVOUR_WORD = { supplier: 'in credit', person: 'held', tds: 'paid ahead' }
 export function fmtBalance(v, side) {
     if (v == null || v === '') return '—'
     const paise = Math.round(Number(v) * 100)

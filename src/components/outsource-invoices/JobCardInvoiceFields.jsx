@@ -466,10 +466,12 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                             value={form.advanceAmount}
                             onChange={e => setForm(f => ({ ...f, advanceAmount: e.target.value }))}
                             placeholder="0.00"
-                            className={`${NUM} ${border(showErrors && errors.advanceAmount)}`}
+                            className={`${NUM} ${border(errors.advanceTds || (showErrors && errors.advanceAmount))}`}
                         />
-                        {showErrors && errors.advanceAmount && <p className="text-xs text-red-600 mt-0.5">{errors.advanceAmount}</p>}
+                        {showErrors && errors.advanceAmount && !errors.advanceTds && <p className="text-xs text-red-600 mt-0.5">{errors.advanceAmount}</p>}
                     </TotalRow>
+                    {/* MAIN-222: the TDS on the labour is kept back from the supplier — said at once, in full. */}
+                    {errors.advanceTds && <p className="text-xs text-red-600">{errors.advanceTds}</p>}
                     <div className="grid grid-cols-[minmax(0,1fr)_9.5rem] gap-3 text-sm items-center">
                         <span className="text-gray-600">Payable Amount (₹)</span>
                         <div className="text-right tabular-nums border border-gray-200 rounded-lg px-2 py-1.5 bg-gray-50 font-medium min-h-[34px]">

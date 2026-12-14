@@ -168,7 +168,7 @@ function Row({ line, describe, action, hasActions, side }) {
     const tag = ownTag ?? LINE_TAGS[line.kind]
     const amount = Number(line.amount)
     const voided = isVoided(line)
-    const showOwner = line.kind === 'invoice' || line.kind === 'advance'
+    const showOwner = line.kind === 'invoice' || line.kind === 'advance' || line.kind === 'tds'
 
     return (
         <tr className={voided ? 'bg-gray-50/70 text-gray-500' : 'text-gray-700'}>
@@ -176,7 +176,7 @@ function Row({ line, describe, action, hasActions, side }) {
             <td className="px-3 py-3 align-top min-w-[22rem]">
                 <span className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full mr-2 ${tag?.className}`}>{tag?.label}</span>
                 <span className={voided ? 'line-through' : ''}>{title}</span>
-                {showOwner && invoiceOwner(line) && <> · <OwnerLink line={line} /></>}
+                {showOwner && invoiceOwner(line) && <>{title ? ' · ' : ''}<OwnerLink line={line} /></>}
                 {sub && <span className="block text-xs text-gray-500 mt-0.5">{sub}</span>}
                 {status && !voided && <span className="block text-xs font-medium text-gray-700 mt-0.5">{status}</span>}
             </td>

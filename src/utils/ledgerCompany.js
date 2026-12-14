@@ -26,5 +26,8 @@ export const supplierLedgerHome = company => withLedgerCompany('/supplier-ledger
 export const advanceStatementPath = (person, company) =>
     withLedgerCompany(`/supplier-ledger/advances/${encodeURIComponent(person)}`, company)
 
+/** TDS to pay the government (MAIN-222), for one company. */
+export const tdsPayablePath = company => withLedgerCompany('/supplier-ledger/tds', company)
+
 /** "NVS Travels'" / "NVS Travel Solutions Pvt Ltd's" — for "<company> accepted invoices". */
 export const possessive = name => (name.endsWith('s') ? `${name}'` : `${name}'s`)
