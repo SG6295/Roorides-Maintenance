@@ -103,7 +103,8 @@ export default function BatchServiceDetail() {
                 { label: 'Invoices', href: '/invoices' },
                 { label: isNew ? 'New multi-vehicle invoice' : formatBatchNumber(batchNumber ?? number) },
             ]} />
-            <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-4">
+            {/* Wide enough for the odometer and the raised ticket and job card on each line (MAIN-223). */}
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-4">
                 {error ? (
                     <p className="text-sm text-red-600">Could not load this invoice: {error.message}</p>
                 ) : notFound ? (
@@ -533,7 +534,7 @@ function BatchForm({ batch }) {
                                             <td className="py-1.5 px-2 text-right text-gray-800 whitespace-nowrap pt-3.5">
                                                 {Number.isFinite(amount) ? fmtPaise(amount) : '—'}
                                             </td>
-                                            <td className="py-1.5 px-2 min-w-[13rem]">
+                                            <td className="py-1.5 px-2 min-w-[15rem]">
                                                 {line.job_card_id && raisesWork(line, batchId) ? (
                                                     <RaisedLinks line={line} issue={batch?.raisedByLine?.[line.id]} />
                                                 ) : (

@@ -54,7 +54,7 @@ const parseHours = (value) => {
     return h > 0 && h <= 24 ? h : null
 }
 
-export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMechanic, parts, technicians = [], userProfile, jobCardType, blocked = false, billedLines = null }) {
+export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMechanic, parts, technicians = [], userProfile, jobCardType, blocked = false, billedLines = null, raisedFromBatch = null }) {
     const toast = useToast()
     const confirm = useConfirm()
     const updateIssue = useUpdateIssue()
@@ -383,7 +383,11 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                         )}
                     </div>
 
-                    {isOutsource && (
+                    {/* MAIN-223: a card raised from a multi-vehicle invoice has no invoice lines of its own. */}
+                    {isOutsource && raisedFromBatch && (
+                        <p className="text-xs text-gray-600 mb-2">Billed on multi-vehicle invoice MVI-{raisedFromBatch}.</p>
+                    )}
+                    {isOutsource && !raisedFromBatch && (
                         (billedLines ?? []).length > 0 ? (
                             <div className="flex flex-wrap gap-1.5 mb-2">
                                 {billedLines.map(line => (

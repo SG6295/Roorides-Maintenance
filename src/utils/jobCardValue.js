@@ -30,6 +30,8 @@ export function jobCardValueLabel(jobCard) {
 }
 
 export function jobCardValueBasis(jobCard) {
+    // MAIN-223: a card raised from a multi-vehicle invoice has no invoice of its own.
+    if (jobCard?.source_batch_number) return `Its lines on multi-vehicle invoice MVI-${jobCard.source_batch_number}`
     return jobCard?.type === 'Outsource'
         ? 'Approved Amount of its invoice'
         : 'Spares at first-in-first-out cost, incl. GST'

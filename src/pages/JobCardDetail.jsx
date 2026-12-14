@@ -814,6 +814,7 @@ export default function JobCardDetail() {
                                     jobCardType={jobCard.type}
                                     blocked={vehicleBlocked}
                                     billedLines={isOutsource ? billedLines(issue.id) : null}
+                                    raisedFromBatch={jobCard.source_batch_number ?? null}
                                 />
                             ))}
                         </div>
