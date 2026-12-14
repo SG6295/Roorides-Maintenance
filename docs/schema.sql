@@ -13863,7 +13863,7 @@ CREATE FUNCTION public.tds_ledger_lines() RETURNS TABLE(company text, entry_at t
 
   select a.company, least(public.end_of_ist_day(a.as_of), a.created_at), 3, a.id,
          case when a.status = 'Reversed' then 'reversed' else 'adjustment' end,
-         a.amount, a.status = 'Active', a.as_of,
+         a.amount, a.status = 'Active', public.tds_due_date(a.as_of),
          jsonb_build_object(
              'as_of', a.as_of, 'confirmed_against', a.confirmed_against,
              'system_balance', a.system_balance, 'confirmed_balance', a.confirmed_balance,
