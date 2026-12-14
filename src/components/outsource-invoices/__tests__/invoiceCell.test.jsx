@@ -9,6 +9,11 @@ import { MemoryRouter } from 'react-router-dom'
 vi.mock('../../../hooks/useOutsourceInvoices', () => ({
     useUpdateFinancePaymentStatus: () => ({ mutate: vi.fn(), reset: vi.fn(), isPending: false, error: null }),
 }))
+// MAIN-222: the TDS cells reach the Supabase client, which CI has no settings for.
+vi.mock('../../../lib/supabase', () => ({ supabase: {} }))
+vi.mock('../../../hooks/useTds', () => ({
+    useSetInvoiceTdsApplicable: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+}))
 
 import InvoiceCell from '../InvoiceCell'
 import { COLUMNS, DEFAULT_COLUMN_KEYS } from '../columns'
