@@ -3087,6 +3087,7 @@ export type Database = {
           status: string | null
           submitted_by: string | null
           supplier_number: number
+          tds_default: boolean
           udyam_certificate_url: string | null
           workshop_address: string | null
           years_of_experience: string | null
@@ -3138,6 +3139,7 @@ export type Database = {
           status?: string | null
           submitted_by?: string | null
           supplier_number?: never
+          tds_default?: boolean
           udyam_certificate_url?: string | null
           workshop_address?: string | null
           years_of_experience?: string | null
@@ -3188,6 +3190,7 @@ export type Database = {
           status?: string | null
           submitted_by?: string | null
           supplier_number?: never
+          tds_default?: boolean
           udyam_certificate_url?: string | null
           workshop_address?: string | null
           years_of_experience?: string | null
@@ -3221,6 +3224,53 @@ export type Database = {
           key?: string
           updated_at?: string | null
           value?: string
+        }
+        Relationships: []
+      }
+      tds_rate_changes: {
+        Row: {
+          changes: NonNullable<Json>
+          created_at: string
+          id: string
+          performed_by: string | null
+          performed_by_name: string | null
+          reason: string
+        }
+        ComputedFields: never
+        Insert: {
+          changes: NonNullable<Json>
+          created_at?: string
+          id?: string
+          performed_by?: string | null
+          performed_by_name?: string | null
+          reason: string
+        }
+        Update: {
+          changes?: NonNullable<Json>
+          created_at?: string
+          id?: string
+          performed_by?: string | null
+          performed_by_name?: string | null
+          reason?: string
+        }
+        Relationships: []
+      }
+      tds_rates: {
+        Row: {
+          letter: string
+          rate: number
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          letter: string
+          rate: number
+          updated_at?: string
+        }
+        Update: {
+          letter?: string
+          rate?: number
+          updated_at?: string
         }
         Relationships: []
       }
@@ -3815,6 +3865,7 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: undefined
       }
+      assert_tds_writer: { Args: { p_message: string }; Returns: undefined }
       assert_vehicle_assigned: {
         Args: { p_registration: string }
         Returns: undefined
@@ -3844,6 +3895,10 @@ export type Database = {
         Returns: undefined
       }
       check_pan_exists: { Args: { p_pan: string }; Returns: boolean }
+      check_supplier_pan: {
+        Args: { p_pan: string; p_supplier_id?: string }
+        Returns: Json
+      }
       close_job_card_with_scrap: {
         Args: {
           p_invoice_pending?: boolean
@@ -4016,6 +4071,17 @@ export type Database = {
           supplier_id: string
           supplier_number: number
           this_wednesday: string
+        }[]
+      }
+      get_supplier_change_history: {
+        Args: { p_supplier_id: string }
+        Returns: {
+          field: string
+          new_value: Json
+          old_value: Json
+          performed_at: string
+          performed_by_name: string
+          reason: string
         }[]
       }
       get_supplier_open_items: {
@@ -4229,6 +4295,7 @@ export type Database = {
         }
         Returns: string
       }
+      pan_normalize: { Args: { p_pan: string }; Returns: string }
       part_code:
         | {
             Args: {
@@ -4393,6 +4460,7 @@ export type Database = {
         Args: { p_invoice: Json; p_invoice_id: string; p_items: Json }
         Returns: string
       }
+      save_tds_rates: { Args: { p_change: Json }; Returns: undefined }
       seed_assert_staging: {
         Args: Record<PropertyKey, never>
         Returns: undefined
@@ -4432,6 +4500,14 @@ export type Database = {
       }
       set_supplier_credit_days: {
         Args: { p_days: number; p_supplier_id: string }
+        Returns: undefined
+      }
+      set_supplier_pan: {
+        Args: { p_change: Json; p_supplier_id: string }
+        Returns: undefined
+      }
+      set_supplier_tds_default: {
+        Args: { p_change: Json; p_supplier_id: string }
         Returns: undefined
       }
       set_vehicle_company: {
@@ -4586,6 +4662,10 @@ export type Database = {
           run_date: string
           supplier_id: string
         }[]
+      }
+      supplier_pan_problem: {
+        Args: { p_named: boolean; p_pan: string; p_supplier_id: string }
+        Returns: Json
       }
       ticket_list_rows: {
         Args: { p_from: string; p_to: string }
