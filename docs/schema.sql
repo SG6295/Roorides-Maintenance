@@ -4906,7 +4906,7 @@ BEGIN
                'purchase_invoice_number', l.detail->'purchase_invoice_number',
                'purchase_invoice_kind', l.detail->'purchase_invoice_kind',
                'kind', l.kind, 'as_of', l.detail->'as_of', 'confirmed_against', l.detail->'confirmed_against', 'reason', l.detail->'reason',
-               'approved', l.amount, 'advance', l.detail->'advance', 'paid_by', l.detail->'paid_by',
+               'approved', l.amount, 'advance', l.detail->'advance', 'tds', l.detail->'tds', 'paid_by', l.detail->'paid_by',
                'advance_by_person', l.detail->'advance_by_person',
                'payable', l.detail->'payable', 'paid', l.detail->'paid', 'still_due', l.detail->'still_due',
                'due_date', l.due_date, 'run_date', public.payment_run_for(l.due_date),
@@ -9791,6 +9791,11 @@ BEGIN
     IF v_amount < 0 OR v_tds < 0 THEN
         RAISE EXCEPTION 'Amounts cannot be negative.';
     END IF;
+    -- MAIN-222: TDS is taken off each invoice when finance accepts it, so a payment carries none.
+    IF v_tds <> 0 THEN
+        RAISE EXCEPTION 'TDS is now taken off each invoice when finance accepts it, so a payment carries none.'
+            USING HINT = 'TDS_ON_INVOICE';
+    END IF;
     IF v_paid_on IS NULL THEN
         RAISE EXCEPTION 'Enter the date the payment was made.';
     END IF;
@@ -9804,7 +9809,7 @@ BEGIN
             RAISE EXCEPTION 'An advance is paid ahead of the bill, so it covers no invoice and uses no other advance.';
         END IF;
         IF v_amount + v_tds <= 0 THEN
-            RAISE EXCEPTION 'Enter a paid value or a TDS amount.';
+            RAISE EXCEPTION 'Enter the paid value.';
         END IF;
     ELSE
         IF jsonb_array_length(v_invoices) = 0 THEN
@@ -9880,7 +9885,7 @@ BEGIN
         END LOOP;
 
         IF v_inv_total <> v_amount + v_tds + v_adv_total THEN
-            RAISE EXCEPTION 'The invoices chosen come to %, but paid value, TDS and advances used come to %.',
+            RAISE EXCEPTION 'The invoices chosen come to %, but paid value and advances used come to %.',
                 public.ledger_rupees(v_inv_total), public.ledger_rupees(v_amount + v_tds + v_adv_total)
                 USING HINT = 'AMOUNTS_DONT_ADD_UP';
         END IF;
@@ -13047,7 +13052,8 @@ CREATE FUNCTION public.supplier_ledger_lines() RETURNS TABLE(supplier_id uuid, c
              oi.paid_by = any(public.advance_people()) as by_person,
              jc.job_card_number, bs.batch_number,
              pi.kind as purchase_invoice_kind,
-             pi.purchase_number as purchase_invoice_number
+             pi.purchase_number as purchase_invoice_number,
+             coalesce(oi.tds_amount, 0) as tds
       from   public.outsource_invoices oi
       left join public.job_cards         jc on jc.id = oi.job_card_id
       left join public.batch_services    bs on bs.id = oi.batch_service_id
@@ -13108,15 +13114,16 @@ CREATE FUNCTION public.supplier_ledger_lines() RETURNS TABLE(supplier_id uuid, c
              'submitted_on',    inv.submitted_day,
              'paid_by',         inv.paid_by,
              'advance',         inv.advance_amount,
-             'to_supplier',     inv.approved_amount - inv.advance_amount,
+             'to_supplier',     inv.approved_amount - inv.advance_amount - inv.tds,
+             'tds',             inv.tds,
              'advance_by_person', inv.by_person,
              'purchase_invoice_id', inv.purchase_invoice_id,
              'purchase_invoice_number', inv.purchase_invoice_number,
              'purchase_invoice_kind', inv.purchase_invoice_kind)
          || jsonb_build_object(
-             'payable',   coalesce(inv.approved_amount, 0) - coalesce(inv.advance_amount, 0),
+             'payable',   coalesce(inv.approved_amount, 0) - coalesce(inv.advance_amount, 0) - inv.tds,
              'paid',      coalesce(ip.paid, 0),
-             'still_due', coalesce(inv.approved_amount, 0) - coalesce(inv.advance_amount, 0) - coalesce(ip.paid, 0))
+             'still_due', coalesce(inv.approved_amount, 0) - coalesce(inv.advance_amount, 0) - inv.tds - coalesce(ip.paid, 0))
   from   inv join public.suppliers s on s.id = inv.sup_id
   left join inv_paid ip on ip.iid = inv.id
 
@@ -13134,7 +13141,20 @@ CREATE FUNCTION public.supplier_ledger_lines() RETURNS TABLE(supplier_id uuid, c
 
   union all
 
-  select p.supplier_id, p.company, p.created_at, 3, p.id,
+  -- MAIN-222: the TDS kept back from the supplier, to be paid to the government.
+  select inv.sup_id, inv.company, inv.entered_at, 3, inv.id, 'tds',
+         -inv.tds, true, null,
+         inv.id, inv.invoice_no, inv.job_card_number, inv.batch_number,
+         jsonb_build_object('rate', inv.tds_rate, 'labour', inv.tds_labour, 'pan', inv.tds_pan,
+                            'purchase_invoice_id', inv.purchase_invoice_id,
+                            'purchase_invoice_number', inv.purchase_invoice_number,
+                            'purchase_invoice_kind', inv.purchase_invoice_kind)
+  from   inv
+  where  inv.tds > 0
+
+  union all
+
+  select p.supplier_id, p.company, p.created_at, 4, p.id,
          case when p.status = 'Cancelled' then 'cancelled'
               when p.is_advance          then 'advance_paid'
               else 'payment' end,
@@ -13161,7 +13181,7 @@ CREATE FUNCTION public.supplier_ledger_lines() RETURNS TABLE(supplier_id uuid, c
 
   union all
 
-  select a.supplier_id, a.company, least(public.end_of_ist_day(a.as_of), a.created_at), 4, a.id,
+  select a.supplier_id, a.company, least(public.end_of_ist_day(a.as_of), a.created_at), 5, a.id,
          case when a.status = 'Reversed' then 'reversed' else 'adjustment' end,
          a.amount, a.status = 'Active', a.as_of, null, null, null, null,
          jsonb_build_object(
@@ -13216,10 +13236,10 @@ CREATE FUNCTION public.supplier_open_items(p_today date) RETURNS TABLE(supplier_
       where  l.kind = 'adjustment' and l.amount > 0
   ),
   -- Credit tied to no invoice: payments and negative adjustments, less what payments paid
-  -- against invoices still on the ledger. An invoice's own advance is netted in `payable`.
+  -- against invoices still on the ledger. An invoice's own advance and TDS are netted in `payable`.
   credit as (
       select l.supplier_id, l.company,
-             coalesce(-sum(l.amount) filter (where l.amount < 0 and l.kind <> 'advance'), 0)
+             coalesce(-sum(l.amount) filter (where l.amount < 0 and l.kind not in ('advance', 'tds')), 0)
              - coalesce(sum((l.detail->>'paid')::numeric) filter (where l.kind in ('invoice', 'adjustment')), 0) as total
       from   lines l
       group  by l.supplier_id, l.company
