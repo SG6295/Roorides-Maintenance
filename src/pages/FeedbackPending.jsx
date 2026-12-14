@@ -111,7 +111,7 @@ export default function FeedbackPending() {
                         window.scrollTo({ top: 0 })
                     }, CLOSED_MS)
                 } else {
-                    toast.success('Rating saved')
+                    toast.success(form.rating ? 'Rating saved' : 'Rating removed')
                 }
             },
             onError: (e) => toast.error(e.message || 'Failed to save the rating'),

@@ -42,6 +42,9 @@ describe('jobCardValueBasis', () => {
         expect(jobCardValueBasis({ type: 'Outsource' })).toMatch(/Approved Amount/)
         expect(jobCardValueBasis({ type: 'InHouse' })).toMatch(/first-in-first-out/)
     })
+    it('names the multi-vehicle invoice a raised card is billed on (MAIN-223)', () => {
+        expect(jobCardValueBasis({ type: 'Outsource', source_batch_number: 8 })).toBe('Its lines on multi-vehicle invoice MVI-8')
+    })
 })
 
 describe('needsPriceError', () => {

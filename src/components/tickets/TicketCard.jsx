@@ -86,6 +86,14 @@ export function StatusBadge({ status }) {
 
 // Also the SLA column of the Tickets table (MAIN-151), so card and table can't disagree.
 export function SLABadge({ ticket, currentDate, acceptanceDeadline }) {
+    // MAIN-223: raised from a multi-vehicle invoice after the work — it has no SLA, said so.
+    if (ticket.source_batch_number) {
+        return (
+            <span className="inline-flex px-2 py-0.5 rounded border border-gray-300 text-xs text-gray-600" title="Raised from a multi-vehicle invoice after the work was done, so it has no SLA">
+                Not applicable
+            </span>
+        )
+    }
     if (ticket.status === 'New' && acceptanceDeadline) {
         return <SLATimer targetDate={acceptanceDeadline} currentDate={currentDate} />
     }
