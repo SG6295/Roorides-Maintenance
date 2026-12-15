@@ -169,6 +169,13 @@ export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIs
                                 todayStr={todayStr}
                                 dateLabel={purchase ? 'Invoice Date' : 'Date of Activity'}
                                 gst={gst}
+                                // MAIN-226: a multi-vehicle invoice's date and time change on its own
+                                // page, which moves the work items it raised with them.
+                                dateNote={batch ? (
+                                    <Link to={batchPath(batch.batch_number)} className="text-xs text-blue-600 hover:underline mt-1 inline-block">
+                                        Change the date, time or lines on {formatBatchNumber(batch.batch_number)} and resubmit from there →
+                                    </Link>
+                                ) : undefined}
                             />
                         )}
 
