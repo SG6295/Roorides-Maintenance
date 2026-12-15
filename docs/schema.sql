@@ -2235,6 +2235,28 @@ $$;
 ALTER FUNCTION public.can_read_outsource_invoice(p_job_card_id uuid, p_batch_service_id uuid) OWNER TO postgres;
 
 --
+-- Name: can_read_ticket(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.can_read_ticket(p_ticket_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM public.tickets t
+        WHERE t.id = p_ticket_id
+          AND (public.is_maintenance_exec()
+               OR public.is_finance()
+               OR (EXISTS (SELECT 1 FROM public.users u WHERE u.id = auth.uid() AND u.role = 'supervisor')
+                   AND t.site IN (SELECT s.name FROM public.user_sites us JOIN public.sites s ON s.id = us.site_id
+                                  WHERE us.user_id = auth.uid())))
+    );
+$$;
+
+
+ALTER FUNCTION public.can_read_ticket(p_ticket_id uuid) OWNER TO postgres;
+
+--
 -- Name: cancel_advance_repayment(uuid, text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -4411,31 +4433,23 @@ BEGIN
                         'rating',         i.rating,
                         'rating_remarks', i.rating_remarks,
                         'rated_by_name',  i.rated_by_name,
-                        'work_type',      jc.type,
-                        'supplier', CASE WHEN jc.type = 'Outsource' AND s.id IS NOT NULL
-                                         THEN jsonb_build_object('supplier_number', s.supplier_number,
-                                                                 'name', s.entity_name) END,
-                        'technicians', coalesce((
-                            SELECT jsonb_agg(jsonb_build_object('name', u.name, 'trade', u.role)
-                                             ORDER BY u.name)
-                            FROM issue_labour l JOIN users u ON u.id = l.technician_id
-                            WHERE l.issue_id = i.id), '[]'::jsonb),
-                        -- Spares on an in-house card; on an outsourced card the invoice's Part
-                        -- lines (mirrored here by sync_invoice_part_lines, MAIN-216) and any part
-                        -- added before MAIN-214.
-                        'parts', coalesce((
-                            SELECT jsonb_agg(jsonb_build_object('part_code', pt.part_code, 'name', pt.name,
-                                                                'quantity', ip.quantity_used, 'unit', pt.unit)
-                                             ORDER BY ip.added_at, ip.id)
-                            FROM issue_parts ip JOIN parts pt ON pt.id = ip.part_id
-                            WHERE ip.issue_id = i.id), '[]'::jsonb)
+                        -- What a supervisor may see of the work: the shared summary (MAIN-225).
+                        'work_type',      w.card->'type',
+                        'supplier',       w.card->'supplier',
+                        'technicians',    coalesce(w.item->'technicians', '[]'::jsonb),
+                        'parts',          coalesce(w.item->'parts', '[]'::jsonb)
                     ) ORDER BY i.created_at, i.issue_number)
                     FROM issues i
-                    LEFT JOIN job_cards jc ON jc.id = i.job_card_id
-                    LEFT JOIN suppliers s  ON s.id = jc.supplier_id
+                    LEFT JOIN LATERAL (
+                        SELECT c AS card, ci AS item
+                        FROM   jsonb_array_elements(sm.summary) c, jsonb_array_elements(c->'issues') ci
+                        WHERE  ci->>'id' = i.id::text
+                    ) w ON true
                     WHERE i.ticket_id = t.id), '[]'::jsonb)
             ) ORDER BY pg.resolved_at DESC, pg.id DESC)
-            FROM page pg JOIN tickets t ON t.id = pg.id), '[]'::jsonb)
+            FROM page pg
+            JOIN tickets t ON t.id = pg.id
+            CROSS JOIN LATERAL (SELECT public.ticket_job_card_summary(t.id) AS summary) sm), '[]'::jsonb)
     ) INTO v_result;
 
     RETURN v_result;
@@ -4655,45 +4669,46 @@ CREATE FUNCTION public.get_outsource_invoice_history(p_invoice_id uuid) RETURNS 
     from   public.outsource_invoices oi
     where  oi.id = p_invoice_id
       and  public.can_read_outsource_invoice(oi.job_card_id, oi.batch_service_id)
+  ),
+  entries as (
+    select a.performed_at, a.performed_by, 'invoice' as source, a.action, a.changed_fields, a.old_data, a.new_data
+    from   allowed oi
+    join   public.audit_logs a
+           on a.table_name = 'outsource_invoices'
+          and a.record_id  = oi.id
+
+    union all
+
+    select a.performed_at, a.performed_by,
+           case a.table_name when 'batch_services' then 'batch' else 'batch_vehicle' end,
+           a.action, a.changed_fields, a.old_data, a.new_data
+    from   allowed oi
+    join   public.audit_logs a
+           on a.table_name in ('batch_services', 'batch_service_vehicles')
+          and a.record_id = oi.batch_service_id
+
+    union all
+
+    select oi.created_at, oi.created_by, 'created', 'INSERT', null, null,
+           jsonb_build_object('maintenance_payment_status', coalesce(
+               (select a.old_data->>'maintenance_payment_status'
+                from   public.audit_logs a
+                where  a.table_name = 'outsource_invoices'
+                  and  a.record_id  = oi.id
+                  and  'maintenance_payment_status' = any (a.changed_fields)
+                order  by a.performed_at
+                limit  1),
+               oi.maintenance_payment_status))
+    from   allowed oi
+    where  not exists (
+             select 1 from public.audit_logs a
+             where  a.table_name = 'outsource_invoices'
+               and  a.record_id  = oi.id
+               and  a.action     = 'INSERT')
   )
-  select a.performed_at, u.name, 'invoice', a.action, a.changed_fields, a.old_data, a.new_data
-  from   allowed oi
-  join   public.audit_logs a
-         on a.table_name = 'outsource_invoices'
-        and a.record_id  = oi.id
-  left join public.users u on u.id = a.performed_by
-
-  union all
-
-  select a.performed_at, u.name,
-         case a.table_name when 'batch_services' then 'batch' else 'batch_vehicle' end,
-         a.action, a.changed_fields, a.old_data, a.new_data
-  from   allowed oi
-  join   public.audit_logs a
-         on a.table_name in ('batch_services', 'batch_service_vehicles')
-        and a.record_id = oi.batch_service_id
-  left join public.users u on u.id = a.performed_by
-
-  union all
-
-  select oi.created_at, u.name, 'created', 'INSERT', null, null,
-         jsonb_build_object('maintenance_payment_status', coalesce(
-             (select a.old_data->>'maintenance_payment_status'
-              from   public.audit_logs a
-              where  a.table_name = 'outsource_invoices'
-                and  a.record_id  = oi.id
-                and  'maintenance_payment_status' = any (a.changed_fields)
-              order  by a.performed_at
-              limit  1),
-             oi.maintenance_payment_status))
-  from   allowed oi
-  left join public.users u on u.id = oi.created_by
-  where  not exists (
-           select 1 from public.audit_logs a
-           where  a.table_name = 'outsource_invoices'
-             and  a.record_id  = oi.id
-             and  a.action     = 'INSERT')
-
+  select e.performed_at, n.name, e.source, e.action, e.changed_fields, e.old_data, e.new_data
+  from   entries e
+  left join public.user_names(array(select e2.performed_by from entries e2)) n on n.id = e.performed_by
   order by 1 desc
 $$;
 
@@ -5191,6 +5206,63 @@ $$;
 
 
 ALTER FUNCTION public.get_tds_statement(p_company text) OWNER TO postgres;
+
+--
+-- Name: get_ticket_history(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_ticket_history(p_ticket_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_result jsonb;
+BEGIN
+    IF NOT public.can_read_ticket(p_ticket_id) THEN
+        RAISE EXCEPTION 'You can''t see this ticket.' USING HINT = 'TICKET_NOT_ALLOWED', ERRCODE = '42501';
+    END IF;
+
+    WITH a AS (
+        SELECT * FROM public.audit_logs WHERE record_id = p_ticket_id
+    ), e AS (
+        SELECT * FROM public.sla_events WHERE ticket_id = p_ticket_id
+    ), names AS (
+        SELECT * FROM public.user_names(ARRAY(SELECT a.performed_by FROM a UNION SELECT e.created_by FROM e))
+    )
+    SELECT jsonb_build_object(
+        'audit', coalesce((SELECT jsonb_agg(to_jsonb(a) || jsonb_build_object('performed_by_name', n.name)
+                                            ORDER BY a.performed_at DESC)
+                           FROM a LEFT JOIN names n ON n.id = a.performed_by), '[]'::jsonb),
+        'sla',   coalesce((SELECT jsonb_agg(to_jsonb(e) || jsonb_build_object('created_by_name', n.name)
+                                            ORDER BY e.created_at DESC)
+                           FROM e LEFT JOIN names n ON n.id = e.created_by), '[]'::jsonb)
+    ) INTO v_result;
+
+    RETURN v_result;
+END;
+$$;
+
+
+ALTER FUNCTION public.get_ticket_history(p_ticket_id uuid) OWNER TO postgres;
+
+--
+-- Name: get_ticket_job_cards(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_ticket_job_cards(p_ticket_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+    IF NOT public.can_read_ticket(p_ticket_id) THEN
+        RAISE EXCEPTION 'You can''t see this ticket.' USING HINT = 'TICKET_NOT_ALLOWED', ERRCODE = '42501';
+    END IF;
+    RETURN public.ticket_job_card_summary(p_ticket_id);
+END;
+$$;
+
+
+ALTER FUNCTION public.get_ticket_job_cards(p_ticket_id uuid) OWNER TO postgres;
 
 --
 -- Name: get_ticket_list(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
@@ -7278,6 +7350,8 @@ CREATE FUNCTION public.job_card_list_rows(p_from date, p_to date) RETURNS SETOF 
         'issue_count',      coalesce(iss.issue_count, 0),
         -- NULL for anyone who may not see costs (job_card_value checks).
         'value',            public.job_card_value(jc),
+        -- Where the value comes from (MAIN-225); NULL alongside the value.
+        'value_basis',      public.job_card_value_basis(jc),
         '_q', lower(concat_ws(' ', jc.job_card_number, jc.vehicle_number, jc.site, s.entity_name, 'sup-' || s.supplier_number, lab.names, wl.name, 'mvi-' || jc.source_batch_number))
     ))
     FROM public.job_cards jc
@@ -7439,6 +7513,35 @@ $$;
 
 
 ALTER FUNCTION public.job_card_value(jc public.job_cards) OWNER TO postgres;
+
+--
+-- Name: job_card_value_basis(public.job_cards); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.job_card_value_basis(jc public.job_cards) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+    SELECT CASE
+        WHEN NOT (public.is_maintenance_exec() OR public.is_finance()) THEN NULL
+        WHEN jc.type <> 'Outsource' THEN jsonb_build_object('kind', 'spares')
+        WHEN EXISTS (SELECT 1 FROM public.outsource_invoices oi
+                     WHERE oi.job_card_id = jc.id AND oi.approved_amount IS NOT NULL)
+            THEN jsonb_build_object('kind', 'invoice')
+        WHEN EXISTS (SELECT 1 FROM public.batch_service_vehicles bsv
+                     JOIN public.batch_services bs ON bs.id = bsv.batch_service_id
+                     WHERE bsv.job_card_id = jc.id AND bs.status <> 'Cancelled')
+            THEN jsonb_build_object('kind', 'mvi', 'batch_numbers', (
+                SELECT jsonb_agg(DISTINCT bs.batch_number ORDER BY bs.batch_number)
+                FROM public.batch_service_vehicles bsv
+                JOIN public.batch_services bs ON bs.id = bsv.batch_service_id
+                WHERE bsv.job_card_id = jc.id AND bs.status <> 'Cancelled'))
+        ELSE jsonb_build_object('kind', 'none')
+    END;
+$$;
+
+
+ALTER FUNCTION public.job_card_value_basis(jc public.job_cards) OWNER TO postgres;
 
 --
 -- Name: labour_list_rows(date, date); Type: FUNCTION; Schema: public; Owner: postgres
@@ -14344,6 +14447,70 @@ CREATE FUNCTION public.tds_rupees_short(p numeric) RETURNS text
 ALTER FUNCTION public.tds_rupees_short(p numeric) OWNER TO postgres;
 
 --
+-- Name: ticket_job_card_summary(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.ticket_job_card_summary(p_ticket_id uuid) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+    WITH iss AS (
+        SELECT i.id, i.issue_number, i.description, i.category, i.created_at, i.job_card_id,
+               coalesce((
+                   SELECT jsonb_agg(jsonb_build_object('name', n.name, 'trade', u.role) ORDER BY n.name)
+                   FROM   public.issue_labour l
+                   JOIN   public.users u ON u.id = l.technician_id
+                   JOIN   public.user_names(ARRAY(SELECT l2.technician_id FROM public.issue_labour l2
+                                                  WHERE l2.issue_id = i.id)) n ON n.id = l.technician_id
+                   WHERE  l.issue_id = i.id), '[]'::jsonb) AS technicians,
+               coalesce((
+                   SELECT jsonb_agg(jsonb_build_object('part_code', pt.part_code, 'name', pt.name,
+                                                       'quantity', ip.quantity_used, 'unit', pt.unit)
+                                    ORDER BY ip.added_at, ip.id)
+                   FROM   public.issue_parts ip JOIN public.parts pt ON pt.id = ip.part_id
+                   WHERE  ip.issue_id = i.id), '[]'::jsonb) AS parts
+        FROM   public.issues i
+        WHERE  i.ticket_id = p_ticket_id AND i.job_card_id IS NOT NULL
+    )
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'id',              jc.id,
+        'job_card_number', jc.job_card_number,
+        'type',            jc.type,
+        'status',          jc.status,
+        -- job_cards.created_at / completed_at are timestamp without time zone holding UTC.
+        'opened_at',       jc.created_at AT TIME ZONE 'UTC',
+        'completed_at',    jc.completed_at AT TIME ZONE 'UTC',
+        'workshop',        wl.name,
+        'supplier', CASE WHEN jc.type = 'Outsource' AND s.id IS NOT NULL
+                         THEN jsonb_build_object('supplier_number', s.supplier_number, 'name', s.entity_name) END,
+        'technicians', coalesce((
+            SELECT jsonb_agg(t ORDER BY t->>'name', t->>'trade')
+            FROM (SELECT DISTINCT jsonb_array_elements(x.technicians) AS t FROM iss x WHERE x.job_card_id = jc.id) d
+        ), '[]'::jsonb),
+        'issues', (
+            SELECT jsonb_agg(jsonb_build_object(
+                       'id', x.id, 'issue_number', x.issue_number, 'description', x.description,
+                       'category', x.category, 'technicians', x.technicians, 'parts', x.parts)
+                   ORDER BY x.created_at, x.issue_number)
+            FROM iss x WHERE x.job_card_id = jc.id)
+    ) ORDER BY jc.created_at, jc.job_card_number), '[]'::jsonb)
+    FROM   public.job_cards jc
+    LEFT JOIN public.suppliers          s  ON s.id  = jc.supplier_id
+    LEFT JOIN public.workshop_locations wl ON wl.id = jc.location_id
+    WHERE  jc.id IN (SELECT x.job_card_id FROM iss x);
+$$;
+
+
+ALTER FUNCTION public.ticket_job_card_summary(p_ticket_id uuid) OWNER TO postgres;
+
+--
+-- Name: FUNCTION ticket_job_card_summary(p_ticket_id uuid); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.ticket_job_card_summary(p_ticket_id uuid) IS 'MAIN-225: what anyone who may read a ticket may see of its job cards. Never add value, invoice, amounts, prices, hours, odometer or remarks. Checks nothing: callers check the ticket. Not callable by the app.';
+
+
+--
 -- Name: ticket_list_rows(date, date); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -14610,6 +14777,27 @@ $$;
 
 
 ALTER FUNCTION public.update_ticket_status_on_issue_change() OWNER TO postgres;
+
+--
+-- Name: user_names(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.user_names(p_ids uuid[]) RETURNS TABLE(id uuid, name text)
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT u.id, u.name FROM public.users u WHERE u.id = ANY (p_ids);
+$$;
+
+
+ALTER FUNCTION public.user_names(p_ids uuid[]) OWNER TO postgres;
+
+--
+-- Name: FUNCTION user_names(p_ids uuid[]); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.user_names(p_ids uuid[]) IS 'MAIN-225: names only, for definer functions that show who did something. Not callable by the app.';
+
 
 --
 -- Name: vehicle_company_at(text, timestamp with time zone); Type: FUNCTION; Schema: public; Owner: postgres
@@ -28037,6 +28225,14 @@ GRANT ALL ON FUNCTION public.can_read_outsource_invoice(p_job_card_id uuid, p_ba
 
 
 --
+-- Name: FUNCTION can_read_ticket(p_ticket_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.can_read_ticket(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.can_read_ticket(p_ticket_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION cancel_advance_repayment(p_repayment_id uuid, p_reason text); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -28458,6 +28654,24 @@ GRANT ALL ON FUNCTION public.get_tds_payment_choices(p_company text) TO service_
 REVOKE ALL ON FUNCTION public.get_tds_statement(p_company text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.get_tds_statement(p_company text) TO authenticated;
 GRANT ALL ON FUNCTION public.get_tds_statement(p_company text) TO service_role;
+
+
+--
+-- Name: FUNCTION get_ticket_history(p_ticket_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.get_ticket_history(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_ticket_history(p_ticket_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.get_ticket_history(p_ticket_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION get_ticket_job_cards(p_ticket_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.get_ticket_job_cards(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_ticket_job_cards(p_ticket_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.get_ticket_job_cards(p_ticket_id uuid) TO service_role;
 
 
 --
@@ -28945,6 +29159,15 @@ GRANT ALL ON FUNCTION public.job_card_stock_company(p_job_card_id uuid) TO servi
 REVOKE ALL ON FUNCTION public.job_card_value(jc public.job_cards) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.job_card_value(jc public.job_cards) TO authenticated;
 GRANT ALL ON FUNCTION public.job_card_value(jc public.job_cards) TO service_role;
+
+
+--
+-- Name: FUNCTION job_card_value_basis(jc public.job_cards); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.job_card_value_basis(jc public.job_cards) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.job_card_value_basis(jc public.job_cards) TO authenticated;
+GRANT ALL ON FUNCTION public.job_card_value_basis(jc public.job_cards) TO service_role;
 
 
 --
@@ -30080,6 +30303,14 @@ GRANT ALL ON FUNCTION public.tds_rupees_short(p numeric) TO service_role;
 
 
 --
+-- Name: FUNCTION ticket_job_card_summary(p_ticket_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.ticket_job_card_summary(p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.ticket_job_card_summary(p_ticket_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION ticket_list_rows(p_from date, p_to date); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -30131,6 +30362,14 @@ GRANT ALL ON FUNCTION public.trg_stamp_acceptance_deadline() TO service_role;
 GRANT ALL ON FUNCTION public.update_ticket_status_on_issue_change() TO anon;
 GRANT ALL ON FUNCTION public.update_ticket_status_on_issue_change() TO authenticated;
 GRANT ALL ON FUNCTION public.update_ticket_status_on_issue_change() TO service_role;
+
+
+--
+-- Name: FUNCTION user_names(p_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.user_names(p_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.user_names(p_ids uuid[]) TO service_role;
 
 
 --
