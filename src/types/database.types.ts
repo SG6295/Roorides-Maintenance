@@ -4767,6 +4767,14 @@ export type Database = {
         Args: { p_adjustment_id: string; p_reason: string }
         Returns: undefined
       }
+      rls_labour_job_card_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
+      rls_supervisor_site_names: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       save_batch_service_invoice: {
         Args: {
           p_batch: Json
