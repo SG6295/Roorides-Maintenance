@@ -23,19 +23,57 @@ export const PAGE_SIZE = 1000
  * @returns {Promise<object[]>}
  */
 export async function fetchAllRows(buildQuery) {
-    const rows = []
-    const seen = new Set()
+    const keep = rowKeeper()
 
     for (let from = 0; ; from += PAGE_SIZE) {
-        const { data, error } = await buildQuery().range(from, from + PAGE_SIZE - 1)
-        if (error) throw error
+        const data = keep(await buildQuery().range(from, from + PAGE_SIZE - 1))
+        if (!data || data.length < PAGE_SIZE) return keep.rows
+    }
+}
 
+/**
+ * Every row a query matches, with all batches requested at once (MAIN-227).
+ *
+ * `countRows` resolves to how many rows the query matches (a `head: true` count with the
+ * same filters); every batch that count needs is then requested together, so a list of
+ * five batches waits for one round trip instead of five. Rows added after the count are
+ * not lost: while the last batch comes back full, the next one is fetched, as
+ * `fetchAllRows` does. Same rules for `buildQuery` (fresh, stable order), same
+ * de-duplication by `id`, and a failed batch still throws rather than return part of the
+ * list.
+ *
+ * @param {() => import('@supabase/postgrest-js').PostgrestFilterBuilder} buildQuery
+ * @param {() => Promise<number>} countRows
+ * @returns {Promise<object[]>}
+ */
+export async function fetchAllRowsTogether(buildQuery, countRows) {
+    const keep = rowKeeper()
+    const batches = Math.max(1, Math.ceil((await countRows()) / PAGE_SIZE))
+
+    const results = await Promise.all(Array.from({ length: batches }, (_, b) =>
+        buildQuery().range(b * PAGE_SIZE, (b + 1) * PAGE_SIZE - 1)))
+    let data = null
+    for (const result of results) data = keep(result)
+
+    for (let from = batches * PAGE_SIZE; data && data.length === PAGE_SIZE; from += PAGE_SIZE) {
+        data = keep(await buildQuery().range(from, from + PAGE_SIZE - 1))
+    }
+    return keep.rows
+}
+
+/** Collects batches in order, skipping a row already seen; throws a batch's error. */
+function rowKeeper() {
+    const rows = []
+    const seen = new Set()
+    const keep = ({ data, error }) => {
+        if (error) throw error
         for (const row of data || []) {
             if (seen.has(row.id)) continue
             seen.add(row.id)
             rows.push(row)
         }
-
-        if (!data || data.length < PAGE_SIZE) return rows
+        return data
     }
+    keep.rows = rows
+    return keep
 }

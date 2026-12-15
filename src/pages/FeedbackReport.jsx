@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { formatAs, formatDate } from '../utils/datetime'
 import { istDayOf, istToday } from '../utils/maintenanceCost'
 import { supabase } from '../lib/supabase'
-import { fetchAllRows } from '../utils/fetchAllRows'
+import { fetchAllRowsTogether } from '../utils/fetchAllRows'
 import Navigation from '../components/shared/Navigation'
 import { useUpdateIssue } from '../hooks/useIssues'
 import { useAuth } from '../hooks/useAuth'
@@ -123,8 +123,9 @@ export default function FeedbackReport() {
 
     const { data, isLoading } = useQuery({
         queryKey: ['feedback-report'],
-        // Batched: Done issues outgrew the API's 1,000-row cap (MAIN-83).
-        queryFn: () => fetchAllRows(() => supabase
+        // Batched: Done issues outgrew the API's 1,000-row cap (MAIN-83); every batch is
+        // requested at once after a count, so ~5 batches cost one round trip (MAIN-227).
+        queryFn: () => fetchAllRowsTogether(() => supabase
             .from('issues')
             .select(`
                 id, issue_number, description, category, severity, status,
@@ -135,8 +136,15 @@ export default function FeedbackReport() {
             `)
             .eq('status', 'Done')
             .order('created_at', { ascending: false })
-            .order('id')
-        )
+            .order('id'),
+        async () => {
+            const { count, error } = await supabase
+                .from('issues')
+                .select('id', { count: 'exact', head: true })
+                .eq('status', 'Done')
+            if (error) throw error
+            return count ?? 0
+        })
     })
     const local = useLocalList(data ?? EMPTY, defaults, OPTIONS)
     const { list } = local
