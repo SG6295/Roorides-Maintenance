@@ -836,8 +836,12 @@ export type Database = {
           vehicle_number: string
           job_card_scrap_pending: number | null
           job_card_value: number | null
+          job_card_value_basis: Json | null
         }
-        ComputedFields: "job_card_scrap_pending" | "job_card_value"
+        ComputedFields:
+          | "job_card_scrap_pending"
+          | "job_card_value"
+          | "job_card_value_basis"
         Insert: {
           assigned_mechanic_id?: string | null
           completed_at?: string | null
@@ -4107,6 +4111,7 @@ export type Database = {
         Args: { p_batch_service_id: string; p_job_card_id: string }
         Returns: boolean
       }
+      can_read_ticket: { Args: { p_ticket_id: string }; Returns: boolean }
       cancel_advance_repayment: {
         Args: { p_reason: string; p_repayment_id: string }
         Returns: undefined
@@ -4384,6 +4389,8 @@ export type Database = {
           line_id: string
         }[]
       }
+      get_ticket_history: { Args: { p_ticket_id: string }; Returns: Json }
+      get_ticket_job_cards: { Args: { p_ticket_id: string }; Returns: Json }
       get_ticket_list: { Args: { p_query?: Json }; Returns: Json }
       gst_breakdown_problem: {
         Args: { p_invoice_value: number; p_rows: Json }
@@ -4501,6 +4508,15 @@ export type Database = {
           >
         }
         Returns: number
+      }
+      job_card_value_basis: {
+        Args: {
+          jc: Omit<
+            Database["public"]["Tables"]["job_cards"]["Row"],
+            Database["public"]["Tables"]["job_cards"]["ComputedFields"]
+          >
+        }
+        Returns: Json
       }
       labour_list_rows: {
         Args: { p_from: string; p_to: string }
@@ -5004,6 +5020,7 @@ export type Database = {
         }[]
       }
       tds_rupees_short: { Args: { p: number }; Returns: string }
+      ticket_job_card_summary: { Args: { p_ticket_id: string }; Returns: Json }
       ticket_list_rows: {
         Args: { p_from: string; p_to: string }
         Returns: Json[]
@@ -5020,6 +5037,13 @@ export type Database = {
           >
         }
         Returns: number
+      }
+      user_names: {
+        Args: { p_ids: string[] }
+        Returns: {
+          id: string
+          name: string
+        }[]
       }
       vehicle_company_at: {
         Args: { p_at: string; p_registration: string }
