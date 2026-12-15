@@ -2071,6 +2071,23 @@ $$;
 ALTER FUNCTION public.backfill_transfers_on_assignment() OWNER TO postgres;
 
 --
+-- Name: batch_activity_at(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_activity_at(p_batch_id uuid) RETURNS timestamp with time zone
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT (oi.date_of_activity + bs.activity_time) AT TIME ZONE 'Asia/Kolkata'
+    FROM   public.batch_services bs
+    JOIN   public.outsource_invoices oi ON oi.batch_service_id = bs.id
+    WHERE  bs.id = p_batch_id
+$$;
+
+
+ALTER FUNCTION public.batch_activity_at(p_batch_id uuid) OWNER TO postgres;
+
+--
 -- Name: batch_line_category(text, public.issue_category); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -7956,7 +7973,7 @@ BEGIN
         IF current_setting('app.invoice_resubmission', true) = 'on' THEN
             RETURN NEW;
         END IF;
-        v_fields := array['supplier_id', 'invoice_url', 'billed_to', 'status', 'cancel_reason'];
+        v_fields := array['supplier_id', 'invoice_url', 'billed_to', 'status', 'cancel_reason', 'activity_time'];
         v_batch  := coalesce(NEW.id, OLD.id);
     ELSE
         v_fields := array['vehicle_number', 'site', 'work_type', 'work_type_other',
@@ -8334,6 +8351,8 @@ CREATE FUNCTION public.outsource_invoice_snapshot(p_invoice_id uuid) RETURNS jso
         'invoice_file',               coalesce(jc.invoice_url, bs.invoice_url, pi.invoice_file_url),
         -- A purchase's (MAIN-157) or multi-vehicle invoice's (MAIN-161) Billed to.
         'billed_to',                  coalesce(bs.billed_to, pi.billed_to),
+        -- MAIN-226: a multi-vehicle invoice's Time of Activity.
+        'activity_time',              to_char(bs.activity_time, 'HH24:MI'),
         'lines', CASE
             WHEN bs.id IS NOT NULL THEN (
                 SELECT coalesce(jsonb_agg(jsonb_build_object(
@@ -8948,6 +8967,9 @@ CREATE FUNCTION public.raise_batch_work(p_batch_id uuid) RETURNS void
 DECLARE
     v_number   integer;
     v_date     date;
+    -- MAIN-226: when the work was done — the Date and Time of Activity, Indian time.
+    -- An invoice saved before MAIN-226 has no time: its work is at 00:00 of the date.
+    v_done_at  timestamptz;
     v_supplier uuid;
     v_remarks  text;
     v_me       users%ROWTYPE;
@@ -8967,6 +8989,9 @@ BEGIN
     LEFT   JOIN outsource_invoices oi ON oi.batch_service_id = bs.id
     LEFT   JOIN suppliers s ON s.id = bs.supplier_id
     WHERE  bs.id = p_batch_id;
+
+    v_done_at := coalesce(public.batch_activity_at(p_batch_id),
+                          v_date::timestamp AT TIME ZONE 'Asia/Kolkata');
 
     SELECT * INTO v_me FROM users WHERE id = auth.uid();
 
@@ -8996,7 +9021,7 @@ BEGIN
     END IF;
 
     FOR r IN
-        SELECT i.id, i.description, i.category, i.completed_on, bsv.id AS line_id,
+        SELECT i.id, i.description, i.category, i.completed_at, bsv.id AS line_id,
                (bsv.id IS NULL
                 OR (bsv.job_card_id IS NOT NULL AND lj.source_batch_service_id IS DISTINCT FROM p_batch_id)
                 OR bsv.vehicle_number <> t.vehicle_number
@@ -9012,9 +9037,10 @@ BEGIN
         IF r.gone THEN
             v_drop := v_drop || r.id;          -- deleted after the new issues are in place
         ELSIF r.description <> r.want_text OR r.category IS DISTINCT FROM r.want_cat
-              OR r.completed_on IS DISTINCT FROM v_date THEN
+              OR r.completed_at IS DISTINCT FROM v_done_at THEN
             UPDATE issues
-            SET    description = r.want_text, category = r.want_cat, completed_on = v_date
+            -- A rated work item follows the time too; its rating stays (MAIN-226).
+            SET    description = r.want_text, category = r.want_cat, completed_at = v_done_at
             WHERE  id = r.id;
         END IF;
     END LOOP;
@@ -9068,11 +9094,11 @@ BEGIN
         END IF;
 
         INSERT INTO issues (ticket_id, job_card_id, description, category, severity, status,
-                            completed_on, source_batch_line_id)
+                            completed_at, source_batch_line_id)
         VALUES (v_ticket, v_card,
                 batch_line_issue_text(l.work_type, l.work_type_other, v_number),
                 batch_line_category(l.work_type, l.issue_category),
-                'Minor', 'Done', v_date, l.id);
+                'Minor', 'Done', v_done_at, l.id);
     END LOOP;
 
     -- (c) Issues whose line went, or moved to another bus or site.
@@ -10978,7 +11004,15 @@ BEGIN
 
     IF EXISTS (SELECT 1 FROM public.batch_services
                WHERE id = v_inv.batch_service_id AND status = 'Cancelled') THEN
-        RAISE EXCEPTION 'This multi-vehicle invoice is cancelled. Restore it before resubmitting.';
+        RAISE EXCEPTION 'This multi-vehicle invoice is cancelled and can''t be resubmitted.';
+    END IF;
+
+    -- MAIN-226: a multi-vehicle invoice's date and time are changed on its own page, which
+    -- moves the work items it raised with them.
+    IF v_inv.batch_service_id IS NOT NULL
+       AND nullif(p_resubmission->>'date_of_activity', '')::date IS DISTINCT FROM v_inv.date_of_activity THEN
+        RAISE EXCEPTION 'Change the Date of Activity on MVI-% and resubmit from there.',
+                        (SELECT batch_number FROM public.batch_services WHERE id = v_inv.batch_service_id);
     END IF;
 
     -- CASE, because OR does not promise to test the format before the cast.
@@ -11345,6 +11379,8 @@ DECLARE
     v_was_billed text;
     v_vehicle    text;
     v_owner      text;
+    -- MAIN-226: the time the work was done, beside the invoice's Date of Activity.
+    v_time       time;
 BEGIN
     IF NOT public.is_maintenance_exec() THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -11367,6 +11403,23 @@ BEGIN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'INVOICE_DETAILS_INCOMPLETE',
             'error_message', 'Fill in the vendor, every invoice field, the GST breakdown and the invoice file.'
+        )::text;
+    END IF;
+
+    -- MAIN-226: the Time of Activity, required on every save, and the date and time
+    -- together never later than now in Indian time.
+    IF coalesce(p_batch->>'activity_time', '') !~ '^([01][0-9]|2[0-3]):[0-5][0-9](:00)?$' THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'ACTIVITY_TIME_REQUIRED',
+            'error_message', 'Enter the Time of Activity.'
+        )::text;
+    END IF;
+    v_time := (p_batch->>'activity_time')::time;
+
+    IF ((p_invoice->>'date_of_activity')::date + v_time) AT TIME ZONE 'Asia/Kolkata' > now() THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'ACTIVITY_IN_FUTURE',
+            'error_message', 'The Date and Time of Activity cannot be in the future.'
         )::text;
     END IF;
 
@@ -11522,8 +11575,8 @@ BEGIN
             )::text;
         END IF;
 
-        INSERT INTO public.batch_services (supplier_id, invoice_url, billed_to)
-        VALUES ((p_batch->>'supplier_id')::uuid, btrim(p_batch->>'invoice_url'), v_billed_to)
+        INSERT INTO public.batch_services (supplier_id, invoice_url, billed_to, activity_time)
+        VALUES ((p_batch->>'supplier_id')::uuid, btrim(p_batch->>'invoice_url'), v_billed_to, v_time)
         RETURNING id INTO v_batch_id;
 
         INSERT INTO public.outsource_invoices
@@ -11604,7 +11657,8 @@ BEGIN
         UPDATE public.batch_services
         SET    supplier_id = (p_batch->>'supplier_id')::uuid,
                invoice_url = btrim(p_batch->>'invoice_url'),
-               billed_to   = v_billed_to
+               billed_to   = v_billed_to,
+               activity_time = v_time
         WHERE  id = v_batch_id;
 
         UPDATE public.outsource_invoices
@@ -19104,6 +19158,7 @@ CREATE TABLE public.batch_services (
     cancelled_at timestamp with time zone,
     cancelled_by uuid,
     billed_to text DEFAULT 'nvs_travels'::text NOT NULL,
+    activity_time time without time zone,
     CONSTRAINT batch_services_billed_to_check CHECK ((billed_to = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
     CONSTRAINT batch_services_cancel_reason_check CHECK (((status <> 'Cancelled'::text) OR (btrim(cancel_reason) <> ''::text))),
     CONSTRAINT batch_services_status_check CHECK ((status = ANY (ARRAY['Active'::text, 'Cancelled'::text])))
@@ -19117,6 +19172,13 @@ ALTER TABLE public.batch_services OWNER TO postgres;
 --
 
 COMMENT ON COLUMN public.batch_services.billed_to IS 'The company this multi-vehicle invoice is billed to (MAIN-161). Every vehicle on it belongs to this company. Invoices from before then are NVS Travels.';
+
+
+--
+-- Name: COLUMN batch_services.activity_time; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.batch_services.activity_time IS 'MAIN-226: Time of Activity (Indian time) — with the invoice''s Date of Activity, when the work was done. NULL on invoices saved before MAIN-226.';
 
 
 --
@@ -28168,6 +28230,14 @@ GRANT ALL ON FUNCTION public.assert_vehicle_assigned(p_registration text) TO ser
 GRANT ALL ON FUNCTION public.backfill_transfers_on_assignment() TO anon;
 GRANT ALL ON FUNCTION public.backfill_transfers_on_assignment() TO authenticated;
 GRANT ALL ON FUNCTION public.backfill_transfers_on_assignment() TO service_role;
+
+
+--
+-- Name: FUNCTION batch_activity_at(p_batch_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.batch_activity_at(p_batch_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.batch_activity_at(p_batch_id uuid) TO service_role;
 
 
 --
