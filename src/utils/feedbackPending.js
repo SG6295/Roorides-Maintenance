@@ -5,7 +5,8 @@
 import { partLabel, supplierLabel } from './codeLabels'
 
 const TRADE = { mechanic: 'Mechanic', electrician: 'Electrician' }
-// Units that are a count of pieces read "×2"; anything else "(1.5 litre)".
+// Units that are a count of pieces read "× 2"; anything else "× 1.5 litre" (MAIN-225: one
+// wording on Feedback pending and the ticket page's job cards).
 const COUNT_UNITS = new Set(['', 'pcs', "no's", 'nos', 'no', 'nos.'])
 
 /** 2.00 → "2", 1.50 → "1.5". */
@@ -14,12 +15,12 @@ export function plainNumber(value) {
     return Number.isFinite(n) ? String(Math.round(n * 100) / 100) : String(value ?? '')
 }
 
-/** "PRT-231 · Retreading Tyre 750 ×2", "PRT-88 · Engine oil (1.5 litre)". */
+/** "PRT-231 · Retreading Tyre 750 × 2", "PRT-88 · Engine oil × 1.5 litre". */
 export function partLine(part) {
     const name = partLabel(part?.name, part?.part_code)
     const qty = plainNumber(part?.quantity)
     const unit = String(part?.unit ?? '').trim()
-    return COUNT_UNITS.has(unit.toLowerCase()) ? `${name} ×${qty}` : `${name} (${qty} ${unit})`
+    return COUNT_UNITS.has(unit.toLowerCase()) ? `${name} × ${qty}` : `${name} × ${qty} ${unit}`
 }
 
 /** "Likith S V (Mechanic)". */

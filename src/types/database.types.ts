@@ -4522,6 +4522,13 @@ export type Database = {
         }
         Returns: Json
       }
+      job_card_value_basis_of: {
+        Args: {
+          p_job_card_id: string
+          p_type: Database["public"]["Enums"]["work_type_enum"]
+        }
+        Returns: Json
+      }
       labour_list_rows: {
         Args: { p_from: string; p_to: string }
         Returns: Json[]

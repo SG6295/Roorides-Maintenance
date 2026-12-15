@@ -25,6 +25,7 @@ export function useJobCards(filters = {}) {
                 .select(`
           *,
           value:job_card_value,
+          value_basis:job_card_value_basis,
           scrap_pending:job_card_scrap_pending,
           supplier:supplier_id(id, supplier_number, entity_name, owner_contact, nature_of_work, pan_number),
           location:workshop_locations!location_id(id, name, address),
@@ -63,6 +64,7 @@ export function useJobCard(jobCardNumber) {
                 .select(`
           *,
           value:job_card_value,
+          value_basis:job_card_value_basis,
           scrap_pending:job_card_scrap_pending,
           supplier:supplier_id(id, supplier_number, entity_name, owner_contact, nature_of_work, pan_number),
           location:workshop_locations!location_id(id, name, address),

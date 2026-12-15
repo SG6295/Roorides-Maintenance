@@ -11,13 +11,18 @@ import { getDriveThumbnailUrl } from '../lib/googleDrive'
 import Navigation from '../components/shared/Navigation'
 import SLATimer from '../components/shared/SLATimer'
 import SLAStatusBadge from '../components/shared/SLAStatusBadge'
-import { toDate } from '../utils/datetime'
+import { toDate, formatDate } from '../utils/datetime'
 import { labourTechnicianNames } from '../utils/labour'
 import { notApplicableReason, ticketFinishedAt } from '../utils/slaStatus'
 import { useSLAVersionNumbers } from '../hooks/useSLASettings'
 import { TicketDetailSkeleton } from '../components/shared/LoadingSkeleton'
 import PhotoUpload from '../components/tickets/PhotoUpload'
 import TicketTimeline from '../components/tickets/TicketTimeline'
+import { useTicketJobCards } from '../hooks/useAuditLogs'
+import { canSeeCosts } from '../utils/jobCardValue'
+import {
+  JOB_CARDS_HEADING, NO_PARTS, noJobCardText, jobCardTypeLabel, workDoneBy, issuePartLines, jobCardNumberByIssue,
+} from '../utils/ticketJobCards'
 import CustomSelect from '../components/shared/CustomSelect'
 import CustomInput from '../components/shared/CustomInput'
 import RejectTicketModal from '../components/tickets/RejectTicketModal'
@@ -65,6 +70,9 @@ function TicketDetailById({ id }) {
   // Queries
   const { data: ticket, isLoading: ticketLoading } = useTicket(id)
   const { data: issues, isLoading: issuesLoading } = useIssues({ ticket_id: id })
+  // MAIN-225: the job cards as every role that may read the ticket may see them (supervisors
+  // cannot read job_cards, so the issues' job_card embed is empty for them).
+  const { data: ticketJobCards = [] } = useTicketJobCards(id)
   // MAIN-155: nothing on a ticket can change while its vehicle is Unknown.
   const { data: vehicleRecord } = useVehicleCompany(ticket?.vehicle_number)
 
@@ -216,7 +224,7 @@ function TicketDetailById({ id }) {
               Issues ({issues?.length || 0})
             </h2>
           </div>
-          <IssuesTab ticket={ticket} issues={issues} canEdit={canAct} blocked={vehicleBlocked} userProfile={userProfile} />
+          <IssuesTab ticket={ticket} issues={issues} ticketJobCards={ticketJobCards} canEdit={canAct} blocked={vehicleBlocked} userProfile={userProfile} />
         </section>
 
         {/* Section 3: Job Cards */}
@@ -227,7 +235,7 @@ function TicketDetailById({ id }) {
               Job Cards
             </h2>
           </div>
-          <JobCardsTab ticket={ticket} issues={issues} />
+          <JobCardsTab jobCards={ticketJobCards} canCreate={canAct} canOpen={canSeeCosts(userProfile?.role)} />
         </section>
 
         {/* Section 4: History */}
@@ -513,7 +521,10 @@ function OverviewTab({ ticket }) {
   )
 }
 
-function IssuesTab({ ticket, issues, canEdit, blocked = false, userProfile }) {
+function IssuesTab({ ticket, issues, ticketJobCards, canEdit, blocked = false, userProfile }) {
+  // Job Card column: the card's number for everyone; a link only for those with a job card page.
+  const jobCardNumbers = jobCardNumberByIssue(ticketJobCards)
+  const canOpenJobCards = canSeeCosts(userProfile?.role)
   const toast = useToast()
   const confirm = useConfirm()
   const navigate = useNavigate()
@@ -943,11 +954,15 @@ function IssuesTab({ ticket, issues, canEdit, blocked = false, userProfile }) {
                       />
                     </td>
                     <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-600">
-                      {issue.job_card?.job_card_number ? (
+                      {(issue.job_card?.job_card_number ?? jobCardNumbers.get(issue.id)) ? (
                         <div className="flex items-center gap-2">
-                          <Link to={`/job-cards/${issue.job_card.job_card_number}`} className="text-blue-600 hover:underline font-medium">
-                            #{issue.job_card.job_card_number}
-                          </Link>
+                          {canOpenJobCards ? (
+                            <Link to={`/job-cards/${issue.job_card?.job_card_number ?? jobCardNumbers.get(issue.id)}`} className="text-blue-600 hover:underline font-medium">
+                              #{issue.job_card?.job_card_number ?? jobCardNumbers.get(issue.id)}
+                            </Link>
+                          ) : (
+                            <span className="text-gray-900 font-medium">#{jobCardNumbers.get(issue.id)}</span>
+                          )}
                           {/* Removing sends the issue back to Open, which a rated issue can't do (MAIN-135). */}
                           {canEdit && editingIssueId === issue.id && !(issue.status === 'Done' && issue.rating) && (
                             <button
@@ -1056,84 +1071,83 @@ function IssuesTab({ ticket, issues, canEdit, blocked = false, userProfile }) {
   )
 }
 
-function JobCardsTab({ ticket, issues }) {
-  // Derive job cards from issues (since generic useJobCards query might be too broad, or we can fetch only related ones)
-  // Or better, fetch distinct job_cards linked to these issues
-
-  // Group issues by job card
-  const jobCardsMap = new Map()
-
-  issues?.forEach(issue => {
-    if (issue.job_card && issue.job_card.id) {
-      if (!jobCardsMap.has(issue.job_card.id)) {
-        jobCardsMap.set(issue.job_card.id, {
-          ...issue.job_card,
-          issues: []
-        })
-      }
-      jobCardsMap.get(issue.job_card.id).issues.push(issue)
-    }
-  })
-
-  const jobCards = Array.from(jobCardsMap.values())
-
+// MAIN-225: what every role that may read the ticket may see of its job cards — never value,
+// invoice, amounts, prices, hours, odometer or remarks; exec and finance keep those on the job
+// card page. Supervisors read this on a phone.
+function JobCardsTab({ jobCards, canCreate, canOpen }) {
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <h2 className="text-lg font-semibold">Active Job Cards</h2>
-        {/* Button to create Job Card from Unassigned issues could go here */}
-      </div>
+    <div className="space-y-4">
+      <h3 className="text-lg font-semibold text-gray-900">{JOB_CARDS_HEADING}</h3>
 
       {jobCards.length === 0 ? (
-        <div className="bg-white p-12 text-center text-gray-600 rounded-lg border border-dashed border-gray-300">
-          No job cards yet. Select issues in the Issues section above to create one.
+        <div className="bg-white p-6 sm:p-12 text-center text-gray-600 rounded-lg border border-dashed border-gray-300">
+          {noJobCardText(canCreate)}
         </div>
       ) : (
-        <div className="grid gap-6">
-          {jobCards.map(jc => (
-            <div key={jc.id} className="bg-white border rounded-lg p-6 shadow-sm">
-              <div className="flex justify-between items-start mb-4">
-                <div>
-                  <h3 className="text-lg font-medium text-gray-900">
-                    <Link to={`/job-cards/${jc.job_card_number}`} className="hover:underline text-blue-600">
-                      Job Card #{jc.job_card_number}
-                    </Link>
-                  </h3>
-                  <p className="text-sm text-gray-600">{jc.type} • {format(toDate(jc.created_at), 'MMM d, yyyy')}</p>
+        <div className="grid gap-4">
+          {jobCards.map(jc => {
+            const who = workDoneBy(jc)
+            return (
+              <div key={jc.id} className="bg-white border rounded-lg p-4 sm:p-6 shadow-sm">
+                <div className="flex justify-between items-start gap-3 mb-3">
+                  <div className="min-w-0">
+                    <h4 className="text-base sm:text-lg font-medium text-gray-900">
+                      {canOpen ? (
+                        <Link to={`/job-cards/${jc.job_card_number}`} className="hover:underline text-blue-600">
+                          Job card #{jc.job_card_number}
+                        </Link>
+                      ) : (
+                        <>Job card #{jc.job_card_number}</>
+                      )}
+                    </h4>
+                    <p className="text-sm text-gray-600">
+                      {jobCardTypeLabel(jc.type)}{jc.workshop ? ` · ${jc.workshop}` : ''}
+                    </p>
+                  </div>
+                  <StatusBadge status={jc.status} />
                 </div>
-                <StatusBadge status={jc.status} />
-              </div>
 
-              <div className="bg-gray-50 rounded p-4 mb-4">
-                <h4 className="text-xs font-semibold text-gray-600 uppercase mb-2">Assigned To</h4>
-                {jc.type === 'InHouse' ? (
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center text-blue-700 font-bold">
-                      M
-                    </div>
-                    <div>
-                      <p className="text-sm font-medium text-gray-900">Mechanic Name</p>
-                      {/* Name not available in issue.job_card expansion usually unless deeper nested. Need separate fetch or robust cache. */}
-                    </div>
-                  </div>
-                ) : (
+                <dl className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm mb-4">
                   <div>
-                    <p className="text-sm font-medium text-gray-900">{jc.vendor_name}</p>
-                    <p className="text-xs text-gray-600">External Vendor</p>
+                    <dt className="text-xs font-semibold text-gray-600 uppercase">Opened</dt>
+                    <dd className="text-gray-900">{formatDate(jc.opened_at)}</dd>
                   </div>
-                )}
-              </div>
+                  {jc.completed_at && (
+                    <div>
+                      <dt className="text-xs font-semibold text-gray-600 uppercase">Completed</dt>
+                      <dd className="text-gray-900">{formatDate(jc.completed_at)}</dd>
+                    </div>
+                  )}
+                  <div className="sm:col-span-3">
+                    <dt className="text-xs font-semibold text-gray-600 uppercase">{who.label}</dt>
+                    <dd className={who.missing ? 'text-gray-500 italic' : 'text-gray-900'}>{who.text}</dd>
+                  </div>
+                </dl>
 
-              <div>
-                <h4 className="text-xs font-semibold text-gray-600 uppercase mb-2">Included Issues</h4>
-                <ul className="list-disc list-inside text-sm text-gray-700 space-y-1">
-                  {jc.issues.map(i => (
-                    <li key={i.id}>{i.description} <span className="text-gray-500">({i.category})</span></li>
-                  ))}
+                <h5 className="text-xs font-semibold text-gray-600 uppercase mb-2">Issues on this job card</h5>
+                <ul className="space-y-3">
+                  {jc.issues.map(i => {
+                    const parts = issuePartLines(i)
+                    return (
+                      <li key={i.id} className="text-sm border-l-2 border-gray-200 pl-3">
+                        <p className="text-gray-900">
+                          <span className="font-medium">{i.issue_number}</span> · {i.description}{' '}
+                          <span className="text-gray-500">({i.category})</span>
+                        </p>
+                        {parts.length ? (
+                          <ul className="mt-1 text-gray-700 space-y-0.5">
+                            {parts.map((p, idx) => <li key={idx}>{p}</li>)}
+                          </ul>
+                        ) : (
+                          <p className="mt-1 text-gray-500 italic">{NO_PARTS}</p>
+                        )}
+                      </li>
+                    )
+                  })}
                 </ul>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>

@@ -38,12 +38,25 @@ describe('jobCardValueLabel', () => {
 })
 
 describe('jobCardValueBasis', () => {
-    it('names what the value is', () => {
-        expect(jobCardValueBasis({ type: 'Outsource' })).toMatch(/Approved Amount/)
-        expect(jobCardValueBasis({ type: 'InHouse' })).toMatch(/first-in-first-out/)
+    it('says the card is valued at its own invoice', () => {
+        expect(jobCardValueBasis({ type: 'Outsource', value_basis: { kind: 'invoice' } }))
+            .toBe('Approved Amount of its invoice')
     })
-    it('names the multi-vehicle invoice a raised card is billed on (MAIN-223)', () => {
-        expect(jobCardValueBasis({ type: 'Outsource', source_batch_number: 8 })).toBe('Its lines on multi-vehicle invoice MVI-8')
+    it('names the multi-vehicle invoice its lines are on, raised or linked by hand (MAIN-225)', () => {
+        expect(jobCardValueBasis({ type: 'Outsource', value_basis: { kind: 'mvi', batch_numbers: [8] } }))
+            .toBe('Its lines on multi-vehicle invoice MVI-8')
+        expect(jobCardValueBasis({ type: 'Outsource', value_basis: { kind: 'mvi', batch_numbers: [8, 9] } }))
+            .toBe('Its lines on multi-vehicle invoices MVI-8, MVI-9')
+    })
+    it('says when there is no invoice yet', () => {
+        expect(jobCardValueBasis({ type: 'Outsource', value_basis: { kind: 'none' } })).toBe('No invoice yet')
+    })
+    it('keeps the in-house wording', () => {
+        expect(jobCardValueBasis({ type: 'InHouse', value_basis: { kind: 'spares' } }))
+            .toBe('Spares at first-in-first-out cost, incl. GST')
+    })
+    it('claims nothing about an outsourced card when the basis is not given', () => {
+        expect(jobCardValueBasis({ type: 'Outsource' })).toBe('')
     })
 })
 

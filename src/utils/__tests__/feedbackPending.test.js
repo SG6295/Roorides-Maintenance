@@ -4,15 +4,15 @@ import {
     olderQuestion, emptyText, headerCountText, deckPosition, swipeDirection, istDay, cardSourceText } from '../feedbackPending'
 
 describe('partLine', () => {
-    it('shows a count of pieces as ×n with the part code', () => {
+    it('shows a count of pieces as × n with the part code', () => {
         expect(partLine({ part_code: 231, name: 'Retreading Tyre 750', quantity: 2.0, unit: 'pcs' }))
-            .toBe('PRT-231 · Retreading Tyre 750 ×2')
-        expect(partLine({ part_code: 9, name: 'Bolt', quantity: '4.00', unit: "No's" })).toBe('PRT-9 · Bolt ×4')
+            .toBe('PRT-231 · Retreading Tyre 750 × 2')
+        expect(partLine({ part_code: 9, name: 'Bolt', quantity: '4.00', unit: "No's" })).toBe('PRT-9 · Bolt × 4')
     })
 
     it('shows other units in words', () => {
         expect(partLine({ part_code: 88, name: 'Engine oil', quantity: 1.5, unit: 'litre' }))
-            .toBe('PRT-88 · Engine oil (1.5 litre)')
+            .toBe('PRT-88 · Engine oil × 1.5 litre')
     })
 
     it('drops trailing zeros', () => {
@@ -40,7 +40,7 @@ describe('workDone', () => {
             whoLabel: 'Worked on by',
             who: 'Aslam Ali (Mechanic), Dawalmallik (Electrician)',
             partsLabel: 'Spares used',
-            parts: 'PRT-1 · Brake pad ×4',
+            parts: 'PRT-1 · Brake pad × 4',
         })
     })
 
@@ -63,7 +63,7 @@ describe('workDone', () => {
             whoLabel: 'Supplier',
             who: 'SUP-12 · Sri Ganesh Motors',
             partsLabel: 'Parts billed',
-            parts: 'PRT-5 · Injector nozzle ×1',
+            parts: 'PRT-5 · Injector nozzle × 1',
         })
     })
 
