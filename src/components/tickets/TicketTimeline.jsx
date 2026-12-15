@@ -1,13 +1,15 @@
 import { formatDistanceToNow } from 'date-fns'
 import { toDate } from '../../utils/datetime'
-import { useSLAEvents } from '../../hooks/useSLA'
-import { useAuditLogs } from '../../hooks/useAuditLogs'
+import { useTicketHistory } from '../../hooks/useAuditLogs'
+import { ratingEntry } from '../../utils/ticketHistory'
 
 export default function TicketTimeline({ ticketId }) {
-    const { data: slaEvents, isLoading: loadingSLA } = useSLAEvents(ticketId)
-    const { data: auditLogs, isLoading: loadingAudit } = useAuditLogs(ticketId)
+    // MAIN-225: one checked read with names attached, so a supervisor sees who made each change.
+    const { data: history, isLoading } = useTicketHistory(ticketId)
 
-    if (loadingSLA || loadingAudit) return <div className="text-sm text-gray-600">Loading history...</div>
+    if (isLoading) return <div className="text-sm text-gray-600">Loading history...</div>
+    const slaEvents = history?.sla
+    const auditLogs = history?.audit
 
     // Merge and sort events
     const combinedEvents = [
@@ -30,7 +32,7 @@ export default function TicketTimeline({ ticketId }) {
                 {combinedEvents.map((event, eventIdx) => {
                     const isSLA = event.type === 'SLA'
                     const date = event.created_at || event.performed_at
-                    const user = isSLA ? event.created_by_user : event.performed_by_user
+                    const userName = isSLA ? event.created_by_name : event.performed_by_name
 
                     return (
                         <li key={event.id}>
@@ -49,7 +51,7 @@ export default function TicketTimeline({ ticketId }) {
                                             <p className="text-sm text-gray-600">
                                                 {getEventLabel(event)}{' '}
                                                 <span className="font-medium text-gray-900">
-                                                    {user?.name || 'Unknown User'}
+                                                    {userName || 'Unknown User'}
                                                 </span>
                                             </p>
                                             <p className="text-xs text-gray-500 mt-0.5 whitespace-pre-wrap">
@@ -82,6 +84,8 @@ function getEventColor(event) {
             default: return 'bg-blue-300' // STATUS_CHANGE
         }
     } else {
+        const rating = ratingEntry(event)
+        if (rating) return rating.kind === 'removed' ? 'bg-amber-400' : 'bg-yellow-400'
         // Audit - check if it's an issue-related event
         const actionType = event.old_data?._actionType
 
@@ -113,6 +117,8 @@ function getEventIcon(event) {
             default: return '🔄'
         }
     } else {
+        const rating = ratingEntry(event)
+        if (rating) return rating.kind === 'removed' ? '↩️' : '⭐'
         // Audit - check if it's an issue-related event
         const actionType = event.old_data?._actionType
 
@@ -145,6 +151,9 @@ function getEventLabel(event) {
             default: return 'Updated by'
         }
     } else {
+        // MAIN-225: worked out from what changed, so ratings given before read the same way.
+        const rating = ratingEntry(event)
+        if (rating) return rating.label
         // Audit - check if it's an issue-related event
         const actionType = event.old_data?._actionType
 
@@ -174,6 +183,9 @@ function formatMetadata(event) {
     } else {
         // Audit Log
         const actionType = event.old_data?._actionType
+
+        const rating = ratingEntry(event)
+        if (rating) return rating.line
 
         // Handle issue-specific events
         if (event.table_name === 'issues') {

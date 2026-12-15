@@ -29,12 +29,26 @@ export function jobCardValueLabel(jobCard) {
         : { text: 'Price missing', muted: true }
 }
 
+/**
+ * Where a job card's value comes from (MAIN-225). The database says which case applies
+ * (job_card_value_basis: kind invoice / mvi / none / spares, with the MVI numbers) — in the
+ * job card list rows and on the job card page — so the words follow the value's own rule.
+ */
 export function jobCardValueBasis(jobCard) {
-    // MAIN-223: a card raised from a multi-vehicle invoice has no invoice of its own.
-    if (jobCard?.source_batch_number) return `Its lines on multi-vehicle invoice MVI-${jobCard.source_batch_number}`
-    return jobCard?.type === 'Outsource'
-        ? 'Approved Amount of its invoice'
-        : 'Spares at first-in-first-out cost, incl. GST'
+    const basis = jobCard?.value_basis
+    switch (basis?.kind) {
+        case 'invoice': return 'Approved Amount of its invoice'
+        case 'mvi': {
+            const numbers = (basis.batch_numbers ?? []).map(n => `MVI-${n}`)
+            return numbers.length > 1
+                ? `Its lines on multi-vehicle invoices ${numbers.join(', ')}`
+                : `Its lines on multi-vehicle invoice ${numbers[0] ?? ''}`.trim()
+        }
+        case 'none': return 'No invoice yet'
+        case 'spares': return 'Spares at first-in-first-out cost, incl. GST'
+        default:
+            return jobCard?.type === 'Outsource' ? '' : 'Spares at first-in-first-out cost, incl. GST'
+    }
 }
 
 /**

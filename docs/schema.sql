@@ -7367,11 +7367,13 @@ CREATE FUNCTION public.job_card_list_rows(p_from date, p_to date) RETURNS SETOF 
         'issue_count',      coalesce(iss.issue_count, 0),
         -- NULL for anyone who may not see costs (job_card_value checks).
         'value',            public.job_card_value(jc),
-        -- Where the value comes from (MAIN-225); NULL alongside the value.
-        'value_basis',      public.job_card_value_basis(jc),
+        -- Where the value comes from (MAIN-225); only for those who see costs, like the value.
+        'value_basis',      CASE WHEN cv.can_see THEN public.job_card_value_basis_of(jc.id, jc.type) END,
         '_q', lower(concat_ws(' ', jc.job_card_number, jc.vehicle_number, jc.site, s.entity_name, 'sup-' || s.supplier_number, lab.names, wl.name, 'mvi-' || jc.source_batch_number))
     ))
     FROM public.job_cards jc
+    -- Once per list, not per row (MAIN-225).
+    CROSS JOIN (SELECT public.is_maintenance_exec() OR public.is_finance() AS can_see) cv
     LEFT JOIN public.suppliers          s  ON s.id  = jc.supplier_id
     LEFT JOIN public.workshop_locations wl ON wl.id = jc.location_id
     LEFT JOIN LATERAL (
@@ -7539,26 +7541,46 @@ CREATE FUNCTION public.job_card_value_basis(jc public.job_cards) RETURNS jsonb
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+    SELECT CASE WHEN public.is_maintenance_exec() OR public.is_finance()
+                THEN public.job_card_value_basis_of(jc.id, jc.type) END;
+$$;
+
+
+ALTER FUNCTION public.job_card_value_basis(jc public.job_cards) OWNER TO postgres;
+
+--
+-- Name: job_card_value_basis_of(uuid, public.work_type_enum); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.job_card_value_basis_of(p_job_card_id uuid, p_type public.work_type_enum) RETURNS jsonb
+    LANGUAGE sql STABLE
+    AS $$
     SELECT CASE
-        WHEN NOT (public.is_maintenance_exec() OR public.is_finance()) THEN NULL
-        WHEN jc.type <> 'Outsource' THEN jsonb_build_object('kind', 'spares')
+        WHEN p_type <> 'Outsource' THEN jsonb_build_object('kind', 'spares')
         WHEN EXISTS (SELECT 1 FROM public.outsource_invoices oi
-                     WHERE oi.job_card_id = jc.id AND oi.approved_amount IS NOT NULL)
+                     WHERE oi.job_card_id = p_job_card_id AND oi.approved_amount IS NOT NULL)
             THEN jsonb_build_object('kind', 'invoice')
         WHEN EXISTS (SELECT 1 FROM public.batch_service_vehicles bsv
                      JOIN public.batch_services bs ON bs.id = bsv.batch_service_id
-                     WHERE bsv.job_card_id = jc.id AND bs.status <> 'Cancelled')
+                     WHERE bsv.job_card_id = p_job_card_id AND bs.status <> 'Cancelled')
             THEN jsonb_build_object('kind', 'mvi', 'batch_numbers', (
                 SELECT jsonb_agg(DISTINCT bs.batch_number ORDER BY bs.batch_number)
                 FROM public.batch_service_vehicles bsv
                 JOIN public.batch_services bs ON bs.id = bsv.batch_service_id
-                WHERE bsv.job_card_id = jc.id AND bs.status <> 'Cancelled'))
+                WHERE bsv.job_card_id = p_job_card_id AND bs.status <> 'Cancelled'))
         ELSE jsonb_build_object('kind', 'none')
     END;
 $$;
 
 
-ALTER FUNCTION public.job_card_value_basis(jc public.job_cards) OWNER TO postgres;
+ALTER FUNCTION public.job_card_value_basis_of(p_job_card_id uuid, p_type public.work_type_enum) OWNER TO postgres;
+
+--
+-- Name: FUNCTION job_card_value_basis_of(p_job_card_id uuid, p_type public.work_type_enum); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.job_card_value_basis_of(p_job_card_id uuid, p_type public.work_type_enum) IS 'MAIN-225: where a job card''s value comes from, mirroring job_card_value''s order. Checks no role: callers show it only to exec, super_admin and finance.';
+
 
 --
 -- Name: labour_list_rows(date, date); Type: FUNCTION; Schema: public; Owner: postgres
@@ -29238,6 +29260,15 @@ GRANT ALL ON FUNCTION public.job_card_value(jc public.job_cards) TO service_role
 REVOKE ALL ON FUNCTION public.job_card_value_basis(jc public.job_cards) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.job_card_value_basis(jc public.job_cards) TO authenticated;
 GRANT ALL ON FUNCTION public.job_card_value_basis(jc public.job_cards) TO service_role;
+
+
+--
+-- Name: FUNCTION job_card_value_basis_of(p_job_card_id uuid, p_type public.work_type_enum); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.job_card_value_basis_of(p_job_card_id uuid, p_type public.work_type_enum) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.job_card_value_basis_of(p_job_card_id uuid, p_type public.work_type_enum) TO service_role;
+GRANT ALL ON FUNCTION public.job_card_value_basis_of(p_job_card_id uuid, p_type public.work_type_enum) TO authenticated;
 
 
 --
