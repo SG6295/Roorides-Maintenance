@@ -6,6 +6,7 @@ import { companyLabel } from '../../constants/vehicleCompanies'
 import { breakdownLines } from '../../utils/gstBreakdown'
 import { describeSavedLines } from '../../utils/invoiceLines'
 import { supplierLabel } from '../../utils/codeLabels'
+import { timeFromRow } from '../../utils/activityTime'
 
 // A supplier change written since MAIN-196 carries the code; older entries keep the name only.
 const historySupplier = (name, number) =>
@@ -29,6 +30,8 @@ const FIELD_LABELS = {
     round_off:                  'Round off',
     // Finance's switch (MAIN-222).
     tds_applicable:             'TDS applicable',
+    // A multi-vehicle invoice's Time of Activity (MAIN-226).
+    activity_time:              'Time of Activity',
 }
 
 const MONEY_FIELDS = ['invoice_value', 'approved_amount', 'advance_amount']
@@ -36,6 +39,7 @@ const MONEY_FIELDS = ['invoice_value', 'approved_amount', 'advance_amount']
 function fmtValue(field, value) {
     if (value == null || value === '') return '—'
     if (field === 'tds_applicable') return value ? 'Yes' : 'No'
+    if (field === 'activity_time') return timeFromRow(value)
     if (field === 'gst_breakdown') return breakdownLines(value).join('; ') || '—'
     if (field === 'invoice_lines') return describeSavedLines(value)
     if (field === 'round_off') return `${Number(value) < 0 ? '−' : ''}${fmtMoney(Math.abs(Number(value)).toFixed(2))}`
@@ -95,6 +99,8 @@ function batchFieldChange(field, entry) {
     if (field === 'invoice_url') return 'Invoice file replaced'
     // MAIN-161.
     if (field === 'billed_to') return `Billed to: ${companyLabel(entry.old_data?.[field])} → ${companyLabel(entry.new_data?.[field])}`
+    // MAIN-226.
+    if (field === 'activity_time') return `Time of Activity: ${fmtValue(field, entry.old_data?.[field])} → ${fmtValue(field, entry.new_data?.[field])}`
     // 'description' and 'site' appear only in entries from before the work (MAIN-112)
     // and the site moved onto the vehicle lines.
     const label = field === 'description' ? 'Work' : 'Site'
@@ -187,6 +193,9 @@ function Entry({ entry }) {
                     <p className="text-xs text-gray-600">
                         {entry.new_data?.description}{entry.new_data?.site && ` · ${entry.new_data.site}`}
                     </p>
+                )}
+                {entry.new_data?.activity_time && (
+                    <p className="text-xs text-gray-600">Time of Activity: {fmtValue('activity_time', entry.new_data.activity_time)}</p>
                 )}
             </>
         ) : (

@@ -39,6 +39,7 @@ import {
 } from '../components/outsource-invoices/invoiceForm'
 import { fmtMoney, fmtPaise, fmtDate } from '../components/outsource-invoices/format'
 import { formatSiteLabel } from '../utils/siteLabel'
+import { activityTimeError, timeFromRow } from '../utils/activityTime'
 import { isUnassignedVehicle, unassignedVehicleMessage, companyLabel, companyShortLabel } from '../constants/vehicleCompanies'
 import BilledToField from '../components/inventory/BilledToField'
 import { wrongCompanyLines } from '../utils/batchCompany'
@@ -142,6 +143,8 @@ function BatchForm({ batch }) {
     // Required, and empty on a new invoice (MAIN-161): every vehicle must belong to it.
     const [billedTo, setBilledTo] = useState(batch?.billed_to ?? '')
     const [invoiceForm, setInvoiceForm] = useState(batch?.invoice ? invoiceFormFromRow(batch.invoice) : EMPTY_INVOICE_FORM)
+    // MAIN-226: when the work was done; every work item the invoice raises takes it.
+    const [activityTime, setActivityTime] = useState(timeFromRow(batch?.activity_time))
     const [lines, setLines] = useState(
         () => (batch?.vehicles ?? []).map(v => newLine({
             id: v.id,
@@ -179,6 +182,7 @@ function BatchForm({ batch }) {
     }
 
     const invoiceErrs = validateInvoiceForm(invoiceForm, todayStr, { gst: true })
+    const activityTimeErr = activityTimeError(invoiceForm.dateOfActivity, activityTime)
     const summary = linesSummary(lines, invoiceForm.approvedAmount)
     const errors = {
         ...(supplierId ? {} : { supplier: 'Required' }),
@@ -225,7 +229,7 @@ function BatchForm({ batch }) {
     }
     const linesAddUp = lines.length > 0 && summary.invalid.length === 0 && summary.difference === 0
     const linesReady = linesAddUp && Object.values(problems).every(n => n === 0)
-    const isValid = Object.keys(invoiceErrs).length === 0 && Object.keys(errors).length === 0 && linesReady
+    const isValid = Object.keys(invoiceErrs).length === 0 && !activityTimeErr && Object.keys(errors).length === 0 && linesReady
 
     // Each vehicle's current site links. A line's site is fixed when its vehicle has one
     // site and a choice among them when it has several; the database only requires that
@@ -278,7 +282,7 @@ function BatchForm({ batch }) {
         try {
             const savedNumber = await save.mutateAsync({
                 batchId: batch?.id,
-                batch: { supplier_id: supplierId, invoice_url: invoiceUrl, billed_to: billedTo },
+                batch: { supplier_id: supplierId, invoice_url: invoiceUrl, billed_to: billedTo, activity_time: activityTime },
                 invoice: {
                     ...invoiceFormToRow(invoiceForm, { gst: true }),
                     ...(rejected ? { resubmit: true, resubmit_note: resubmitNote.trim() || null } : {}),
@@ -581,6 +585,7 @@ function BatchForm({ batch }) {
                     showErrors={showErrors}
                     todayStr={todayStr}
                     gst
+                    activityTime={{ value: activityTime, onChange: setActivityTime, error: activityTimeErr }}
                 />
             </section>
 
@@ -891,7 +896,7 @@ function BatchReadOnly({ batch, lockedByFinance }) {
 
             <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
                 <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">Invoice Details</h2>
-                <InvoiceDetailsReadOnly invoice={batch.invoice} gst />
+                <InvoiceDetailsReadOnly invoice={batch.invoice} gst activityTime={batch.activity_time ?? null} />
             </section>
 
             <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
