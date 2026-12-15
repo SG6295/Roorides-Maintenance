@@ -335,6 +335,7 @@ export type Database = {
       }
       batch_services: {
         Row: {
+          activity_time: string | null
           batch_number: number
           billed_to: string
           cancel_reason: string | null
@@ -350,6 +351,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          activity_time?: string | null
           batch_number?: never
           billed_to?: string
           cancel_reason?: string | null
@@ -364,6 +366,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          activity_time?: string | null
           batch_number?: never
           billed_to?: string
           cancel_reason?: string | null
@@ -4092,6 +4095,7 @@ export type Database = {
         Args: { p_registration: string }
         Returns: undefined
       }
+      batch_activity_at: { Args: { p_batch_id: string }; Returns: string }
       batch_line_category: {
         Args: {
           p_chosen: Database["public"]["Enums"]["issue_category"]
