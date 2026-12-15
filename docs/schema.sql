@@ -11380,6 +11380,42 @@ $$;
 ALTER FUNCTION public.reverse_tds_adjustment(p_adjustment_id uuid, p_reason text) OWNER TO postgres;
 
 --
+-- Name: rls_labour_job_card_ids(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.rls_labour_job_card_ids() RETURNS uuid[]
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+    SELECT coalesce(array_agg(DISTINCT i.job_card_id), '{}')
+    FROM   public.issue_labour il
+    JOIN   public.issues i ON i.id = il.issue_id
+    WHERE  il.technician_id = auth.uid()
+      AND  i.job_card_id IS NOT NULL;
+$$;
+
+
+ALTER FUNCTION public.rls_labour_job_card_ids() OWNER TO postgres;
+
+--
+-- Name: rls_supervisor_site_names(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.rls_supervisor_site_names() RETURNS text[]
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+    SELECT coalesce(array_agg(s.name), '{}')
+    FROM   public.user_sites us
+    JOIN   public.sites s ON s.id = us.site_id
+    WHERE  us.user_id = auth.uid()
+      AND  EXISTS (SELECT 1 FROM public.users u WHERE u.id = auth.uid() AND u.role = 'supervisor');
+$$;
+
+
+ALTER FUNCTION public.rls_supervisor_site_names() OWNER TO postgres;
+
+--
 -- Name: save_batch_service_invoice(uuid, jsonb, jsonb, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -26265,14 +26301,14 @@ CREATE POLICY "Execs can read all profiles" ON public.users FOR SELECT USING (pu
 -- Name: tickets Execs can see all tickets; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Execs can see all tickets" ON public.tickets FOR SELECT USING (public.is_maintenance_exec());
+CREATE POLICY "Execs can see all tickets" ON public.tickets FOR SELECT USING (( SELECT public.is_maintenance_exec() AS is_maintenance_exec));
 
 
 --
 -- Name: tickets Execs can update tickets; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Execs can update tickets" ON public.tickets FOR UPDATE USING (public.is_maintenance_exec());
+CREATE POLICY "Execs can update tickets" ON public.tickets FOR UPDATE USING (( SELECT public.is_maintenance_exec() AS is_maintenance_exec));
 
 
 --
@@ -26314,14 +26350,14 @@ CREATE POLICY "Execs manage issue labour" ON public.issue_labour USING (public.i
 -- Name: issues Execs manage issues; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Execs manage issues" ON public.issues USING (public.is_maintenance_exec());
+CREATE POLICY "Execs manage issues" ON public.issues USING (( SELECT public.is_maintenance_exec() AS is_maintenance_exec));
 
 
 --
 -- Name: job_cards Execs manage job cards; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Execs manage job cards" ON public.job_cards USING (public.is_maintenance_exec());
+CREATE POLICY "Execs manage job cards" ON public.job_cards USING (( SELECT public.is_maintenance_exec() AS is_maintenance_exec));
 
 
 --
@@ -26439,7 +26475,7 @@ CREATE POLICY "Finance view issue parts" ON public.issue_parts FOR SELECT USING 
 -- Name: issues Finance view issues; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Finance view issues" ON public.issues FOR SELECT USING (public.is_finance());
+CREATE POLICY "Finance view issues" ON public.issues FOR SELECT USING (( SELECT public.is_finance() AS is_finance));
 
 
 --
@@ -26516,7 +26552,7 @@ CREATE POLICY "Finance view scrap_writeoff_items" ON public.scrap_writeoff_items
 -- Name: tickets Finance view tickets; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Finance view tickets" ON public.tickets FOR SELECT USING (public.is_finance());
+CREATE POLICY "Finance view tickets" ON public.tickets FOR SELECT USING (( SELECT public.is_finance() AS is_finance));
 
 
 --
@@ -26561,32 +26597,32 @@ CREATE POLICY "Mechanics insert issue parts" ON public.issue_parts FOR INSERT WI
 -- Name: job_cards Mechanics update assigned cards; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Mechanics update assigned cards" ON public.job_cards FOR UPDATE USING ((assigned_mechanic_id = auth.uid()));
+CREATE POLICY "Mechanics update assigned cards" ON public.job_cards FOR UPDATE USING ((assigned_mechanic_id = ( SELECT auth.uid() AS uid)));
 
 
 --
 -- Name: issues Mechanics update issues on assigned cards; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Mechanics update issues on assigned cards" ON public.issues FOR UPDATE USING ((EXISTS ( SELECT 1
-   FROM public.job_cards
-  WHERE ((job_cards.id = issues.job_card_id) AND (job_cards.assigned_mechanic_id = auth.uid())))));
+CREATE POLICY "Mechanics update issues on assigned cards" ON public.issues FOR UPDATE USING ((job_card_id IN ( SELECT jc.id
+   FROM public.job_cards jc
+  WHERE (jc.assigned_mechanic_id = ( SELECT auth.uid() AS uid)))));
 
 
 --
 -- Name: job_cards Mechanics view assigned cards; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Mechanics view assigned cards" ON public.job_cards FOR SELECT USING (((assigned_mechanic_id = auth.uid()) OR public.is_maintenance_exec()));
+CREATE POLICY "Mechanics view assigned cards" ON public.job_cards FOR SELECT USING (((assigned_mechanic_id = ( SELECT auth.uid() AS uid)) OR ( SELECT public.is_maintenance_exec() AS is_maintenance_exec)));
 
 
 --
 -- Name: issues Mechanics view issues on assigned cards; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Mechanics view issues on assigned cards" ON public.issues FOR SELECT USING ((EXISTS ( SELECT 1
-   FROM public.job_cards
-  WHERE ((job_cards.id = issues.job_card_id) AND (job_cards.assigned_mechanic_id = auth.uid())))));
+CREATE POLICY "Mechanics view issues on assigned cards" ON public.issues FOR SELECT USING ((job_card_id IN ( SELECT jc.id
+   FROM public.job_cards jc
+  WHERE (jc.assigned_mechanic_id = ( SELECT auth.uid() AS uid)))));
 
 
 --
@@ -26678,40 +26714,25 @@ CREATE POLICY "Supervisors create issues" ON public.issues FOR INSERT WITH CHECK
 -- Name: tickets Supervisors see own site tickets; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Supervisors see own site tickets" ON public.tickets FOR SELECT USING (((EXISTS ( SELECT 1
-   FROM public.users
-  WHERE ((users.id = auth.uid()) AND (users.role = 'supervisor'::text)))) AND (site IN ( SELECT s.name
-   FROM (public.user_sites us
-     JOIN public.sites s ON ((s.id = us.site_id)))
-  WHERE (us.user_id = auth.uid())))));
+CREATE POLICY "Supervisors see own site tickets" ON public.tickets FOR SELECT USING ((site = ANY (( SELECT public.rls_supervisor_site_names() AS rls_supervisor_site_names)::text[])));
 
 
 --
 -- Name: issues Supervisors update own ratings; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Supervisors update own ratings" ON public.issues FOR UPDATE USING ((EXISTS ( SELECT 1
+CREATE POLICY "Supervisors update own ratings" ON public.issues FOR UPDATE USING ((ticket_id IN ( SELECT t.id
    FROM public.tickets t
-  WHERE ((t.id = issues.ticket_id) AND (EXISTS ( SELECT 1
-           FROM public.users
-          WHERE ((users.id = auth.uid()) AND (users.role = 'supervisor'::text)))) AND (t.site IN ( SELECT s.name
-           FROM (public.user_sites us
-             JOIN public.sites s ON ((s.id = us.site_id)))
-          WHERE (us.user_id = auth.uid())))))));
+  WHERE (t.site = ANY (( SELECT public.rls_supervisor_site_names() AS rls_supervisor_site_names)::text[])))));
 
 
 --
 -- Name: issues Supervisors view site issues; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Supervisors view site issues" ON public.issues FOR SELECT USING ((EXISTS ( SELECT 1
+CREATE POLICY "Supervisors view site issues" ON public.issues FOR SELECT USING ((ticket_id IN ( SELECT t.id
    FROM public.tickets t
-  WHERE ((t.id = issues.ticket_id) AND (EXISTS ( SELECT 1
-           FROM public.users
-          WHERE ((users.id = auth.uid()) AND (users.role = 'supervisor'::text)))) AND (t.site IN ( SELECT s.name
-           FROM (public.user_sites us
-             JOIN public.sites s ON ((s.id = us.site_id)))
-          WHERE (us.user_id = auth.uid())))))));
+  WHERE (t.site = ANY (( SELECT public.rls_supervisor_site_names() AS rls_supervisor_site_names)::text[])))));
 
 
 --
@@ -26782,7 +26803,7 @@ CREATE POLICY "Supervisors view site scrap_writeoff_items" ON public.scrap_write
 -- Name: job_cards Technicians view cards with their labour; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Technicians view cards with their labour" ON public.job_cards FOR SELECT USING (public.has_labour_on_job_card(id));
+CREATE POLICY "Technicians view cards with their labour" ON public.job_cards FOR SELECT USING ((id = ANY (( SELECT public.rls_labour_job_card_ids() AS rls_labour_job_card_ids)::uuid[])));
 
 
 --
@@ -26798,7 +26819,7 @@ CREATE POLICY "Technicians view issue parts on cards with their labour" ON publi
 -- Name: issues Technicians view issues on cards with their labour; Type: POLICY; Schema: public; Owner: postgres
 --
 
-CREATE POLICY "Technicians view issues on cards with their labour" ON public.issues FOR SELECT USING (((job_card_id IS NOT NULL) AND public.has_labour_on_job_card(job_card_id)));
+CREATE POLICY "Technicians view issues on cards with their labour" ON public.issues FOR SELECT USING ((job_card_id = ANY (( SELECT public.rls_labour_job_card_ids() AS rls_labour_job_card_ids)::uuid[])));
 
 
 --
@@ -29851,6 +29872,24 @@ GRANT ALL ON FUNCTION public.reverse_spare_transfer_on_delete() TO service_role;
 REVOKE ALL ON FUNCTION public.reverse_tds_adjustment(p_adjustment_id uuid, p_reason text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.reverse_tds_adjustment(p_adjustment_id uuid, p_reason text) TO authenticated;
 GRANT ALL ON FUNCTION public.reverse_tds_adjustment(p_adjustment_id uuid, p_reason text) TO service_role;
+
+
+--
+-- Name: FUNCTION rls_labour_job_card_ids(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.rls_labour_job_card_ids() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.rls_labour_job_card_ids() TO authenticated;
+GRANT ALL ON FUNCTION public.rls_labour_job_card_ids() TO service_role;
+
+
+--
+-- Name: FUNCTION rls_supervisor_site_names(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.rls_supervisor_site_names() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.rls_supervisor_site_names() TO authenticated;
+GRANT ALL ON FUNCTION public.rls_supervisor_site_names() TO service_role;
 
 
 --
