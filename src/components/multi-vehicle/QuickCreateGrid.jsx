@@ -67,7 +67,11 @@ export default function QuickCreateGrid({
                                     <CustomSelect
                                         compact
                                         value={line.type}
-                                        onChange={type => onItem(line.key, { type, unit: null, qtyTyped: {} })}
+                                        onChange={type => {
+                                            onItem(line.key, { type, unit: null, qtyTyped: {} })
+                                            // Between Labour and Other the name stays; to or from a Part it is picked again.
+                                            if (type !== 'part' && line.type !== 'part') onItem(line.key, { description: line.description })
+                                        }}
                                         options={LINE_TYPES}
                                     />
                                 </th>
