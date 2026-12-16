@@ -4393,6 +4393,10 @@ export type Database = {
           line_id: string
         }[]
       }
+      get_ticket_creator_emails: {
+        Args: { p_user_ids: string[] }
+        Returns: Json
+      }
       get_ticket_history: { Args: { p_ticket_id: string }; Returns: Json }
       get_ticket_job_cards: { Args: { p_ticket_id: string }; Returns: Json }
       get_ticket_list: { Args: { p_query?: Json }; Returns: Json }
