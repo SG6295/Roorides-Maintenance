@@ -2088,6 +2088,96 @@ $$;
 ALTER FUNCTION public.batch_activity_at(p_batch_id uuid) OWNER TO postgres;
 
 --
+-- Name: batch_bill_lines_problem(jsonb, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) RETURNS text
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'public'
+    AS $_$
+DECLARE
+    v_keys   text[];
+    v_line   jsonb;
+    v_n      integer := 0;
+    v_named  text[];
+    v_seen   text[] := '{}';
+    v_part   record;
+    v_qty    numeric;
+    v_cnt    integer;
+    v_reg    text;
+    v_uuid   constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+BEGIN
+    SELECT array_agg(coalesce(nullif(r->>'id', ''), r->>'key') ORDER BY o) INTO v_keys
+    FROM   jsonb_array_elements(p_rows) WITH ORDINALITY AS t(r, o);
+    IF EXISTS (SELECT 1 FROM unnest(v_keys) k WHERE coalesce(k, '') !~ v_uuid) THEN
+        RETURN 'A vehicle line has no key. Reload the page and try again.';
+    END IF;
+
+    IF p_bill IS NULL OR jsonb_typeof(p_bill) <> 'array' OR jsonb_array_length(p_bill) = 0 THEN
+        RETURN 'Add the bill lines.';
+    END IF;
+
+    FOR v_line IN SELECT * FROM jsonb_array_elements(p_bill) LOOP
+        v_n := v_n + 1;
+        IF coalesce(v_line->>'all_vehicles', 'false') = 'true' THEN
+            v_named := v_keys;
+        ELSIF jsonb_typeof(v_line->'vehicles') = 'array' THEN
+            SELECT array_agg(x) INTO v_named FROM jsonb_array_elements_text(v_line->'vehicles') x;
+        ELSE
+            v_named := NULL;
+        END IF;
+
+        IF coalesce(cardinality(v_named), 0) = 0 THEN
+            RETURN format('Line %s: pick the vehicles this line is for.', v_n);
+        END IF;
+        IF EXISTS (SELECT 1 FROM unnest(v_named) x WHERE x <> ALL (v_keys)) THEN
+            RETURN format('Line %s: pick the vehicles this line is for — one of them was removed.', v_n);
+        END IF;
+        IF (SELECT count(*) <> count(DISTINCT x) FROM unnest(v_named) x) THEN
+            RETURN format('Line %s names a vehicle twice.', v_n);
+        END IF;
+        IF (v_line->>'issue_id') IS NOT NULL THEN
+            RETURN format('Line %s: a multi-vehicle invoice line has no work item.', v_n);
+        END IF;
+        v_seen := v_seen || v_named;
+
+        v_cnt := cardinality(v_named);
+        IF v_line->>'type' = 'part' AND v_cnt > 1
+           AND coalesce(v_line->>'part_id', '') ~ v_uuid
+           AND coalesce(v_line->>'quantity', '') ~ '^[0-9]{1,7}(\.[0-9]{1,3})?$' THEN
+            SELECT p.id, p.name, p.unit INTO v_part FROM public.parts p WHERE p.id = (v_line->>'part_id')::uuid;
+            v_qty := (v_line->>'quantity')::numeric;
+            IF FOUND AND public.unit_counted_whole(v_part.unit) AND mod(v_qty, v_cnt) <> 0 THEN
+                RETURN format('%s is counted in %s, so %s can''t be shared between %s vehicles. Enter one line per vehicle, or pick vehicles it shares evenly between.',
+                              public.part_label(v_part.id, v_part.name), coalesce(v_part.unit, 'pcs'),
+                              trim_scale(v_qty), v_cnt);
+            END IF;
+        END IF;
+    END LOOP;
+
+    SELECT r->>'vehicle_number' INTO v_reg
+    FROM   jsonb_array_elements(p_rows) r
+    WHERE  coalesce(nullif(r->>'id', ''), r->>'key') <> ALL (v_seen)
+    LIMIT  1;
+    IF v_reg IS NOT NULL THEN
+        RETURN format('%s is on no bill line. Pick it on a bill line, or remove it.', v_reg);
+    END IF;
+
+    RETURN NULL;
+END;
+$_$;
+
+
+ALTER FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) OWNER TO postgres;
+
+--
+-- Name: FUNCTION batch_bill_lines_problem(p_bill jsonb, p_rows jsonb); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) IS 'MAIN-234: why a multi-vehicle invoice''s bill lines don''t fit its vehicle lines (no vehicles, a removed vehicle, a part counted in whole numbers shared unevenly, a vehicle on no line), or NULL. Mirrored by batchLinesProblem in src/utils/batchShares.js.';
+
+
+--
 -- Name: batch_line_category(text, public.issue_category); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -2146,6 +2236,54 @@ $$;
 
 
 ALTER FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) OWNER TO postgres;
+
+--
+-- Name: batch_vehicle_shares(jsonb, numeric, text[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) RETURNS jsonb
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+    WITH k AS (
+        SELECT key, ord FROM unnest(p_keys) WITH ORDINALITY AS u(key, ord)
+    ), lines AS (
+        SELECT round((l->>'total')::numeric * 100)::bigint AS paise,
+               CASE WHEN coalesce(l->>'all_vehicles', 'false') = 'true' THEN p_keys
+                    ELSE ARRAY(SELECT jsonb_array_elements_text(l->'vehicles')) END AS named
+        FROM   jsonb_array_elements(p_bill) l
+    ), parts AS (
+        SELECT x.key, floor(lines.paise * 10000::numeric / cardinality(lines.named)) AS micro
+        FROM   lines CROSS JOIN LATERAL unnest(lines.named) AS x(key)
+        WHERE  cardinality(lines.named) > 0
+        UNION ALL
+        SELECT k.key, floor(round(coalesce(p_round_off, 0) * 100) * 10000::numeric / cardinality(p_keys))
+        FROM   k
+    ), s AS (
+        SELECT k.key, k.ord, floor((coalesce(sum(parts.micro), 0) + 5000) / 10000)::bigint AS a
+        FROM   k LEFT JOIN parts ON parts.key = k.key
+        GROUP  BY k.key, k.ord
+    ), tot AS (
+        SELECT coalesce((SELECT sum(paise) FROM lines), 0)
+               + round(coalesce(p_round_off, 0) * 100)::bigint
+               - coalesce((SELECT sum(a) FROM s), 0) AS diff
+    )
+    SELECT coalesce(jsonb_object_agg(s.key,
+               ((s.a + CASE WHEN tot.diff > 0 AND s.ord <= tot.diff THEN 1
+                            WHEN tot.diff < 0 AND s.ord <= -tot.diff THEN -1
+                            ELSE 0 END) / 100.0)::numeric(14,2)), '{}'::jsonb)
+    FROM   s CROSS JOIN tot;
+$$;
+
+
+ALTER FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) OWNER TO postgres;
+
+--
+-- Name: FUNCTION batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) IS 'MAIN-234: { vehicle line key: Amount } for a multi-vehicle invoice''s bill lines and Round off. Mirrored by vehicleShares in src/utils/batchShares.js (tested to the paisa).';
+
 
 --
 -- Name: calculate_issue_sla_dynamic(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -5471,8 +5609,9 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    IF NEW.job_card_id IS NULL AND (NEW.invoice_lines IS NOT NULL OR NEW.round_off <> 0) THEN
-        RAISE EXCEPTION 'Only a job card invoice has invoice lines and a Round off.'
+    -- MAIN-234: a multi-vehicle invoice has bill lines too; a purchase's are on the purchase.
+    IF NEW.purchase_invoice_id IS NOT NULL AND (NEW.invoice_lines IS NOT NULL OR NEW.round_off <> 0 OR NEW.bill_amount IS NOT NULL) THEN
+        RAISE EXCEPTION 'A purchase''s lines are on the purchase, not on its finance invoice.'
             USING HINT = 'INVOICE_LINES';
     END IF;
 
@@ -5484,7 +5623,7 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    -- ── A job card invoice with lines (MAIN-214) ────────────────────────────────
+    -- ── An invoice with lines: a job card's (MAIN-214) or a multi-vehicle one's (MAIN-234)
     IF NEW.invoice_lines IS NOT NULL THEN
         IF jsonb_typeof(NEW.invoice_lines) <> 'array' THEN
             RAISE EXCEPTION 'Add the invoice lines.' USING HINT = 'INVOICE_LINES';
@@ -5493,11 +5632,31 @@ BEGIN
         -- Checked when they are written, not on finance's status and remark: a part or a
         -- work item that has since gone must not stop finance.
         IF TG_OP = 'INSERT'
-           OR (NEW.invoice_lines, NEW.round_off, NEW.invoice_value)
-              IS DISTINCT FROM (OLD.invoice_lines, OLD.round_off, OLD.invoice_value) THEN
+           OR (NEW.invoice_lines, NEW.round_off, NEW.invoice_value, NEW.approved_amount, NEW.bill_amount)
+              IS DISTINCT FROM (OLD.invoice_lines, OLD.round_off, OLD.invoice_value, OLD.approved_amount, OLD.bill_amount) THEN
             v_problem := public.invoice_lines_problem(NEW.invoice_lines, NEW.round_off, NEW.invoice_value);
             IF v_problem IS NOT NULL THEN
                 RAISE EXCEPTION '%', v_problem USING HINT = 'INVOICE_LINES';
+            END IF;
+
+            -- MAIN-234: Bill as printed, the agreed discount, and Invoice Value = Approved.
+            v_problem := public.invoice_bill_problem(NEW.invoice_lines, NEW.round_off, NEW.bill_amount,
+                                                     NEW.invoice_value, NEW.approved_amount);
+            IF v_problem IS NOT NULL THEN
+                RAISE EXCEPTION '%', v_problem USING HINT = 'INVOICE_LINES';
+            END IF;
+
+            -- A multi-vehicle invoice's lines name vehicles, not work items; which vehicles
+            -- is checked by save_batch_service_invoice, which knows its vehicle lines.
+            IF NEW.batch_service_id IS NOT NULL THEN
+                SELECT min(t.ord) INTO v_bad
+                FROM   jsonb_array_elements(NEW.invoice_lines) WITH ORDINALITY AS t(l, ord)
+                WHERE  (t.l->>'issue_id') IS NOT NULL
+                   OR  NOT (coalesce(t.l->>'all_vehicles', 'false') = 'true'
+                            OR (jsonb_typeof(t.l->'vehicles') = 'array' AND jsonb_array_length(t.l->'vehicles') > 0));
+                IF v_bad IS NOT NULL THEN
+                    RAISE EXCEPTION 'Line %: pick the vehicles this line is for.', v_bad USING HINT = 'INVOICE_LINES';
+                END IF;
             END IF;
 
             SELECT min(t.ord) INTO v_bad
@@ -5545,6 +5704,9 @@ BEGIN
                                                                  'issue_id', coalesce(t.l->>'issue_id',
                                                                                       CASE WHEN cardinality(v_issues) = 1 THEN v_issues[1]::text END))
                                   ELSE t.l - 'part_code' - 'unit' END
+                             -- A job card invoice's lines name no vehicles (MAIN-234).
+                             - CASE WHEN NEW.job_card_id IS NOT NULL THEN 'vehicles' ELSE '' END
+                             - CASE WHEN NEW.job_card_id IS NOT NULL THEN 'all_vehicles' ELSE '' END
                              ORDER BY t.ord)
             INTO   v_lines
             FROM   jsonb_array_elements(NEW.invoice_lines) WITH ORDINALITY AS t(l, ord)
@@ -5568,8 +5730,8 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    IF NEW.round_off <> 0 THEN
-        RAISE EXCEPTION 'A Round off needs the invoice lines.' USING HINT = 'INVOICE_LINES';
+    IF NEW.round_off <> 0 OR NEW.bill_amount IS NOT NULL THEN
+        RAISE EXCEPTION 'A Round off and Bill as printed need the invoice lines.' USING HINT = 'INVOICE_LINES';
     END IF;
 
     -- ── A job card invoice without lines: only one from before MAIN-214, its details
@@ -5598,24 +5760,17 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    -- ── A multi-vehicle invoice: its typed GST breakdown (MAIN-166) ───────────────
-    IF NEW.gst_breakdown IS NOT NULL THEN
-        v_problem := public.gst_breakdown_problem(NEW.gst_breakdown, NEW.invoice_value);
-        IF v_problem IS NOT NULL THEN
-            RAISE EXCEPTION '%', v_problem USING HINT = 'GST_BREAKDOWN';
-        END IF;
-        RETURN NEW;
-    END IF;
-
+    -- ── A multi-vehicle invoice from before MAIN-234: its typed GST breakdown (MAIN-166),
+    --    its details left alone; any change needs bill lines ───────────────────────────
     IF TG_OP = 'INSERT'
-       OR OLD.gst_breakdown IS NOT NULL
+       OR NEW.gst_breakdown IS DISTINCT FROM OLD.gst_breakdown
        OR (NEW.invoice_no, NEW.date_of_activity, NEW.paid_by, NEW.invoice_value,
            NEW.approved_amount, NEW.advance_amount, NEW.maintenance_payment_status)
           IS DISTINCT FROM
           (OLD.invoice_no, OLD.date_of_activity, OLD.paid_by, OLD.invoice_value,
            OLD.approved_amount, OLD.advance_amount, OLD.maintenance_payment_status) THEN
-        RAISE EXCEPTION 'Add the GST breakdown. Its rows must add up to the Invoice Value.'
-            USING HINT = 'GST_BREAKDOWN';
+        RAISE EXCEPTION 'Add the bill lines. With the Round off they must add up to Bill as printed.'
+            USING HINT = 'INVOICE_LINES';
     END IF;
 
     RETURN NEW;
@@ -6695,6 +6850,7 @@ CREATE TABLE public.outsource_invoices (
     tds_rate numeric,
     tds_labour numeric(12,2),
     tds_pan text,
+    bill_amount numeric(12,2),
     CONSTRAINT outsource_invoices_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
     CONSTRAINT outsource_invoices_finance_payment_status_check CHECK ((finance_payment_status = ANY (ARRAY['New'::text, 'New (invoice pending)'::text, 'Resubmitted'::text, 'Hold'::text, 'Reject'::text, 'Accepted'::text, 'GST reconciled & closed'::text, 'GST not applicable & closed'::text]))),
     CONSTRAINT outsource_invoices_gst_breakdown_array_check CHECK (((gst_breakdown IS NULL) OR (jsonb_typeof(gst_breakdown) = 'array'::text))),
@@ -6752,6 +6908,13 @@ COMMENT ON COLUMN public.outsource_invoices.tds_amount IS 'MAIN-222: TDS frozen 
 
 
 --
+-- Name: COLUMN outsource_invoices.bill_amount; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.outsource_invoices.bill_amount IS 'MAIN-234: Bill as printed — the bill lines as printed + Round off. NULL on invoices from before (and purchases). Bill as printed − Approved Amount = the discount agreed with the vendor.';
+
+
+--
 -- Name: invoice_accept_tds_problem(public.outsource_invoices); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -6803,6 +6966,74 @@ $$;
 
 
 ALTER FUNCTION public.invoice_advance_tds_problem(p_invoice public.outsource_invoices) OWNER TO postgres;
+
+--
+-- Name: invoice_bill_problem(jsonb, numeric, numeric, numeric, numeric); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.invoice_bill_problem(p_lines jsonb, p_round_off numeric, p_bill_amount numeric, p_invoice_value numeric, p_approved numeric) RETURNS text
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'public'
+    AS $_$
+DECLARE
+    v_line    jsonb;
+    v_n       integer := 0;
+    v_agreed  numeric;
+    v_agr_tot numeric;
+    v_printed numeric := 0;
+    v_money   constant text := '^[0-9]{1,10}(\.[0-9]{1,2})?$';
+BEGIN
+    IF p_bill_amount IS NULL THEN
+        RETURN 'Fill in Bill as printed.';
+    END IF;
+
+    FOR v_line IN SELECT * FROM jsonb_array_elements(p_lines) LOOP
+        v_n := v_n + 1;
+        IF coalesce(v_line->>'agreed', '0') !~ v_money OR coalesce(v_line->>'agreed_total', '0') !~ v_money THEN
+            RETURN format('Line %s: its share of the agreed discount is not an amount.', v_n);
+        END IF;
+        v_agreed  := coalesce(v_line->>'agreed', '0')::numeric;
+        v_agr_tot := coalesce(v_line->>'agreed_total', '0')::numeric;
+        -- invoice_lines_problem has already checked the line's own figures.
+        IF v_agreed > coalesce(v_line->>'discount', '0')::numeric THEN
+            RETURN format('Line %s: its share of the agreed discount is more than its Discount.', v_n);
+        END IF;
+        -- Two amounts each rounded to the paisa.
+        IF abs(v_agr_tot - v_agreed * (1 + (v_line->>'gst_rate')::numeric / 100)) > 0.02 THEN
+            RETURN format('Line %s: its share of the agreed discount does not match its GST rate.', v_n);
+        END IF;
+        v_printed := v_printed + (v_line->>'total')::numeric + v_agr_tot;
+    END LOOP;
+
+    IF v_printed + coalesce(p_round_off, 0) <> p_bill_amount THEN
+        RETURN format('The lines as printed add up to %s and the Round off is %s, but Bill as printed is %s.',
+                      public.ledger_rupees(v_printed),
+                      CASE WHEN coalesce(p_round_off, 0) < 0 THEN '−' || public.ledger_rupees(-p_round_off)
+                           ELSE public.ledger_rupees(coalesce(p_round_off, 0)) END,
+                      public.ledger_rupees(p_bill_amount));
+    END IF;
+    IF p_approved IS NULL OR p_approved <= 0 THEN
+        RETURN 'Approved Amount must be more than ₹0. If nothing is payable, set the payment status reported by maintenance to Reject.';
+    END IF;
+    IF p_approved > p_bill_amount THEN
+        RETURN format('Approved Amount can''t be more than the bill (%s).', public.ledger_rupees(p_bill_amount));
+    END IF;
+    IF p_invoice_value IS DISTINCT FROM p_approved THEN
+        RETURN 'The Invoice Value must equal the Approved Amount.';
+    END IF;
+    RETURN NULL;
+END;
+$_$;
+
+
+ALTER FUNCTION public.invoice_bill_problem(p_lines jsonb, p_round_off numeric, p_bill_amount numeric, p_invoice_value numeric, p_approved numeric) OWNER TO postgres;
+
+--
+-- Name: FUNCTION invoice_bill_problem(p_lines jsonb, p_round_off numeric, p_bill_amount numeric, p_invoice_value numeric, p_approved numeric); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.invoice_bill_problem(p_lines jsonb, p_round_off numeric, p_bill_amount numeric, p_invoice_value numeric, p_approved numeric) IS 'MAIN-234: why a bill-line invoice''s Bill as printed, agreed discount and amounts don''t hold, or NULL. Mirrored by billProblem in src/utils/invoiceLines.js.';
+
 
 --
 -- Name: invoice_lines_gst_breakdown(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
@@ -7000,7 +7231,8 @@ CREATE FUNCTION public.invoice_list_rows(p_from date, p_to date) RETURNS SETOF j
                                THEN ((jc.completed_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date
                                ELSE (oi.created_at AT TIME ZONE 'Asia/Kolkata')::date END,
         'gst',            g.gst,
-        'discount',       coalesce(oi.invoice_value, 0) - coalesce(oi.approved_amount, 0),
+        -- MAIN-234: the discount agreed with the vendor when Bill as printed is recorded.
+        'discount',       coalesce(oi.bill_amount, oi.invoice_value, 0) - coalesce(oi.approved_amount, 0),
         'payable',        coalesce(oi.approved_amount, 0) - coalesce(oi.advance_amount, 0),
         -- MAIN-222: TDS applicable (Yes / No) and the TDS, live until accepted.
         'tds',            tds.v - 'pan',
@@ -8172,7 +8404,7 @@ DECLARE
     v_fields  text[] := array[
         'maintenance_payment_status', 'finance_payment_status', 'finance_remark', 'paid_by',
         'invoice_value', 'approved_amount', 'advance_amount', 'payby_date', 'submitted_on', 'gst_breakdown',
-        'invoice_lines', 'round_off', 'tds_applicable'
+        'invoice_lines', 'round_off', 'tds_applicable', 'bill_amount'
     ];
     v_new     jsonb := to_jsonb(NEW);
     v_old     jsonb;
@@ -8400,6 +8632,7 @@ CREATE FUNCTION public.outsource_invoice_snapshot(p_invoice_id uuid) RETURNS jso
         -- MAIN-214: a job card invoice's own lines (a batch's and a purchase's are 'lines').
         'invoice_lines',              oi.invoice_lines,
         'round_off',                  oi.round_off,
+        'bill_amount',                oi.bill_amount,
         'maintenance_payment_status', oi.maintenance_payment_status,
         'payby_date',                 oi.payby_date,
         'supplier_id',                coalesce(jc.supplier_id, bs.supplier_id, pi.supplier_id),
@@ -11150,6 +11383,11 @@ BEGIN
                                              THEN nullif(p_resubmission->'invoice_lines', 'null'::jsonb)
                                              ELSE invoice_lines END,
            round_off                  = CASE WHEN v_inv.job_card_id IS NOT NULL THEN v_round ELSE round_off END,
+           -- MAIN-234: Bill as printed travels with a job card invoice's lines.
+           bill_amount                = CASE WHEN v_inv.job_card_id IS NOT NULL
+                                             THEN CASE WHEN coalesce(p_resubmission->>'bill_amount', '') ~ '^[0-9]{1,10}(\.[0-9]{1,2})?$'
+                                                       THEN (p_resubmission->>'bill_amount')::numeric END
+                                             ELSE bill_amount END,
            gst_breakdown              = CASE WHEN v_inv.batch_service_id IS NOT NULL
                                              THEN nullif(p_resubmission->'gst_breakdown', 'null'::jsonb)
                                              ELSE gst_breakdown END
@@ -11472,6 +11710,14 @@ DECLARE
     v_owner      text;
     -- MAIN-226: the time the work was done, beside the invoice's Date of Activity.
     v_time       time;
+    -- MAIN-234: the bill lines, and the vehicle lines with their worked-out Amounts.
+    v_bill       jsonb := nullif(p_invoice->'invoice_lines', 'null'::jsonb);
+    v_round      numeric;
+    v_bill_amt   numeric;
+    v_problem    text;
+    v_keys       text[];
+    v_shares     jsonb;
+    v_rows       jsonb;
 BEGIN
     IF NOT public.is_maintenance_exec() THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -11485,17 +11731,19 @@ BEGIN
        OR nullif(btrim(p_invoice->>'invoice_no'), '') IS NULL
        OR nullif(p_invoice->>'date_of_activity', '') IS NULL
        OR nullif(p_invoice->>'paid_by', '') IS NULL
-       OR nullif(p_invoice->>'invoice_value', '') IS NULL
        OR nullif(p_invoice->>'approved_amount', '') IS NULL
+       OR coalesce(p_invoice->>'bill_amount', '') !~ '^[0-9]{1,10}(\.[0-9]{1,2})?$'
+       OR coalesce(p_invoice->>'round_off', '0') !~ '^-?[0-9](\.[0-9]{1,2})?$'
        OR nullif(p_invoice->>'advance_amount', '') IS NULL
        OR nullif(p_invoice->>'maintenance_payment_status', '') IS NULL
-       OR nullif(p_invoice->'gst_breakdown', 'null'::jsonb) IS NULL
     THEN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'INVOICE_DETAILS_INCOMPLETE',
-            'error_message', 'Fill in the vendor, every invoice field, the GST breakdown and the invoice file.'
+            'error_message', 'Fill in the vendor, every invoice field, Bill as printed and the invoice file.'
         )::text;
     END IF;
+    v_round    := coalesce(p_invoice->>'round_off', '0')::numeric;
+    v_bill_amt := (p_invoice->>'bill_amount')::numeric;
 
     -- MAIN-226: the Time of Activity, required on every save, and the date and time
     -- together never later than now in Indian time.
@@ -11521,7 +11769,42 @@ BEGIN
         )::text;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
+    -- MAIN-234: the bill lines and amounts first, so a wrong Approved Amount is named
+    -- as such rather than as vehicles not adding up.
+    v_approved := (p_invoice->>'approved_amount')::numeric;
+    v_problem  := public.invoice_lines_problem(v_bill, v_round, v_approved);
+    IF v_problem IS NOT NULL AND v_problem LIKE 'The lines add up%' THEN
+        v_problem := coalesce(public.invoice_bill_problem(v_bill, v_round, v_bill_amt, v_approved, v_approved), v_problem);
+    ELSIF v_problem IS NULL THEN
+        v_problem := public.invoice_bill_problem(v_bill, v_round, v_bill_amt, v_approved, v_approved);
+    END IF;
+    IF v_problem IS NOT NULL THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'INVOICE_LINES',
+            'error_message', v_problem
+        )::text;
+    END IF;
+
+    -- MAIN-234: every bill line names its vehicles, and each vehicle's Amount is worked
+    -- out from them here; the rest of this function reads the vehicle lines with it.
+    v_problem := public.batch_bill_lines_problem(v_bill, p_lines);
+    IF v_problem IS NOT NULL THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'BILL_LINES',
+            'error_message', v_problem
+        )::text;
+    END IF;
+    SELECT array_agg(coalesce(nullif(r->>'id', ''), r->>'key') ORDER BY o) INTO v_keys
+    FROM   jsonb_array_elements(p_lines) WITH ORDINALITY AS t(r, o);
+    v_shares := public.batch_vehicle_shares(v_bill, v_round, v_keys);
+    SELECT jsonb_agg(r || jsonb_build_object(
+                         'rate',     v_shares->>coalesce(nullif(r->>'id', ''), r->>'key'),
+                         'quantity', '1')
+                     ORDER BY o)
+    INTO   v_rows
+    FROM   jsonb_array_elements(p_lines) WITH ORDINALITY AS t(r, o);
+
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                WHERE nullif(btrim(l->>'site'), '') IS NULL) THEN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'LINE_SITE_REQUIRED',
@@ -11529,7 +11812,7 @@ BEGIN
         )::text;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                -- CASE, because OR does not promise to test the format before the cast.
                WHERE coalesce(l->>'work_type', '') NOT IN ('Greasing', 'Puncture', 'Air filling', 'Washing', 'Other')
                   OR NOT CASE WHEN coalesce(l->>'rate', '') ~ '^[0-9]{1,10}(\.[0-9]{1,2})?$'
@@ -11538,11 +11821,11 @@ BEGIN
                               THEN (l->>'quantity')::integer >= 1 ELSE false END) THEN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'LINE_INCOMPLETE',
-            'error_message', 'Every vehicle needs a type of work, a rate and a quantity of at least 1.'
+            'error_message', 'Every vehicle needs a type of work, and an Amount above ₹0 from the bill lines.'
         )::text;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                WHERE l->>'work_type' = 'Other'
                  AND nullif(btrim(l->>'work_type_other'), '') IS NULL) THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -11554,7 +11837,7 @@ BEGIN
     -- MAIN-223: a line whose job card the app raises needs a category for Other work,
     -- and the odometer, when given, is a whole number of km.
     SELECT l->>'vehicle_number' INTO v_vehicle
-    FROM   jsonb_array_elements(p_lines) l
+    FROM   jsonb_array_elements(v_rows) l
     LEFT   JOIN public.job_cards jc ON jc.id = nullif(l->>'job_card_id', '')::uuid
     WHERE  l->>'work_type' = 'Other'
       AND  (jc.id IS NULL OR (p_batch_id IS NOT NULL AND jc.source_batch_service_id = p_batch_id))
@@ -11568,7 +11851,7 @@ BEGIN
     END IF;
     v_vehicle := NULL;
 
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                WHERE nullif(l->>'odometer', '') IS NOT NULL
                  AND (l->>'odometer') !~ '^[0-9]{1,8}$') THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -11577,7 +11860,7 @@ BEGIN
         )::text;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                WHERE l->>'work_type' <> 'Other'
                GROUP BY l->>'vehicle_number', l->>'work_type'
                HAVING count(*) > 1) THEN
@@ -11587,7 +11870,7 @@ BEGIN
         )::text;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                WHERE nullif(l->>'job_card_id', '') IS NOT NULL
                  AND NOT EXISTS (
                      SELECT 1 FROM public.job_cards jc
@@ -11619,7 +11902,7 @@ BEGIN
     SELECT billed_to INTO v_was_billed FROM public.batch_services WHERE id = p_batch_id;
 
     SELECT l->>'vehicle_number', v.company INTO v_vehicle, v_owner
-    FROM   jsonb_array_elements(p_lines) l
+    FROM   jsonb_array_elements(v_rows) l
     JOIN   public.vehicles v ON v.registration_number = l->>'vehicle_number'
     LEFT JOIN public.batch_service_vehicles s
            ON s.batch_service_id = p_batch_id
@@ -11641,7 +11924,7 @@ BEGIN
 
     v_approved := (p_invoice->>'approved_amount')::numeric;
     SELECT sum((l->>'rate')::numeric * (l->>'quantity')::integer) INTO v_lines_sum
-    FROM   jsonb_array_elements(p_lines) l;
+    FROM   jsonb_array_elements(v_rows) l;
 
     IF v_lines_sum IS DISTINCT FROM v_approved THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -11659,7 +11942,7 @@ BEGIN
             )::text;
         END IF;
 
-        IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l WHERE nullif(l->>'id', '') IS NOT NULL) THEN
+        IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l WHERE nullif(l->>'id', '') IS NOT NULL) THEN
             RAISE EXCEPTION '%', json_build_object(
                 'error_code',    'LINE_NOT_FOUND',
                 'error_message', 'A new multi-vehicle invoice cannot carry saved lines.'
@@ -11670,19 +11953,22 @@ BEGIN
         VALUES ((p_batch->>'supplier_id')::uuid, btrim(p_batch->>'invoice_url'), v_billed_to, v_time)
         RETURNING id INTO v_batch_id;
 
+        -- Invoice Value = Approved; the GST breakdown is worked out from the lines
+        -- (guard_invoice_gst_breakdown).
         INSERT INTO public.outsource_invoices
             (batch_service_id, date_of_activity, invoice_no, paid_by, invoice_value,
-             approved_amount, advance_amount, maintenance_payment_status, gst_breakdown, created_by)
+             approved_amount, advance_amount, maintenance_payment_status,
+             invoice_lines, round_off, bill_amount, created_by)
         VALUES (
             v_batch_id,
             (p_invoice->>'date_of_activity')::date,
             btrim(p_invoice->>'invoice_no'),
             p_invoice->>'paid_by',
-            (p_invoice->>'invoice_value')::numeric,
+            v_approved,
             v_approved,
             (p_invoice->>'advance_amount')::numeric,
             p_invoice->>'maintenance_payment_status',
-            nullif(p_invoice->'gst_breakdown', 'null'::jsonb),
+            v_bill, v_round, v_bill_amt,
             auth.uid()
         );
     ELSE
@@ -11728,7 +12014,7 @@ BEGIN
             )::text;
         END IF;
 
-        IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_lines) l
+        IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                    WHERE nullif(l->>'id', '') IS NOT NULL
                      AND NOT EXISTS (
                          SELECT 1 FROM public.batch_service_vehicles v
@@ -11756,17 +12042,19 @@ BEGIN
         SET    date_of_activity           = (p_invoice->>'date_of_activity')::date,
                invoice_no                 = btrim(p_invoice->>'invoice_no'),
                paid_by                    = p_invoice->>'paid_by',
-               invoice_value              = (p_invoice->>'invoice_value')::numeric,
+               invoice_value              = v_approved,
                approved_amount            = v_approved,
                advance_amount             = (p_invoice->>'advance_amount')::numeric,
                maintenance_payment_status = p_invoice->>'maintenance_payment_status',
-               gst_breakdown              = nullif(p_invoice->'gst_breakdown', 'null'::jsonb)
+               invoice_lines              = v_bill,
+               round_off                  = v_round,
+               bill_amount                = v_bill_amt
         WHERE  id = v_invoice_id;
 
         DELETE FROM public.batch_service_vehicles
         WHERE  batch_service_id = v_batch_id
           AND  id NOT IN (
-                   SELECT (l->>'id')::uuid FROM jsonb_array_elements(p_lines) l
+                   SELECT (l->>'id')::uuid FROM jsonb_array_elements(v_rows) l
                    WHERE  nullif(l->>'id', '') IS NOT NULL
                );
 
@@ -11789,16 +12077,18 @@ BEGIN
                                                      AND jc.source_batch_service_id = v_batch_id)
                                       THEN v.job_card_id
                                       ELSE nullif(l->>'job_card_id', '')::uuid END
-        FROM   jsonb_array_elements(p_lines) l
+        FROM   jsonb_array_elements(v_rows) l
         WHERE  v.batch_service_id = v_batch_id
           AND  nullif(l->>'id', '') IS NOT NULL
           AND  v.id = (l->>'id')::uuid;
     END IF;
 
+    -- A new vehicle line keeps the key the form gave it, which its bill lines name.
     INSERT INTO public.batch_service_vehicles
-        (batch_service_id, vehicle_number, site, work_type, work_type_other, rate, quantity, amount, job_card_id,
+        (id, batch_service_id, vehicle_number, site, work_type, work_type_other, rate, quantity, amount, job_card_id,
          odometer, issue_category, location_id)
-    SELECT v_batch_id,
+    SELECT (l->>'key')::uuid,
+           v_batch_id,
            l->>'vehicle_number',
            btrim(l->>'site'),
            l->>'work_type',
@@ -11813,7 +12103,7 @@ BEGIN
            nullif(l->>'odometer', '')::integer,
            CASE WHEN l->>'work_type' = 'Other' THEN nullif(l->>'issue_category', '')::public.issue_category END,
            nullif(l->>'location_id', '')::uuid
-    FROM   jsonb_array_elements(p_lines) l
+    FROM   jsonb_array_elements(v_rows) l
     WHERE  nullif(l->>'id', '') IS NULL;
 
     -- MAIN-223: the tickets, job cards and issues for every line the exec left unlinked.
@@ -28350,6 +28640,15 @@ GRANT ALL ON FUNCTION public.batch_activity_at(p_batch_id uuid) TO service_role;
 
 
 --
+-- Name: FUNCTION batch_bill_lines_problem(p_bill jsonb, p_rows jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) TO anon;
+GRANT ALL ON FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION batch_line_category(p_work_type text, p_chosen public.issue_category); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -28374,6 +28673,15 @@ GRANT ALL ON FUNCTION public.batch_line_issue_text(p_work_type text, p_other tex
 GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO anon;
 GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO authenticated;
 GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) TO anon;
+GRANT ALL ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) TO service_role;
 
 
 --
@@ -29167,6 +29475,15 @@ GRANT ALL ON FUNCTION public.invoice_accept_tds_problem(p_invoice public.outsour
 GRANT ALL ON FUNCTION public.invoice_advance_tds_problem(p_invoice public.outsource_invoices) TO anon;
 GRANT ALL ON FUNCTION public.invoice_advance_tds_problem(p_invoice public.outsource_invoices) TO authenticated;
 GRANT ALL ON FUNCTION public.invoice_advance_tds_problem(p_invoice public.outsource_invoices) TO service_role;
+
+
+--
+-- Name: FUNCTION invoice_bill_problem(p_lines jsonb, p_round_off numeric, p_bill_amount numeric, p_invoice_value numeric, p_approved numeric); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.invoice_bill_problem(p_lines jsonb, p_round_off numeric, p_bill_amount numeric, p_invoice_value numeric, p_approved numeric) TO anon;
+GRANT ALL ON FUNCTION public.invoice_bill_problem(p_lines jsonb, p_round_off numeric, p_bill_amount numeric, p_invoice_value numeric, p_approved numeric) TO authenticated;
+GRANT ALL ON FUNCTION public.invoice_bill_problem(p_lines jsonb, p_round_off numeric, p_bill_amount numeric, p_invoice_value numeric, p_approved numeric) TO service_role;
 
 
 --

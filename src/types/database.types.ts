@@ -972,6 +972,7 @@ export type Database = {
           advance_amount: number | null
           approved_amount: number | null
           batch_service_id: string | null
+          bill_amount: number | null
           company: string
           created_at: string
           created_by: string | null
@@ -1011,6 +1012,7 @@ export type Database = {
           advance_amount?: number | null
           approved_amount?: number | null
           batch_service_id?: string | null
+          bill_amount?: number | null
           company?: string
           created_at?: string
           created_by?: string | null
@@ -1041,6 +1043,7 @@ export type Database = {
           advance_amount?: number | null
           approved_amount?: number | null
           batch_service_id?: string | null
+          bill_amount?: number | null
           company?: string
           created_at?: string
           created_by?: string | null
@@ -4099,6 +4102,10 @@ export type Database = {
         Returns: undefined
       }
       batch_activity_at: { Args: { p_batch_id: string }; Returns: string }
+      batch_bill_lines_problem: {
+        Args: { p_bill: Json; p_rows: Json }
+        Returns: string
+      }
       batch_line_category: {
         Args: {
           p_chosen: Database["public"]["Enums"]["issue_category"]
@@ -4113,6 +4120,10 @@ export type Database = {
       batch_rated_message: {
         Args: { p_action: string; p_issue_ids: string[] }
         Returns: string
+      }
+      batch_vehicle_shares: {
+        Args: { p_bill: Json; p_keys: string[]; p_round_off: number }
+        Returns: Json
       }
       can_read_outsource_invoice: {
         Args: { p_batch_service_id: string; p_job_card_id: string }
@@ -4428,6 +4439,16 @@ export type Database = {
             Database["public"]["Tables"]["outsource_invoices"]["Row"],
             Database["public"]["Tables"]["outsource_invoices"]["ComputedFields"]
           >
+        }
+        Returns: string
+      }
+      invoice_bill_problem: {
+        Args: {
+          p_approved: number
+          p_bill_amount: number
+          p_invoice_value: number
+          p_lines: Json
+          p_round_off: number
         }
         Returns: string
       }
