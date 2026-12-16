@@ -5225,6 +5225,39 @@ $$;
 ALTER FUNCTION public.get_tds_statement(p_company text) OWNER TO postgres;
 
 --
+-- Name: get_ticket_creator_emails(uuid[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_ticket_creator_emails(p_user_ids uuid[]) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+    IF NOT (public.is_maintenance_exec() OR public.is_finance()) THEN
+        RAISE EXCEPTION 'Only maintenance, super admin and finance can export tickets.'
+            USING HINT = 'EXPORT_NOT_ALLOWED', ERRCODE = '42501';
+    END IF;
+
+    RETURN coalesce((
+        SELECT jsonb_object_agg(u.id, u.email)
+        FROM   public.users u
+        WHERE  u.id = ANY (p_user_ids)
+          AND  EXISTS (SELECT 1 FROM public.tickets t WHERE t.created_by_user_id = u.id)
+    ), '{}'::jsonb);
+END;
+$$;
+
+
+ALTER FUNCTION public.get_ticket_creator_emails(p_user_ids uuid[]) OWNER TO postgres;
+
+--
+-- Name: FUNCTION get_ticket_creator_emails(p_user_ids uuid[]); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.get_ticket_creator_emails(p_user_ids uuid[]) IS 'MAIN-224: ticket creators'' emails for the Tickets export (exec, super_admin, finance; only people who raised a ticket).';
+
+
+--
 -- Name: get_ticket_history(uuid); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -28767,6 +28800,15 @@ GRANT ALL ON FUNCTION public.get_tds_payment_choices(p_company text) TO service_
 REVOKE ALL ON FUNCTION public.get_tds_statement(p_company text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.get_tds_statement(p_company text) TO authenticated;
 GRANT ALL ON FUNCTION public.get_tds_statement(p_company text) TO service_role;
+
+
+--
+-- Name: FUNCTION get_ticket_creator_emails(p_user_ids uuid[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.get_ticket_creator_emails(p_user_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_ticket_creator_emails(p_user_ids uuid[]) TO authenticated;
+GRANT ALL ON FUNCTION public.get_ticket_creator_emails(p_user_ids uuid[]) TO service_role;
 
 
 --
