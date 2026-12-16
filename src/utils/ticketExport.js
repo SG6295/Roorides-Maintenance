@@ -64,7 +64,7 @@ export function buildTicketWorksheet(rows) {
  * Download `tickets` — the list exactly as the Tickets page shows it — as an .xlsx file.
  *
  * The rows are the page's own filtered list rather than a second query, so the file
- * cannot disagree with the screen. Only the creators' emails are fetched, one lookup
+ * cannot disagree with the screen. Only the creators' emails are fetched, one call
  * for the handful of distinct creators.
  *
  * @param {object[]} tickets
@@ -73,14 +73,13 @@ export function buildTicketWorksheet(rows) {
 export async function exportTicketsToExcel(tickets, dateRange) {
     const creatorIds = [...new Set(tickets.map(t => t.created_by_user_id).filter(Boolean))]
 
+    // Through get_ticket_creator_emails (MAIN-224): finance can't read supervisors' and
+    // execs' users rows, so a direct read left its file's emails blank.
     let emailByUserId = {}
     if (creatorIds.length > 0) {
-        const { data, error } = await supabase
-            .from('users')
-            .select('id, email')
-            .in('id', creatorIds)
+        const { data, error } = await supabase.rpc('get_ticket_creator_emails', { p_user_ids: creatorIds })
         if (error) throw error
-        emailByUserId = Object.fromEntries((data || []).map(u => [u.id, u.email]))
+        emailByUserId = data || {}
     }
 
     const ws = buildTicketWorksheet(buildTicketExportRows(tickets, emailByUserId))

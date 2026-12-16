@@ -12,6 +12,9 @@ import SLAStatusBadge from '../components/shared/SLAStatusBadge'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import DataTable, { ActiveFilters, AnalyticsOrigin, ColumnsButton, ListSearch } from '../components/shared/table/DataTable'
 import { SOURCE_COLUMN } from '../components/shared/sourceColumn'
+import ListExportButton from '../components/shared/table/ListExportButton'
+import { buildIssueExportRows, ISSUE_DATE_COLUMNS } from '../utils/issueExport'
+import { downloadListWorkbook, exportFileName } from '../utils/listExport'
 import { ISSUE_JOB_CARD_TYPE_LABELS as JOB_CARD_TYPE_LABELS } from '../utils/analyticsDrill'
 
 const RPC = 'get_issue_list'
@@ -135,11 +138,25 @@ export default function Issues() {
             <Navigation breadcrumbs={[{ label: 'Issues' }]} />
 
             <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-4">
-                <div>
-                    <h1 className="text-2xl font-bold text-gray-900">Issues Registry</h1>
-                    <p className="text-sm text-gray-600 mt-1">
-                        {isLoading ? 'Loading…' : `${total.toLocaleString('en-IN')} issue${total !== 1 ? 's' : ''} found`}
-                    </p>
+                <div className="flex justify-between items-center gap-3">
+                    <div className="min-w-0">
+                        <h1 className="text-2xl font-bold text-gray-900">Issues Registry</h1>
+                        <p className="text-sm text-gray-600 mt-1">
+                            {isLoading ? 'Loading…' : `${total.toLocaleString('en-IN')} issue${total !== 1 ? 's' : ''} found`}
+                        </p>
+                    </div>
+                    {/* MAIN-224: every matching issue, every column of the list. */}
+                    <ListExportButton
+                        rpc={RPC}
+                        state={list.state}
+                        total={total}
+                        loading={isLoading || isPlaceholderData}
+                        onExport={all => downloadListWorkbook(buildIssueExportRows(all), {
+                            sheetName: 'Issues',
+                            fileName: exportFileName('issues', list.state),
+                            dateColumns: ISSUE_DATE_COLUMNS,
+                        })}
+                    />
                 </div>
 
                 <div className="flex flex-wrap gap-2 items-center">
