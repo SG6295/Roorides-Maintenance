@@ -21,7 +21,9 @@ export function workTypeLabel(line) {
  */
 export function workTypeSummary(lines) {
     const counts = new Map()
-    for (const line of lines ?? []) {
+    // Lines saved since MAIN-235 have no type of work; they are left out, so an invoice of
+    // only such lines has no summary ('').
+    for (const line of (lines ?? []).filter(l => l.work_type)) {
         const label = workTypeLabel(line)
         counts.set(label, (counts.get(label) ?? 0) + 1)
     }

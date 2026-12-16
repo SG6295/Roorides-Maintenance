@@ -19,7 +19,7 @@ function readableError(error) {
 // Everything that shows a batch, its lines or its invoice.
 const BATCH_QUERY_KEYS = [
     ['batch_service'], ['vehicle_batch_services'], ['outsource_invoices'],
-    ['outsource_invoice_history'], ['job_card_batch_lines'], ['outsource_job_cards_for_vehicles'],
+    ['outsource_invoice_history'], ['job_card_batch_lines'],
     // Saving and cancelling raise and delete tickets, job cards and issues (MAIN-223).
     ['tickets'], ['ticket'], ['issues'], ['job_cards'], ['job_card'], ['feedback_pending'],
     ['vehicle_work_history'], ['maintenance_cost'],
@@ -29,7 +29,7 @@ const BATCH_QUERY_KEYS = [
 // card the line is on — one the exec picked, or the one the invoice raised (MAIN-223,
 // source_batch_service_id set).
 const LINE_COLUMNS = `id, vehicle_number, site, work_type, work_type_other, rate, quantity, amount, job_card_id,
-    odometer, issue_category, location_id,
+    odometer, issue_category, severity, location_id,
     linked_job_card:job_cards!job_card_id(job_card_number, status, vehicle_number, site, source_batch_service_id, source_batch_number)`
 
 /**
@@ -56,7 +56,7 @@ export function useBatchService(batchNumber) {
             // shows "Ticket 5264 · JC-4558 — Not yet rated".
             const { data: raised, error: raisedError } = await supabase
                 .from('issues')
-                .select('id, source_batch_line_id, rating, rated_by_name, ticket:tickets!inner(ticket_number, source_batch_service_id)')
+                .select('id, source_batch_line_id, category, severity, rating, rated_by_name, ticket:tickets!inner(ticket_number, source_batch_service_id)')
                 .eq('ticket.source_batch_service_id', data.id)
             if (raisedError) throw raisedError
             const raisedByLine = Object.fromEntries((raised ?? []).map(i => [i.source_batch_line_id, i]))
@@ -158,34 +158,6 @@ export function useVehicleBatchServices(vehicleNumber) {
             return data || []
         },
         enabled: !!vehicleNumber,
-    })
-}
-
-/**
- * The outsourced job cards a line may link to, for every vehicle on the form: open ones,
- * and ones completed in the last 60 days — a vendor's invoice usually arrives after the
- * job card is closed. Each comes with its issue descriptions, so the picker can search
- * them. A saved link older than that is added back by the form from the line itself.
- */
-export function useOutsourceJobCardsForVehicles(vehicleNumbers) {
-    const vehicles = [...new Set(vehicleNumbers)].sort()
-    return useQuery({
-        queryKey: ['outsource_job_cards_for_vehicles', vehicles],
-        queryFn: async () => {
-            const since = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString()
-            const { data, error } = await supabase
-                .from('job_cards')
-                .select('id, job_card_number, vehicle_number, status, created_at, completed_at, issues(description, category)')
-                .eq('type', 'Outsource')
-                // A card raised from a multi-vehicle invoice belongs to that invoice (MAIN-223).
-                .is('source_batch_service_id', null)
-                .in('vehicle_number', vehicles)
-                .or(`status.neq.Completed,completed_at.gte.${since}`)
-                .order('created_at', { ascending: false })
-            if (error) throw error
-            return data || []
-        },
-        enabled: vehicles.length > 0,
     })
 }
 

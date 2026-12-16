@@ -958,12 +958,12 @@ export default function JobCardDetail() {
                     </div>
                 )}
 
-                {/* ── Multi-vehicle invoices linked to this card (MAIN-112) ── */}
-                {isOutsource && (
+                {/* ── Multi-vehicle invoices linked to this card by hand (MAIN-112). A card the
+                     invoice raised says where it came from in its badge and note (MAIN-235). ── */}
+                {isOutsource && !raisedFromInvoice && (
                     <LinkedBatchInvoices
                         jobCardId={jobCard.id}
                         enabled={isExec || userProfile?.role === 'finance'}
-                        raised={raisedFromInvoice}
                     />
                 )}
 

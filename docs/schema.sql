@@ -2088,6 +2088,75 @@ $$;
 ALTER FUNCTION public.batch_activity_at(p_batch_id uuid) OWNER TO postgres;
 
 --
+-- Name: batch_bill_line_keys(jsonb, text[]); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_bill_line_keys(p_line jsonb, p_keys text[]) RETURNS text[]
+    LANGUAGE sql IMMUTABLE
+    AS $$
+    SELECT CASE WHEN coalesce(p_line->>'all_vehicles', 'false') = 'true' THEN p_keys
+                WHEN jsonb_typeof(p_line->'vehicles') = 'array'
+                    THEN ARRAY(SELECT jsonb_array_elements_text(p_line->'vehicles'))
+                ELSE '{}'::text[] END;
+$$;
+
+
+ALTER FUNCTION public.batch_bill_line_keys(p_line jsonb, p_keys text[]) OWNER TO postgres;
+
+--
+-- Name: batch_bill_line_name(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_bill_line_name(p_line jsonb) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT coalesce((SELECT public.part_label(p.id, p.name) FROM public.parts p
+                     WHERE p_line->>'type' = 'part' AND p.id::text = p_line->>'part_id'),
+                    btrim(p_line->>'description'));
+$$;
+
+
+ALTER FUNCTION public.batch_bill_line_name(p_line jsonb) OWNER TO postgres;
+
+--
+-- Name: batch_bill_line_unit(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_bill_line_unit(p_line jsonb) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT CASE p_line->>'type'
+               WHEN 'labour' THEN 'hrs'
+               WHEN 'other'  THEN 'nos'
+               ELSE coalesce((SELECT nullif(btrim(p.unit), '') FROM public.parts p
+                              WHERE p.id::text = p_line->>'part_id'), 'pcs')
+           END;
+$$;
+
+
+ALTER FUNCTION public.batch_bill_line_unit(p_line jsonb) OWNER TO postgres;
+
+--
+-- Name: batch_bill_line_whole(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_bill_line_whole(p_line jsonb) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT CASE p_line->>'type'
+               WHEN 'labour' THEN false
+               WHEN 'other'  THEN true
+               ELSE public.unit_counted_whole(public.batch_bill_line_unit(p_line))
+           END;
+$$;
+
+
+ALTER FUNCTION public.batch_bill_line_whole(p_line jsonb) OWNER TO postgres;
+
+--
 -- Name: batch_bill_lines_problem(jsonb, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -2096,16 +2165,26 @@ CREATE FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) RETU
     SET search_path TO 'public'
     AS $_$
 DECLARE
-    v_keys   text[];
-    v_line   jsonb;
-    v_n      integer := 0;
-    v_named  text[];
-    v_seen   text[] := '{}';
-    v_part   record;
-    v_qty    numeric;
-    v_cnt    integer;
-    v_reg    text;
-    v_uuid   constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+    v_keys    text[];
+    v_line    jsonb;
+    v_n       integer := 0;
+    v_named   text[];
+    v_seen    text[] := '{}';
+    v_reg     text;
+    v_key     text;
+    v_name    text;
+    v_unit    text;
+    v_whole   boolean;
+    v_qty     numeric;
+    v_q       text;
+    v_sum     numeric;
+    v_amt     text;
+    v_typed   numeric;
+    v_ntyped  integer;
+    v_printed numeric;
+    v_uuid    constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+    v_qty_fmt constant text := '^[0-9]{1,7}(\.[0-9]{1,3})?$';
+    v_money   constant text := '^[0-9]{1,10}(\.[0-9]{1,2})?$';
 BEGIN
     SELECT array_agg(coalesce(nullif(r->>'id', ''), r->>'key') ORDER BY o) INTO v_keys
     FROM   jsonb_array_elements(p_rows) WITH ORDINALITY AS t(r, o);
@@ -2114,43 +2193,84 @@ BEGIN
     END IF;
 
     IF p_bill IS NULL OR jsonb_typeof(p_bill) <> 'array' OR jsonb_array_length(p_bill) = 0 THEN
-        RETURN 'Add the bill lines.';
+        RETURN 'Add the bill items.';
     END IF;
 
     FOR v_line IN SELECT * FROM jsonb_array_elements(p_bill) LOOP
-        v_n := v_n + 1;
-        IF coalesce(v_line->>'all_vehicles', 'false') = 'true' THEN
-            v_named := v_keys;
-        ELSIF jsonb_typeof(v_line->'vehicles') = 'array' THEN
-            SELECT array_agg(x) INTO v_named FROM jsonb_array_elements_text(v_line->'vehicles') x;
-        ELSE
-            v_named := NULL;
-        END IF;
+        v_n     := v_n + 1;
+        v_named := public.batch_bill_line_keys(v_line, v_keys);
+        v_name  := public.batch_bill_line_name(v_line);
 
         IF coalesce(cardinality(v_named), 0) = 0 THEN
-            RETURN format('Line %s: pick the vehicles this line is for.', v_n);
+            RETURN format('No vehicle is on %s yet. Add one in Quick create job cards, or remove it.', v_name);
         END IF;
         IF EXISTS (SELECT 1 FROM unnest(v_named) x WHERE x <> ALL (v_keys)) THEN
-            RETURN format('Line %s: pick the vehicles this line is for — one of them was removed.', v_n);
+            RETURN format('%s names a vehicle that was removed. Reload the page and try again.', v_name);
         END IF;
         IF (SELECT count(*) <> count(DISTINCT x) FROM unnest(v_named) x) THEN
-            RETURN format('Line %s names a vehicle twice.', v_n);
+            RETURN format('%s names a vehicle twice.', v_name);
         END IF;
         IF (v_line->>'issue_id') IS NOT NULL THEN
-            RETURN format('Line %s: a multi-vehicle invoice line has no work item.', v_n);
+            RETURN format('%s: a multi-vehicle invoice line has no work item.', v_name);
         END IF;
         v_seen := v_seen || v_named;
 
-        v_cnt := cardinality(v_named);
-        IF v_line->>'type' = 'part' AND v_cnt > 1
-           AND coalesce(v_line->>'part_id', '') ~ v_uuid
-           AND coalesce(v_line->>'quantity', '') ~ '^[0-9]{1,7}(\.[0-9]{1,3})?$' THEN
-            SELECT p.id, p.name, p.unit INTO v_part FROM public.parts p WHERE p.id = (v_line->>'part_id')::uuid;
-            v_qty := (v_line->>'quantity')::numeric;
-            IF FOUND AND public.unit_counted_whole(v_part.unit) AND mod(v_qty, v_cnt) <> 0 THEN
-                RETURN format('%s is counted in %s, so %s can''t be shared between %s vehicles. Enter one line per vehicle, or pick vehicles it shares evenly between.',
-                              public.part_label(v_part.id, v_part.name), coalesce(v_part.unit, 'pcs'),
-                              trim_scale(v_qty), v_cnt);
+        -- Each vehicle's quantity: present, above 0, in the line's unit, adding up to its Qty.
+        v_unit  := public.batch_bill_line_unit(v_line);
+        v_whole := public.batch_bill_line_whole(v_line);
+        IF jsonb_typeof(v_line->'vehicle_qty') IS DISTINCT FROM 'object' THEN
+            RETURN format('Enter each vehicle''s quantity of %s.', v_name);
+        END IF;
+        v_sum := 0;
+        FOREACH v_key IN ARRAY v_named LOOP
+            SELECT r->>'vehicle_number' INTO v_reg FROM jsonb_array_elements(p_rows) r
+            WHERE  coalesce(nullif(r->>'id', ''), r->>'key') = v_key;
+            v_q := v_line->'vehicle_qty'->>v_key;
+            IF coalesce(v_q, '') !~ v_qty_fmt OR v_q::numeric <= 0 THEN
+                RETURN format('Enter %s''s quantity of %s, or take it out of that bill item.', v_reg, v_name);
+            END IF;
+            IF v_whole AND mod(v_q::numeric, 1) <> 0 THEN
+                RETURN format('%s is counted in %s, so %s''s quantity must be a whole number.', v_name, v_unit, v_reg);
+            END IF;
+            IF v_line->>'type' = 'labour' AND mod(v_q::numeric * 100, 1) <> 0 THEN
+                RETURN format('%s''s hours of %s can have at most 2 decimals.', v_reg, v_name);
+            END IF;
+            v_sum := v_sum + v_q::numeric;
+        END LOOP;
+        IF EXISTS (SELECT 1 FROM jsonb_object_keys(v_line->'vehicle_qty') k WHERE k <> ALL (v_named)) THEN
+            RETURN format('%s has a quantity for a vehicle that is not on it. Reload the page and try again.', v_name);
+        END IF;
+        v_qty := (v_line->>'quantity')::numeric;   -- invoice_lines_problem checked its format
+        IF v_sum <> v_qty THEN
+            RETURN format('The vehicles'' quantities of %s add up to %s %s, not %s %s.',
+                          v_name, trim_scale(v_sum), v_unit, trim_scale(v_qty), v_unit);
+        END IF;
+
+        -- Vehicle amounts typed by hand (before GST, as printed).
+        IF v_line ? 'vehicle_amount' AND jsonb_typeof(v_line->'vehicle_amount') <> 'null' THEN
+            IF jsonb_typeof(v_line->'vehicle_amount') <> 'object' THEN
+                RETURN format('%s: a typed vehicle amount is not an amount.', v_name);
+            END IF;
+            v_typed  := 0;
+            v_ntyped := 0;
+            FOR v_key, v_amt IN SELECT key, value FROM jsonb_each_text(v_line->'vehicle_amount') LOOP
+                IF NOT v_key = ANY (v_named) THEN
+                    RETURN format('%s has an amount for a vehicle that is not on it. Reload the page and try again.', v_name);
+                END IF;
+                IF coalesce(v_amt, '') !~ v_money THEN
+                    RETURN format('%s: a typed vehicle amount is not an amount.', v_name);
+                END IF;
+                v_typed  := v_typed + v_amt::numeric;
+                v_ntyped := v_ntyped + 1;
+            END LOOP;
+            v_printed := (v_line->>'before_gst')::numeric + coalesce((v_line->>'agreed')::numeric, 0);
+            IF v_typed > v_printed THEN
+                RETURN format('Typed vehicle amounts for %s are more than the line amount (%s).',
+                              v_name, public.ledger_rupees(v_printed));
+            END IF;
+            IF v_ntyped = cardinality(v_named) AND v_typed <> v_printed THEN
+                RETURN format('The vehicles'' amounts for %s add up to %s, not the line''s %s.',
+                              v_name, public.ledger_rupees(v_typed), public.ledger_rupees(v_printed));
             END IF;
         END IF;
     END LOOP;
@@ -2160,7 +2280,7 @@ BEGIN
     WHERE  coalesce(nullif(r->>'id', ''), r->>'key') <> ALL (v_seen)
     LIMIT  1;
     IF v_reg IS NOT NULL THEN
-        RETURN format('%s is on no bill line. Pick it on a bill line, or remove it.', v_reg);
+        RETURN format('%s is on no bill item. Add it to one, or remove it.', v_reg);
     END IF;
 
     RETURN NULL;
@@ -2174,7 +2294,7 @@ ALTER FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) OWNER
 -- Name: FUNCTION batch_bill_lines_problem(p_bill jsonb, p_rows jsonb); Type: COMMENT; Schema: public; Owner: postgres
 --
 
-COMMENT ON FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) IS 'MAIN-234: why a multi-vehicle invoice''s bill lines don''t fit its vehicle lines (no vehicles, a removed vehicle, a part counted in whole numbers shared unevenly, a vehicle on no line), or NULL. Mirrored by batchLinesProblem in src/utils/batchShares.js.';
+COMMENT ON FUNCTION public.batch_bill_lines_problem(p_bill jsonb, p_rows jsonb) IS 'MAIN-234, MAIN-235: why a multi-vehicle invoice''s bill lines don''t fit its vehicles (no vehicle, a removed vehicle, a missing, fractional or mis-adding quantity, typed amounts over the line, a vehicle on no line), or NULL. Mirrored by batchLinesProblem in src/utils/batchShares.js.';
 
 
 --
@@ -2237,42 +2357,184 @@ $$;
 
 ALTER FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) OWNER TO postgres;
 
+SET default_tablespace = '';
+
+SET default_table_access_method = heap;
+
+--
+-- Name: batch_service_vehicles; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.batch_service_vehicles (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    batch_service_id uuid NOT NULL,
+    vehicle_number text NOT NULL,
+    amount numeric(12,2) NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    site text,
+    work_type text,
+    work_type_other text,
+    rate numeric(12,2),
+    quantity integer,
+    job_card_id uuid,
+    odometer integer,
+    issue_category public.issue_category,
+    location_id uuid,
+    severity public.issue_severity,
+    CONSTRAINT batch_service_vehicles_amount_check CHECK ((amount > (0)::numeric)),
+    CONSTRAINT batch_service_vehicles_amount_rate_check CHECK (((rate IS NULL) OR (quantity IS NULL) OR (amount = (rate * (quantity)::numeric)))),
+    CONSTRAINT batch_service_vehicles_odometer_check CHECK (((odometer IS NULL) OR (odometer >= 0))),
+    CONSTRAINT batch_service_vehicles_quantity_check CHECK ((quantity >= 1)),
+    CONSTRAINT batch_service_vehicles_rate_check CHECK ((rate > (0)::numeric)),
+    CONSTRAINT batch_service_vehicles_site_check CHECK ((btrim(site) <> ''::text)),
+    CONSTRAINT batch_service_vehicles_work_type_check CHECK ((work_type = ANY (ARRAY['Greasing'::text, 'Puncture'::text, 'Air filling'::text, 'Washing'::text, 'Other'::text]))),
+    CONSTRAINT batch_service_vehicles_work_type_other_check CHECK (((work_type_other IS NULL) OR ((work_type = 'Other'::text) AND (btrim(work_type_other) <> ''::text))))
+);
+
+
+ALTER TABLE public.batch_service_vehicles OWNER TO postgres;
+
+--
+-- Name: COLUMN batch_service_vehicles.issue_category; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.batch_service_vehicles.issue_category IS 'MAIN-223: the category for Other work; MAIN-235: the Category of the work item raised for this vehicle.';
+
+
+--
+-- Name: COLUMN batch_service_vehicles.severity; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.batch_service_vehicles.severity IS 'MAIN-235: the Severity of the work item raised for this vehicle. NULL on lines from before (raised as Minor).';
+
+
+--
+-- Name: batch_row_category(public.batch_service_vehicles); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_row_category(p_row public.batch_service_vehicles) RETURNS public.issue_category
+    LANGUAGE sql IMMUTABLE
+    AS $$
+    SELECT CASE WHEN p_row.work_type IS NOT NULL
+                THEN public.batch_line_category(p_row.work_type, p_row.issue_category)
+                ELSE p_row.issue_category END;
+$$;
+
+
+ALTER FUNCTION public.batch_row_category(p_row public.batch_service_vehicles) OWNER TO postgres;
+
+--
+-- Name: batch_row_issue_text(public.batch_service_vehicles, jsonb, integer); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT CASE
+        WHEN p_row.work_type IS NOT NULL
+            THEN public.batch_line_issue_text(p_row.work_type, p_row.work_type_other, p_number)
+        ELSE coalesce((
+            SELECT string_agg(btrim(l->>'description'), ', ' ORDER BY o)
+            FROM   jsonb_array_elements(coalesce(p_bill, '[]'::jsonb)) WITH ORDINALITY AS t(l, o)
+            WHERE  coalesce(l->>'all_vehicles', 'false') = 'true'
+               OR  (jsonb_typeof(l->'vehicles') = 'array' AND l->'vehicles' ? p_row.id::text)
+        ), 'Work') || ' (MVI-' || p_number || ')'
+    END;
+$$;
+
+
+ALTER FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) OWNER TO postgres;
+
 --
 -- Name: batch_vehicle_shares(jsonb, numeric, text[]); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
 CREATE FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) RETURNS jsonb
-    LANGUAGE sql IMMUTABLE
+    LANGUAGE plpgsql STABLE
     SET search_path TO 'public'
     AS $$
-    WITH k AS (
-        SELECT key, ord FROM unnest(p_keys) WITH ORDINALITY AS u(key, ord)
-    ), lines AS (
-        SELECT round((l->>'total')::numeric * 100)::bigint AS paise,
-               CASE WHEN coalesce(l->>'all_vehicles', 'false') = 'true' THEN p_keys
-                    ELSE ARRAY(SELECT jsonb_array_elements_text(l->'vehicles')) END AS named
-        FROM   jsonb_array_elements(p_bill) l
-    ), parts AS (
-        SELECT x.key, floor(lines.paise * 10000::numeric / cardinality(lines.named)) AS micro
-        FROM   lines CROSS JOIN LATERAL unnest(lines.named) AS x(key)
-        WHERE  cardinality(lines.named) > 0
-        UNION ALL
-        SELECT k.key, floor(round(coalesce(p_round_off, 0) * 100) * 10000::numeric / cardinality(p_keys))
-        FROM   k
-    ), s AS (
-        SELECT k.key, k.ord, floor((coalesce(sum(parts.micro), 0) + 5000) / 10000)::bigint AS a
-        FROM   k LEFT JOIN parts ON parts.key = k.key
-        GROUP  BY k.key, k.ord
-    ), tot AS (
-        SELECT coalesce((SELECT sum(paise) FROM lines), 0)
-               + round(coalesce(p_round_off, 0) * 100)::bigint
-               - coalesce((SELECT sum(a) FROM s), 0) AS diff
-    )
-    SELECT coalesce(jsonb_object_agg(s.key,
-               ((s.a + CASE WHEN tot.diff > 0 AND s.ord <= tot.diff THEN 1
-                            WHEN tot.diff < 0 AND s.ord <= -tot.diff THEN -1
-                            ELSE 0 END) / 100.0)::numeric(14,2)), '{}'::jsonb)
-    FROM   s CROSS JOIN tot;
+DECLARE
+    v_micro   constant numeric := 10000;
+    v_acc     jsonb := '{}'::jsonb;
+    v_total   numeric := 0;
+    v_line    jsonb;
+    v_named   text[];
+    v_key     text;
+    v_paise   numeric;
+    v_printed numeric;
+    v_typed   numeric;
+    v_rest    numeric;
+    v_qsum    numeric;
+    v_share   numeric;
+    v_round   numeric := round(coalesce(p_round_off, 0) * 100);
+    v_amounts numeric[] := '{}';
+    v_sum     numeric := 0;
+    v_diff    numeric;
+    v_out     jsonb := '{}'::jsonb;
+    i         integer;
+BEGIN
+    FOREACH v_key IN ARRAY p_keys LOOP
+        v_acc := v_acc || jsonb_build_object(v_key, 0);
+    END LOOP;
+
+    FOR v_line IN SELECT * FROM jsonb_array_elements(p_bill) LOOP
+        v_named := ARRAY(SELECT k FROM unnest(public.batch_bill_line_keys(v_line, p_keys)) k
+                         WHERE k = ANY (p_keys));
+        CONTINUE WHEN cardinality(v_named) = 0;
+        v_paise   := round((v_line->>'total')::numeric * 100);
+        v_total   := v_total + v_paise;
+        v_printed := round(((v_line->>'before_gst')::numeric + coalesce((v_line->>'agreed')::numeric, 0)) * 100);
+
+        -- Typed amounts, in paise of the printed amount.
+        v_typed := 0;
+        FOREACH v_key IN ARRAY v_named LOOP
+            IF (v_line->'vehicle_amount'->>v_key) IS NOT NULL THEN
+                v_typed := v_typed + round((v_line->'vehicle_amount'->>v_key)::numeric * 100);
+            END IF;
+        END LOOP;
+        v_rest := v_printed - v_typed;
+        SELECT coalesce(sum(round((v_line->'vehicle_qty'->>k)::numeric * 1000)), 0) INTO v_qsum
+        FROM   unnest(v_named) k
+        WHERE  (v_line->'vehicle_amount'->>k) IS NULL;
+
+        FOREACH v_key IN ARRAY v_named LOOP
+            IF v_printed <= 0 THEN
+                v_share := div(v_paise * v_micro, cardinality(v_named));
+            ELSIF (v_line->'vehicle_amount'->>v_key) IS NOT NULL THEN
+                v_share := div(v_paise * v_micro * round((v_line->'vehicle_amount'->>v_key)::numeric * 100), v_printed);
+            ELSIF v_qsum > 0 THEN
+                v_share := div(v_paise * v_micro * v_rest * round((v_line->'vehicle_qty'->>v_key)::numeric * 1000),
+                               v_printed * v_qsum);
+            ELSE
+                v_share := 0;
+            END IF;
+            v_acc := jsonb_set(v_acc, ARRAY[v_key], to_jsonb((v_acc->>v_key)::numeric + v_share));
+        END LOOP;
+    END LOOP;
+
+    IF cardinality(p_keys) > 0 THEN
+        v_total := v_total + v_round;
+        FOREACH v_key IN ARRAY p_keys LOOP
+            v_acc := jsonb_set(v_acc, ARRAY[v_key],
+                               to_jsonb((v_acc->>v_key)::numeric + floor(v_round * v_micro / cardinality(p_keys))));
+        END LOOP;
+    END IF;
+
+    FOR i IN 1 .. coalesce(cardinality(p_keys), 0) LOOP
+        v_amounts := v_amounts || floor(((v_acc->>p_keys[i])::numeric + v_micro / 2) / v_micro);
+        v_sum := v_sum + v_amounts[i];
+    END LOOP;
+    v_diff := v_total - v_sum;
+
+    FOR i IN 1 .. coalesce(cardinality(p_keys), 0) LOOP
+        v_out := v_out || jsonb_build_object(p_keys[i],
+                   ((v_amounts[i] + CASE WHEN v_diff > 0 AND i <= v_diff THEN 1
+                                         WHEN v_diff < 0 AND i <= -v_diff THEN -1
+                                         ELSE 0 END) / 100.0)::numeric(14,2));
+    END LOOP;
+    RETURN v_out;
+END;
 $$;
 
 
@@ -2282,7 +2544,7 @@ ALTER FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_
 -- Name: FUNCTION batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]); Type: COMMENT; Schema: public; Owner: postgres
 --
 
-COMMENT ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) IS 'MAIN-234: { vehicle line key: Amount } for a multi-vehicle invoice''s bill lines and Round off. Mirrored by vehicleShares in src/utils/batchShares.js (tested to the paisa).';
+COMMENT ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) IS 'MAIN-234, MAIN-235: { vehicle line key: Amount } — typed amounts first, the rest by quantity, Round off evenly; p_keys in registration order. Mirrored by vehicleShares in src/utils/batchShares.js (tested to the paisa).';
 
 
 --
@@ -6813,10 +7075,6 @@ $$;
 
 ALTER FUNCTION public.has_labour_on_job_card(p_job_card_id uuid) OWNER TO postgres;
 
-SET default_tablespace = '';
-
-SET default_table_access_method = heap;
-
 --
 -- Name: outsource_invoices; Type: TABLE; Schema: public; Owner: postgres
 --
@@ -8265,7 +8523,7 @@ BEGIN
     ELSE
         v_fields := array['vehicle_number', 'site', 'work_type', 'work_type_other',
                           'rate', 'quantity', 'amount', 'job_card_id',
-                          'odometer', 'issue_category', 'location_id'];
+                          'odometer', 'issue_category', 'severity', 'location_id'];
         v_batch  := coalesce(NEW.batch_service_id, OLD.batch_service_id);
     END IF;
 
@@ -8300,7 +8558,7 @@ BEGIN
     v_logged := v_changed;
     IF TG_TABLE_NAME = 'batch_service_vehicles' THEN
         SELECT v_logged || array_agg(f) INTO v_logged
-        FROM   unnest(array['vehicle_number', 'work_type']) f
+        FROM   unnest(array['vehicle_number']) f
         WHERE  NOT f = any (v_changed);
     END IF;
 
@@ -8646,7 +8904,8 @@ CREATE FUNCTION public.outsource_invoice_snapshot(p_invoice_id uuid) RETURNS jso
                 SELECT coalesce(jsonb_agg(jsonb_build_object(
                            'id', v.id, 'vehicle_number', v.vehicle_number, 'site', v.site,
                            'work_type', v.work_type, 'work_type_other', v.work_type_other,
-                           'rate', v.rate, 'quantity', v.quantity, 'job_card_id', v.job_card_id)
+                           'rate', v.rate, 'quantity', v.quantity, 'job_card_id', v.job_card_id,
+                           'issue_category', v.issue_category, 'severity', v.severity, 'odometer', v.odometer)
                        ORDER BY v.id), '[]'::jsonb)
                 FROM   public.batch_service_vehicles v
                 WHERE  v.batch_service_id = bs.id)
@@ -9256,23 +9515,24 @@ DECLARE
     v_number   integer;
     v_date     date;
     -- MAIN-226: when the work was done — the Date and Time of Activity, Indian time.
-    -- An invoice saved before MAIN-226 has no time: its work is at 00:00 of the date.
     v_done_at  timestamptz;
     v_supplier uuid;
     v_remarks  text;
+    v_bill     jsonb;
     v_me       users%ROWTYPE;
     v_rated    uuid[];
     v_drop     uuid[] := '{}';
     r          record;
-    l          record;
+    -- A row of the vehicle lines, so batch_row_issue_text and batch_row_category take it.
+    l          batch_service_vehicles%ROWTYPE;
     v_ticket   uuid;
     v_card     uuid;
     v_location uuid;
 BEGIN
-    SELECT bs.batch_number, bs.supplier_id, oi.date_of_activity,
+    SELECT bs.batch_number, bs.supplier_id, oi.date_of_activity, oi.invoice_lines,
            format('Raised from multi-vehicle invoice MVI-%s · SUP-%s · %s',
                   bs.batch_number, s.supplier_number, s.entity_name)
-    INTO   v_number, v_supplier, v_date, v_remarks
+    INTO   v_number, v_supplier, v_date, v_bill, v_remarks
     FROM   batch_services bs
     LEFT   JOIN outsource_invoices oi ON oi.batch_service_id = bs.id
     LEFT   JOIN suppliers s ON s.id = bs.supplier_id
@@ -9286,7 +9546,8 @@ BEGIN
     -- The lock guards let this function through.
     PERFORM set_config('app.batch_raising', 'on', true);
 
-    -- (a) Each raised issue still matches its line, or goes. A rated one can't change.
+    -- (a) Each raised work item still matches its vehicle, or goes. A rated one keeps its
+    --     vehicle, site, Category, Severity and bill items (MAIN-235).
     v_rated := ARRAY(
         SELECT i.id
         FROM   issues i
@@ -9299,23 +9560,25 @@ BEGIN
                 OR (bsv.job_card_id IS NOT NULL AND lj.source_batch_service_id IS DISTINCT FROM p_batch_id)
                 OR bsv.vehicle_number <> t.vehicle_number
                 OR bsv.site <> t.site
-                OR i.description <> batch_line_issue_text(bsv.work_type, bsv.work_type_other, v_number)
-                OR i.category IS DISTINCT FROM batch_line_category(bsv.work_type, bsv.issue_category)));
+                OR i.description <> batch_row_issue_text(bsv, v_bill, v_number)
+                OR i.category IS DISTINCT FROM batch_row_category(bsv)
+                OR i.severity IS DISTINCT FROM coalesce(bsv.severity, 'Minor')));
     IF cardinality(v_rated) > 0 THEN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'BATCH_LINE_RATED',
-            'error_message', batch_rated_message(v_rated, 'change this line')
+            'error_message', batch_rated_message(v_rated, 'change this vehicle''s work')
         )::text;
     END IF;
 
     FOR r IN
-        SELECT i.id, i.description, i.category, i.completed_at, bsv.id AS line_id,
+        SELECT i.id, i.description, i.category, i.severity, i.completed_at, bsv.id AS line_id,
                (bsv.id IS NULL
                 OR (bsv.job_card_id IS NOT NULL AND lj.source_batch_service_id IS DISTINCT FROM p_batch_id)
                 OR bsv.vehicle_number <> t.vehicle_number
                 OR bsv.site <> t.site) AS gone,
-               batch_line_issue_text(bsv.work_type, bsv.work_type_other, v_number) AS want_text,
-               batch_line_category(bsv.work_type, bsv.issue_category)               AS want_cat
+               batch_row_issue_text(bsv, v_bill, v_number) AS want_text,
+               batch_row_category(bsv)                     AS want_cat,
+               coalesce(bsv.severity, 'Minor')             AS want_sev
         FROM   issues i
         JOIN   tickets t ON t.id = i.ticket_id
         LEFT   JOIN batch_service_vehicles bsv ON bsv.id = i.source_batch_line_id
@@ -9325,15 +9588,17 @@ BEGIN
         IF r.gone THEN
             v_drop := v_drop || r.id;          -- deleted after the new issues are in place
         ELSIF r.description <> r.want_text OR r.category IS DISTINCT FROM r.want_cat
+              OR r.severity IS DISTINCT FROM r.want_sev
               OR r.completed_at IS DISTINCT FROM v_done_at THEN
             UPDATE issues
             -- A rated work item follows the time too; its rating stays (MAIN-226).
-            SET    description = r.want_text, category = r.want_cat, completed_at = v_done_at
+            SET    description = r.want_text, category = r.want_cat, severity = r.want_sev,
+                   completed_at = v_done_at
             WHERE  id = r.id;
         END IF;
     END LOOP;
 
-    -- (b) Every raised line without an issue gets one, on its bus's open raised ticket.
+    -- (b) Every raised line without an issue gets one, on its vehicle's open raised ticket.
     FOR l IN
         SELECT bsv.*
         FROM   batch_service_vehicles bsv
@@ -9342,7 +9607,7 @@ BEGIN
           AND  (bsv.job_card_id IS NULL OR lj.source_batch_service_id = p_batch_id)
           AND  NOT EXISTS (SELECT 1 FROM issues i
                            WHERE i.source_batch_line_id = bsv.id AND NOT (i.id = ANY (v_drop)))
-        ORDER  BY bsv.created_at, bsv.id
+        ORDER  BY bsv.vehicle_number, bsv.created_at, bsv.id
     LOOP
         v_ticket := NULL;
         v_card   := NULL;
@@ -9384,12 +9649,12 @@ BEGIN
         INSERT INTO issues (ticket_id, job_card_id, description, category, severity, status,
                             completed_at, source_batch_line_id)
         VALUES (v_ticket, v_card,
-                batch_line_issue_text(l.work_type, l.work_type_other, v_number),
-                batch_line_category(l.work_type, l.issue_category),
-                'Minor', 'Done', v_done_at, l.id);
+                batch_row_issue_text(l, v_bill, v_number),
+                batch_row_category(l),
+                coalesce(l.severity, 'Minor'), 'Done', v_done_at, l.id);
     END LOOP;
 
-    -- (c) Issues whose line went, or moved to another bus or site.
+    -- (c) Issues whose line went, or moved to another vehicle or site.
     DELETE FROM issues WHERE id = ANY (v_drop);
 
     -- (d) Each raised line points at its issue's job card (written only when it differs,
@@ -11794,12 +12059,17 @@ BEGIN
             'error_message', v_problem
         )::text;
     END IF;
-    SELECT array_agg(coalesce(nullif(r->>'id', ''), r->>'key') ORDER BY o) INTO v_keys
-    FROM   jsonb_array_elements(p_lines) WITH ORDINALITY AS t(r, o);
+    -- MAIN-235: leftover paise go to the vehicles in registration order.
+    SELECT array_agg(coalesce(nullif(r->>'id', ''), r->>'key')
+                     ORDER BY r->>'vehicle_number' COLLATE "C", coalesce(nullif(r->>'id', ''), r->>'key') COLLATE "C") INTO v_keys
+    FROM   jsonb_array_elements(p_lines) r;
     v_shares := public.batch_vehicle_shares(v_bill, v_round, v_keys);
+    -- MAIN-235: a vehicle line has no type of work; its Category and Severity are its own.
     SELECT jsonb_agg(r || jsonb_build_object(
-                         'rate',     v_shares->>coalesce(nullif(r->>'id', ''), r->>'key'),
-                         'quantity', '1')
+                         'rate',            v_shares->>coalesce(nullif(r->>'id', ''), r->>'key'),
+                         'quantity',        '1',
+                         'work_type',       NULL,
+                         'work_type_other', NULL)
                      ORDER BY o)
     INTO   v_rows
     FROM   jsonb_array_elements(p_lines) WITH ORDINALITY AS t(r, o);
@@ -11812,44 +12082,52 @@ BEGIN
         )::text;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
-               -- CASE, because OR does not promise to test the format before the cast.
-               WHERE coalesce(l->>'work_type', '') NOT IN ('Greasing', 'Puncture', 'Air filling', 'Washing', 'Other')
-                  OR NOT CASE WHEN coalesce(l->>'rate', '') ~ '^[0-9]{1,10}(\.[0-9]{1,2})?$'
-                              THEN (l->>'rate')::numeric > 0 ELSE false END
-                  OR NOT CASE WHEN coalesce(l->>'quantity', '') ~ '^[0-9]{1,6}$'
-                              THEN (l->>'quantity')::integer >= 1 ELSE false END) THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'LINE_INCOMPLETE',
-            'error_message', 'Every vehicle needs a type of work, and an Amount above ₹0 from the bill lines.'
-        )::text;
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
-               WHERE l->>'work_type' = 'Other'
-                 AND nullif(btrim(l->>'work_type_other'), '') IS NULL) THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'OTHER_WORK_INCOMPLETE',
-            'error_message', 'A line of type Other needs a description of the work.'
-        )::text;
-    END IF;
-
-    -- MAIN-223: a line whose job card the app raises needs a category for Other work,
-    -- and the odometer, when given, is a whole number of km.
+    -- MAIN-235: each vehicle once per invoice.
     SELECT l->>'vehicle_number' INTO v_vehicle
     FROM   jsonb_array_elements(v_rows) l
-    LEFT   JOIN public.job_cards jc ON jc.id = nullif(l->>'job_card_id', '')::uuid
-    WHERE  l->>'work_type' = 'Other'
-      AND  (jc.id IS NULL OR (p_batch_id IS NOT NULL AND jc.source_batch_service_id = p_batch_id))
-      AND  coalesce(l->>'issue_category', '') NOT IN ('Mechanical', 'Electrical', 'Body', 'Tyre', 'GPS', 'Emission')
+    GROUP  BY l->>'vehicle_number'
+    HAVING count(*) > 1
     LIMIT  1;
     IF v_vehicle IS NOT NULL THEN
         RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'OTHER_CATEGORY_REQUIRED',
-            'error_message', format('Pick a category for the Other work on %s.', v_vehicle)
+            'error_code',    'DUPLICATE_VEHICLE',
+            'error_message', format('%s is on this invoice twice.', v_vehicle)
+        )::text;
+    END IF;
+
+    -- MAIN-235: every vehicle's work item needs a Category and a Severity.
+    SELECT l->>'vehicle_number' INTO v_vehicle
+    FROM   jsonb_array_elements(v_rows) l
+    WHERE  coalesce(l->>'issue_category', '') NOT IN ('Mechanical', 'Electrical', 'Body', 'Tyre', 'GPS', 'Emission')
+    LIMIT  1;
+    IF v_vehicle IS NOT NULL THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'CATEGORY_REQUIRED',
+            'error_message', format('Pick the Category for %s.', v_vehicle)
+        )::text;
+    END IF;
+
+    SELECT l->>'vehicle_number' INTO v_vehicle
+    FROM   jsonb_array_elements(v_rows) l
+    WHERE  coalesce(l->>'severity', '') NOT IN ('Minor', 'Major')
+    LIMIT  1;
+    IF v_vehicle IS NOT NULL THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'SEVERITY_REQUIRED',
+            'error_message', format('Pick a severity for %s.', v_vehicle)
         )::text;
     END IF;
     v_vehicle := NULL;
+
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
+               -- CASE, because OR does not promise to test the format before the cast.
+               WHERE NOT CASE WHEN coalesce(l->>'rate', '') ~ '^[0-9]{1,10}(\.[0-9]{1,2})?$'
+                              THEN (l->>'rate')::numeric > 0 ELSE false END) THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'LINE_INCOMPLETE',
+            'error_message', 'Every vehicle needs an Amount above ₹0 from the bill items.'
+        )::text;
+    END IF;
 
     IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                WHERE nullif(l->>'odometer', '') IS NOT NULL
@@ -11860,30 +12138,19 @@ BEGIN
         )::text;
     END IF;
 
-    IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
-               WHERE l->>'work_type' <> 'Other'
-               GROUP BY l->>'vehicle_number', l->>'work_type'
-               HAVING count(*) > 1) THEN
-        RAISE EXCEPTION '%', json_build_object(
-            'error_code',    'DUPLICATE_LINE',
-            'error_message', 'A vehicle appears twice with the same type of work.'
-        )::text;
-    END IF;
-
+    -- MAIN-235: a line carries only the job card this invoice raised for it; a job card
+    -- raised by hand can no longer be linked.
     IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_rows) l
                WHERE nullif(l->>'job_card_id', '') IS NOT NULL
                  AND NOT EXISTS (
                      SELECT 1 FROM public.job_cards jc
                      WHERE  jc.id = (l->>'job_card_id')::uuid
-                       AND  ((jc.vehicle_number = l->>'vehicle_number'
-                              AND jc.type = 'Outsource'
-                              AND jc.source_batch_service_id IS NULL)
-                             -- MAIN-223: a card this invoice raised follows its line.
-                             OR (p_batch_id IS NOT NULL AND jc.source_batch_service_id = p_batch_id))
+                       AND  p_batch_id IS NOT NULL
+                       AND  jc.source_batch_service_id = p_batch_id
                  )) THEN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'JOB_CARD_MISMATCH',
-            'error_message', 'A linked job card must be an outsourced job card of the same vehicle.'
+            'error_message', 'A job card raised by hand can''t be put on a multi-vehicle invoice. Each vehicle gets its own job card when the invoice is saved.'
         )::text;
     END IF;
 
@@ -12063,13 +12330,14 @@ BEGIN
         UPDATE public.batch_service_vehicles v
         SET    vehicle_number  = l->>'vehicle_number',
                site            = btrim(l->>'site'),
-               work_type       = l->>'work_type',
-               work_type_other = CASE WHEN l->>'work_type' = 'Other' THEN btrim(l->>'work_type_other') END,
+               work_type       = NULL,
+               work_type_other = NULL,
                rate            = (l->>'rate')::numeric,
                quantity        = (l->>'quantity')::integer,
                amount          = (l->>'rate')::numeric * (l->>'quantity')::integer,
                odometer        = nullif(l->>'odometer', '')::integer,
-               issue_category  = CASE WHEN l->>'work_type' = 'Other' THEN nullif(l->>'issue_category', '')::public.issue_category END,
+               issue_category  = (l->>'issue_category')::public.issue_category,
+               severity        = (l->>'severity')::public.issue_severity,
                location_id     = nullif(l->>'location_id', '')::uuid,
                -- A card this invoice raised is kept here and re-pointed by raise_batch_work.
                job_card_id     = CASE WHEN EXISTS (SELECT 1 FROM public.job_cards jc
@@ -12085,14 +12353,12 @@ BEGIN
 
     -- A new vehicle line keeps the key the form gave it, which its bill lines name.
     INSERT INTO public.batch_service_vehicles
-        (id, batch_service_id, vehicle_number, site, work_type, work_type_other, rate, quantity, amount, job_card_id,
-         odometer, issue_category, location_id)
+        (id, batch_service_id, vehicle_number, site, rate, quantity, amount, job_card_id,
+         odometer, issue_category, severity, location_id)
     SELECT (l->>'key')::uuid,
            v_batch_id,
            l->>'vehicle_number',
            btrim(l->>'site'),
-           l->>'work_type',
-           CASE WHEN l->>'work_type' = 'Other' THEN btrim(l->>'work_type_other') END,
            (l->>'rate')::numeric,
            (l->>'quantity')::integer,
            (l->>'rate')::numeric * (l->>'quantity')::integer,
@@ -12101,7 +12367,8 @@ BEGIN
                                AND jc.source_batch_service_id = v_batch_id)
                 THEN NULL ELSE nullif(l->>'job_card_id', '')::uuid END,
            nullif(l->>'odometer', '')::integer,
-           CASE WHEN l->>'work_type' = 'Other' THEN nullif(l->>'issue_category', '')::public.issue_category END,
+           (l->>'issue_category')::public.issue_category,
+           (l->>'severity')::public.issue_severity,
            nullif(l->>'location_id', '')::uuid
     FROM   jsonb_array_elements(v_rows) l
     WHERE  nullif(l->>'id', '') IS NULL;
@@ -19514,38 +19781,6 @@ CREATE TABLE public.audit_logs (
 
 
 ALTER TABLE public.audit_logs OWNER TO postgres;
-
---
--- Name: batch_service_vehicles; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.batch_service_vehicles (
-    id uuid DEFAULT gen_random_uuid() NOT NULL,
-    batch_service_id uuid NOT NULL,
-    vehicle_number text NOT NULL,
-    amount numeric(12,2) NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    site text,
-    work_type text,
-    work_type_other text,
-    rate numeric(12,2),
-    quantity integer,
-    job_card_id uuid,
-    odometer integer,
-    issue_category public.issue_category,
-    location_id uuid,
-    CONSTRAINT batch_service_vehicles_amount_check CHECK ((amount > (0)::numeric)),
-    CONSTRAINT batch_service_vehicles_amount_rate_check CHECK (((rate IS NULL) OR (quantity IS NULL) OR (amount = (rate * (quantity)::numeric)))),
-    CONSTRAINT batch_service_vehicles_odometer_check CHECK (((odometer IS NULL) OR (odometer >= 0))),
-    CONSTRAINT batch_service_vehicles_quantity_check CHECK ((quantity >= 1)),
-    CONSTRAINT batch_service_vehicles_rate_check CHECK ((rate > (0)::numeric)),
-    CONSTRAINT batch_service_vehicles_site_check CHECK ((btrim(site) <> ''::text)),
-    CONSTRAINT batch_service_vehicles_work_type_check CHECK ((work_type = ANY (ARRAY['Greasing'::text, 'Puncture'::text, 'Air filling'::text, 'Washing'::text, 'Other'::text]))),
-    CONSTRAINT batch_service_vehicles_work_type_other_check CHECK (((work_type_other IS NULL) OR ((work_type = 'Other'::text) AND (btrim(work_type_other) <> ''::text))))
-);
-
-
-ALTER TABLE public.batch_service_vehicles OWNER TO postgres;
 
 --
 -- Name: batch_services; Type: TABLE; Schema: public; Owner: postgres
@@ -28640,6 +28875,42 @@ GRANT ALL ON FUNCTION public.batch_activity_at(p_batch_id uuid) TO service_role;
 
 
 --
+-- Name: FUNCTION batch_bill_line_keys(p_line jsonb, p_keys text[]); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_bill_line_keys(p_line jsonb, p_keys text[]) TO anon;
+GRANT ALL ON FUNCTION public.batch_bill_line_keys(p_line jsonb, p_keys text[]) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_bill_line_keys(p_line jsonb, p_keys text[]) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_bill_line_name(p_line jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_bill_line_name(p_line jsonb) TO anon;
+GRANT ALL ON FUNCTION public.batch_bill_line_name(p_line jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_bill_line_name(p_line jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_bill_line_unit(p_line jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_bill_line_unit(p_line jsonb) TO anon;
+GRANT ALL ON FUNCTION public.batch_bill_line_unit(p_line jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_bill_line_unit(p_line jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_bill_line_whole(p_line jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_bill_line_whole(p_line jsonb) TO anon;
+GRANT ALL ON FUNCTION public.batch_bill_line_whole(p_line jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_bill_line_whole(p_line jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION batch_bill_lines_problem(p_bill jsonb, p_rows jsonb); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -28673,6 +28944,33 @@ GRANT ALL ON FUNCTION public.batch_line_issue_text(p_work_type text, p_other tex
 GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO anon;
 GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO authenticated;
 GRANT ALL ON FUNCTION public.batch_rated_message(p_issue_ids uuid[], p_action text) TO service_role;
+
+
+--
+-- Name: TABLE batch_service_vehicles; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.batch_service_vehicles TO anon;
+GRANT ALL ON TABLE public.batch_service_vehicles TO authenticated;
+GRANT ALL ON TABLE public.batch_service_vehicles TO service_role;
+
+
+--
+-- Name: FUNCTION batch_row_category(p_row public.batch_service_vehicles); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_row_category(p_row public.batch_service_vehicles) TO anon;
+GRANT ALL ON FUNCTION public.batch_row_category(p_row public.batch_service_vehicles) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_row_category(p_row public.batch_service_vehicles) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) TO anon;
+GRANT ALL ON FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) TO authenticated;
+GRANT ALL ON FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) TO service_role;
 
 
 --
@@ -31472,15 +31770,6 @@ GRANT ALL ON TABLE public.advance_repayments TO service_role;
 GRANT ALL ON TABLE public.audit_logs TO anon;
 GRANT ALL ON TABLE public.audit_logs TO authenticated;
 GRANT ALL ON TABLE public.audit_logs TO service_role;
-
-
---
--- Name: TABLE batch_service_vehicles; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.batch_service_vehicles TO anon;
-GRANT ALL ON TABLE public.batch_service_vehicles TO authenticated;
-GRANT ALL ON TABLE public.batch_service_vehicles TO service_role;
 
 
 --
