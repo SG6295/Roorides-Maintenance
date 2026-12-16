@@ -194,13 +194,11 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
 
     // A typed Approved Amount below the bill is the discount agreed with the vendor; typing
     // that discount instead sets the Approved Amount (MAIN-234).
-    const typeAgreed = value => setForm(f => {
-        const bill = invoiceTotals(f).bill
-        if (value === '' || Number.isNaN(bill)) return { ...f, approvedAmount: '', approvedEntered: false }
-        const paise = Math.round(parseFloat(value) * 100)
-        return Number.isNaN(paise) ? f : { ...f, approvedAmount: paiseToInput(bill - paise), approvedEntered: true }
-    })
-    const agreedText = Number.isNaN(totals.agreed) || !hasLines ? '' : paiseToInput(Math.max(totals.agreed, 0))
+    // The box keeps what is typed; clearing it lets the Approved Amount follow the bill again.
+    const typeAgreed = value => setForm(f => ({ ...f, agreedAmount: value, agreedEntered: value !== '', approvedEntered: false }))
+    const agreedText = form.agreedEntered
+        ? form.agreedAmount
+        : (Number.isNaN(totals.agreed) || !hasLines ? '' : paiseToInput(Math.max(totals.agreed, 0)))
 
     return (
         <div className="space-y-4">
@@ -530,8 +528,8 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                             type="number"
                             min="0"
                             step="0.01"
-                            value={form.approvedEntered ? form.approvedAmount : (hasLines || form.roundEntered === 'value' ? text(totals.approved) : '')}
-                            onChange={e => setForm(f => ({ ...f, approvedAmount: e.target.value, approvedEntered: e.target.value !== '' }))}
+                            value={form.approvedEntered && !form.agreedEntered ? form.approvedAmount : (hasLines || form.roundEntered === 'value' ? text(totals.approved) : '')}
+                            onChange={e => setForm(f => ({ ...f, approvedAmount: e.target.value, approvedEntered: e.target.value !== '', agreedAmount: '', agreedEntered: false }))}
                             placeholder="0.00"
                             className={`${NUM} ${border(showErrors && errors.approvedAmount)}`}
                         />

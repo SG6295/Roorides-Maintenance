@@ -51,7 +51,7 @@ export function TdsApplicableCell({ invoice, canEdit }) {
 }
 
 export function TdsAmountCell({ invoice }) {
-    const { amount, note } = tdsCell(invoice.tds)
+    const { amount, note } = tdsCell(invoice.tds, { hasLines: Array.isArray(invoice.invoice_lines) })
     return (
         <div className="text-right" title={tdsCellTitle(invoice.tds) || undefined}>
             {amount && <div className={amount === '—' ? 'text-gray-400' : 'tabular-nums'}>{amount}</div>}
