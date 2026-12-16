@@ -12,6 +12,9 @@ import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import DataTable, { ActiveFilters, ColumnsButton, ListSearch } from '../components/shared/table/DataTable'
 import { SOURCE_COLUMN } from '../components/shared/sourceColumn'
 import { SupplierName } from '../components/shared/CodeName'
+import ListExportButton from '../components/shared/table/ListExportButton'
+import { buildJobCardExportRows, JOB_CARD_DATE_COLUMNS } from '../utils/jobCardExport'
+import { downloadListWorkbook, exportFileName } from '../utils/listExport'
 
 const RPC = 'get_job_card_list'
 const KEY = 'job_cards'
@@ -128,15 +131,29 @@ export default function JobCards() {
                             {isLoading ? 'Loading…' : `${total.toLocaleString('en-IN')} job card${total !== 1 ? 's' : ''} found`}
                         </p>
                     </div>
-                    {/* One invoice for work on many vehicles, without a job card each (MAIN-99). */}
-                    {canCreateBatch && (
-                        <Link
-                            to="/multi-vehicle-invoices/new"
-                            className="text-sm px-3 py-2 text-white bg-blue-600 rounded-lg hover:bg-blue-700 whitespace-nowrap self-start sm:self-auto"
-                        >
-                            + Multi-vehicle invoice
-                        </Link>
-                    )}
+                    <div className="flex items-center gap-2 self-start sm:self-auto">
+                        {/* MAIN-224: every matching job card, every column of the list. */}
+                        <ListExportButton
+                            rpc={RPC}
+                            state={list.state}
+                            total={total}
+                            loading={isLoading || isPlaceholderData}
+                            onExport={all => downloadListWorkbook(buildJobCardExportRows(all), {
+                                sheetName: 'Job Cards',
+                                fileName: exportFileName('job_cards', list.state),
+                                dateColumns: JOB_CARD_DATE_COLUMNS,
+                            })}
+                        />
+                        {/* One invoice for work on many vehicles, without a job card each (MAIN-99). */}
+                        {canCreateBatch && (
+                            <Link
+                                to="/multi-vehicle-invoices/new"
+                                className="text-sm px-3 py-2 text-white bg-blue-600 rounded-lg hover:bg-blue-700 whitespace-nowrap"
+                            >
+                                + Multi-vehicle invoice
+                            </Link>
+                        )}
+                    </div>
                 </div>
 
                 <div className="flex flex-wrap gap-2 items-center">

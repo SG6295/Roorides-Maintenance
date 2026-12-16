@@ -1,18 +1,16 @@
 import { useState, useMemo, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { format, startOfMonth, endOfMonth } from 'date-fns'
-import { ArrowDownTrayIcon } from '@heroicons/react/24/outline'
-import { useAuth } from '../hooks/useAuth'
 import { useAllSites } from '../hooks/useSites'
-import { useListState, useServerList, fetchAllListRows } from '../hooks/useServerList'
+import { useListState, useServerList } from '../hooks/useServerList'
 import { formatSiteLabel } from '../utils/siteLabel'
 import { formatAs, toDate } from '../utils/datetime'
 import { exportTicketsToExcel } from '../utils/ticketExport'
-import { useToast } from '../hooks/useFeedback'
 import Navigation from '../components/shared/Navigation'
 import DateRangeFilter from '../components/tickets/DateRangeFilter'
 import TicketCard, { SLABadge, StatusBadge } from '../components/tickets/TicketCard'
 import StatusShortcuts from '../components/tickets/StatusShortcuts'
+import ListExportButton from '../components/shared/table/ListExportButton'
 import DataTable, { ActiveFilters, AnalyticsOrigin, ColumnsButton, ListSearch, Pagination } from '../components/shared/table/DataTable'
 import { ACCEPTANCE_LABELS, COMPLETION_LABELS, TICKET_JOB_CARD_TYPE_LABELS } from '../utils/analyticsDrill'
 import { SOURCE_COLUMN } from '../components/shared/sourceColumn'
@@ -48,10 +46,6 @@ function useMinuteClock() {
 }
 
 export default function Tickets() {
-    const toast = useToast()
-    const { userProfile } = useAuth()
-    const canExport = ['maintenance_exec', 'super_admin'].includes(userProfile?.role)
-    const [exporting, setExporting] = useState(false)
     const now = useMinuteClock()
 
     // All sites, not just active — a departed school's past tickets must stay filterable.
@@ -133,18 +127,11 @@ export default function Tickets() {
     const [visibleKeys, setVisibleKeys] = useState(null)
     const shown = columns.filter(c => (visibleKeys ?? defaultKeys).includes(c.key))
 
-    // Exports every ticket the filters match, not only the page on screen (MAIN-84).
-    const handleExport = async () => {
-        setExporting(true)
-        try {
-            const all = await fetchAllListRows(RPC, list.state)
-            const range = list.state.analytics || list.state
-            await exportTicketsToExcel(all, { start: range.from || 'all', end: range.to || 'all' })
-        } catch (err) {
-            toast.error('Export failed: ' + err.message)
-        } finally {
-            setExporting(false)
-        }
+    // Exports every ticket the filters match, not only the page on screen (MAIN-84);
+    // finance too since MAIN-224.
+    const handleExport = rows => {
+        const range = list.state.analytics || list.state
+        return exportTicketsToExcel(rows, { start: range.from || 'all', end: range.to || 'all' })
     }
 
     const dateRange = { start: list.state.from, end: list.state.to }
@@ -162,16 +149,13 @@ export default function Tickets() {
                         </p>
                     </div>
                     <div className="flex items-center gap-2">
-                        {canExport && (
-                            <button
-                                onClick={handleExport}
-                                disabled={exporting || isLoading || isPlaceholderData || total === 0}
-                                className="hidden sm:flex items-center gap-2 px-4 py-2.5 border border-gray-300 rounded-lg bg-white text-gray-700 font-medium hover:bg-gray-50 disabled:opacity-40 min-h-[48px] whitespace-nowrap shadow-sm"
-                            >
-                                <ArrowDownTrayIcon className="w-5 h-5" />
-                                {exporting ? 'Exporting…' : 'Export'}
-                            </button>
-                        )}
+                        <ListExportButton
+                            rpc={RPC}
+                            state={list.state}
+                            total={total}
+                            loading={isLoading || isPlaceholderData}
+                            onExport={handleExport}
+                        />
                         <Link
                             to="/tickets/new"
                             className="bg-blue-600 text-white px-5 py-2.5 rounded-lg font-medium hover:bg-blue-700 active:bg-blue-800 min-h-[48px] flex items-center whitespace-nowrap shadow-sm"
