@@ -43,11 +43,11 @@ export default function InvoiceCell({ columnKey, invoice: inv, canEdit, canOpen 
             return batch ? (
                 <span className="inline-flex items-center gap-1.5">
                     {canOpen ? (
-                        <Link to={batchPath(batch.batch_number)} className="text-blue-600 hover:underline font-medium" title={workTypeSummary(batch.vehicles)}>
+                        <Link to={batchPath(batch.batch_number)} className="text-blue-600 hover:underline font-medium" title={workTypeSummary(batch.vehicles) || undefined}>
                             {formatBatchNumber(batch.batch_number)}
                         </Link>
                     ) : (
-                        <span className="font-medium" title={workTypeSummary(batch.vehicles)}>
+                        <span className="font-medium" title={workTypeSummary(batch.vehicles) || undefined}>
                             {formatBatchNumber(batch.batch_number)}
                         </span>
                     )}

@@ -17,6 +17,8 @@ import { DEFAULT_GST_RATE, GST_RATES } from '../constants/gstRates'
  *   rate entered  → before = Qty × Rate − Discount; GST = before × rate, rounded; total = before + GST
  *   total entered → before = total ÷ (1 + rate), rounded; GST = total − before; Rate = (before + Discount) ÷ Qty
  * A saved line opens as `entered: 'saved'` and shows its saved amounts until a box changes.
+ * A multi-vehicle invoice's Bill items type the whole line's Amount before GST instead
+ * (`entered: 'amount'`, MAIN-235): before = Amount − Discount, Rate = Amount ÷ Qty.
  *
  * The discount agreed with the vendor (Bill as printed − Approved Amount, MAIN-234) is then
  * spread over the lines (spreadAgreed): the same % off every line before GST, each line
@@ -65,7 +67,7 @@ const typed = v => String(v ?? '').trim() !== ''
 
 /** True while nothing has been typed on the line (its Type and GST rate start filled). */
 export function isLineBlank(line) {
-    return !['partId', 'description', 'issueId', 'hsn', 'quantity', 'rate', 'discount', 'discountPct', 'total'].some(f => typed(line[f]))
+    return !['partId', 'description', 'issueId', 'hsn', 'quantity', 'rate', 'amount', 'discount', 'discountPct', 'total'].some(f => typed(line[f]))
         && !(line.vehicles?.length) && !line.allVehicles
 }
 
@@ -105,6 +107,15 @@ export function linePaise(line) {
     const typedDiscount = toPaise(line.discount)
     if (Number.isNaN(qty) || qty <= 0 || !typed(line.gstRate) || Number.isNaN(gstRate)) return null
     if (byPct ? Number.isNaN(pct) : Number.isNaN(typedDiscount)) return null
+    if (line.entered === 'amount') {
+        if (!typed(line.amount)) return null
+        const amount = toPaise(line.amount)
+        if (Number.isNaN(amount)) return null
+        const discount = byPct ? Math.round(amount * pct / 100) : typedDiscount
+        const before = amount - discount
+        const gst = Math.round(before * gstRate / 100)
+        return { rate: Math.round(amount * 1000 / qty), discount, before, gst, total: before + gst }
+    }
     if (line.entered === 'total') {
         if (!typed(line.total)) return null
         const total = toPaise(line.total)
@@ -177,10 +188,14 @@ export function spreadAgreed(lines, agreedPaise) {
 /** What the Rate and Line total boxes show: the typed text, or the worked-out amount. */
 export function lineBoxValue(line, field) {
     const typedHere = (field === 'rate' && line.entered === 'rate') || (field === 'total' && line.entered === 'total')
+        || (field === 'amount' && line.entered === 'amount')
     if (typedHere) return line[field]
     const p = linePaise(line)
-    if (!p || p[field] < 0) return ''
-    return paiseToInput(p[field])
+    if (!p) return ''
+    // The Amount before GST of the whole line, before its own discount (MAIN-235).
+    const value = field === 'amount' ? p.before + p.discount : p[field]
+    if (value < 0) return ''
+    return paiseToInput(value)
 }
 
 /**
@@ -192,6 +207,7 @@ export function changeLine(line, patch) {
     if ('discount' in patch) next.discountMode = 'amount'
     if ('discountPct' in patch) next.discountMode = 'pct'
     if ('rate' in patch) next.entered = 'rate'
+    else if ('amount' in patch) next.entered = 'amount'
     else if ('total' in patch) next.entered = 'total'
     else if (line.entered === 'saved' && ['quantity', 'discount', 'discountPct', 'gstRate'].some(f => f in patch)) {
         next.entered = 'rate'
@@ -233,6 +249,9 @@ export function lineErrors(line, { issueCount = 0, vehicles = false } = {}) {
     if (line.entered === 'rate') {
         if (!typed(line.rate)) e.rate = 'Required'
         else if (Number.isNaN(toPaise(line.rate))) e.rate = 'Not an amount'
+    } else if (line.entered === 'amount') {
+        if (!typed(line.amount)) e.amount = 'Required'
+        else if (Number.isNaN(toPaise(line.amount))) e.amount = 'Not an amount'
     } else if (line.entered === 'total') {
         if (!typed(line.total)) e.total = 'Required'
         else if (Number.isNaN(toPaise(line.total))) e.total = 'Not an amount'
@@ -240,7 +259,7 @@ export function lineErrors(line, { issueCount = 0, vehicles = false } = {}) {
     const p = linePaise(line)
     if (p && !e.discount && !e.quantity) {
         if (p.before < 0) e.discount = 'More than Qty × Rate'
-        else if (p.total <= 0 && !e.rate && !e.total) e.total = 'Must be > 0'
+        else if (p.total <= 0 && !e.rate && !e.total && !e.amount) e.total = 'Must be > 0'
     }
     return e
 }

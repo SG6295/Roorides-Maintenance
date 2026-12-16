@@ -299,8 +299,10 @@ function JobCardRow({ row }) {
                         )
                     })
                 )}
-                {/* MAIN-223: the multi-vehicle invoice lines this card is billed on. */}
-                {billedLines.map(l => (
+                {/* MAIN-223: the multi-vehicle invoice lines a card linked by hand is billed on. A card
+                    the invoice raised shows its work and Value like any other, with its "From MVI-n"
+                    badge, and no invoice line under it (MAIN-235). */}
+                {!jc.source_batch_number && billedLines.map(l => (
                     <div key={l.id} className={invoice?.approved_amount != null ? 'mt-1.5' : ''}>
                         <div>
                             Billed on <Link to={batchPath(l.batch.batch_number)} className="text-blue-700 hover:underline">{formatBatchNumber(l.batch.batch_number)}</Link>

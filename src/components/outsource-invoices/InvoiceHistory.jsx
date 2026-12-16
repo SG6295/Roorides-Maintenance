@@ -57,10 +57,13 @@ function lineChange(line) {
     const data = line.new_data ?? line.old_data ?? {}
     const work = d => (d?.work_type ? ` ${workTypeLabel(d)}` : '')
     const at = d => (d?.site ? ` (${d.site})` : '')
-    const priced = d => (d?.rate != null ? ` ${d.quantity} × ${fmtMoney(d.rate)}` : '')
+    // A vehicle's Amount since MAIN-234 is stored as Amount × 1, so only the Amount is named.
+    const priced = d => (d?.rate != null && Number(d.quantity) !== 1 ? ` ${d.quantity} × ${fmtMoney(d.rate)}` : '')
+    // MAIN-235: the Category and Severity of the vehicle's work item.
+    const graded = d => (d?.issue_category && d?.severity ? ` ${d.issue_category} / ${d.severity}` : '')
     if (line.action === 'INSERT') {
         const linked = line.new_data?.job_card_id ? ', job card linked' : ''
-        return `Added ${data.vehicle_number}${at(line.new_data)}${work(line.new_data)}${priced(line.new_data)} — ${fmtMoney(line.new_data?.amount)}${linked}`
+        return `Added ${data.vehicle_number}${at(line.new_data)}${work(line.new_data)}${graded(line.new_data)}${priced(line.new_data)} — ${fmtMoney(line.new_data?.amount)}${linked}`
     }
     if (line.action === 'DELETE') {
         return `Removed ${data.vehicle_number}${at(line.old_data)}${work(line.old_data)} (was ${fmtMoney(line.old_data?.amount)})`
@@ -74,9 +77,14 @@ function lineChange(line) {
     if (changed.includes('vehicle_number')) parts.push(`vehicle ${was('vehicle_number')} → ${now('vehicle_number')}`)
     if (changed.includes('site')) parts.push(`site ${was('site') ?? '—'} → ${now('site') ?? '—'}`)
     if (changed.includes('work_type') || changed.includes('work_type_other')) {
-        parts.push(`work ${was('work_type') ? workTypeLabel(line.old_data) : '—'} → ${workTypeLabel(line.new_data)}`)
+        // MAIN-235: a line saved again on the new page loses its type of work.
+        parts.push(now('work_type')
+            ? `work ${was('work_type') ? workTypeLabel(line.old_data) : '—'} → ${workTypeLabel(line.new_data)}`
+            : `type of work ${workTypeLabel(line.old_data)} no longer recorded`)
     }
-    if (changed.includes('rate')) parts.push(`rate ${fmtMoney(was('rate'))} → ${fmtMoney(now('rate'))}`)
+    if (changed.includes('rate') && Number(now('quantity')) === 1 && Number(was('quantity')) === 1) {
+        parts.push(`${fmtMoney(was('rate'))} → ${fmtMoney(now('rate'))}`)
+    } else if (changed.includes('rate')) parts.push(`rate ${fmtMoney(was('rate'))} → ${fmtMoney(now('rate'))}`)
     if (changed.includes('quantity')) parts.push(`qty ${was('quantity') ?? '—'} → ${now('quantity')}`)
     // The amount follows rate × quantity; it is named only when it changed on its own,
     // as it did before lines had a rate.
@@ -89,6 +97,7 @@ function lineChange(line) {
     // MAIN-223: what the raised ticket and job card take from the line.
     if (changed.includes('odometer')) parts.push(`odometer ${was('odometer') ?? '—'} → ${now('odometer') ?? '—'} km`)
     if (changed.includes('issue_category')) parts.push(`category ${was('issue_category') ?? '—'} → ${now('issue_category') ?? '—'}`)
+    if (changed.includes('severity')) parts.push(`severity ${was('severity') ?? '—'} → ${now('severity') ?? '—'}`)
     if (changed.includes('location_id')) parts.push('workshop changed')
     return `${which}: ${parts.join(', ')}`
 }

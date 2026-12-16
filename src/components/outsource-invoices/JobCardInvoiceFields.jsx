@@ -44,6 +44,10 @@ import { ACTIVITY_TIME_HINT } from '../../utils/activityTime'
  */
 
 const NEW_PART = '__new_part__'
+// Which parts of the form are drawn: the bill's header, its lines, and the GST summary with
+// the totals. A multi-vehicle invoice draws its header and totals apart, with its own Bill
+// items between them (MAIN-235).
+const ALL_SECTIONS = { header: true, lines: true, totals: true }
 const NO_ISSUE = '__none__'
 
 // Type, Particulars, Work item / Vehicles, HSN / SAC, Qty, Rate, Disc %, Discount, GST, Line total, remove.
@@ -133,7 +137,7 @@ function TotalRow({ label, hint, htmlFor, children, strong = false }) {
     )
 }
 
-export default function JobCardInvoiceFields({ form, setForm, errors, showErrors, todayStr, optional = false, issues = [], parts = [], idPrefix = 'jc-invoice', vehicles = null, activityTime = null, title = 'Invoice lines', intro = "Type each line as it is printed on the supplier's bill.", children }) {
+export default function JobCardInvoiceFields({ form, setForm, errors, showErrors, todayStr, optional = false, issues = [], parts = [], idPrefix = 'jc-invoice', vehicles = null, activityTime = null, title = 'Invoice lines', intro = "Type each line as it is printed on the supplier's bill.", sections = ALL_SECTIONS, children }) {
     const req = optional ? null : <span className="text-red-500">*</span>
     const star = <span className="text-red-500">*</span>
     const [newPartFor, setNewPartFor] = useState(null)
@@ -204,6 +208,7 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
     return (
         <div className="space-y-4">
             {/* ── The bill's header ── */}
+            {sections.header && <>
             <div className={`grid grid-cols-2 gap-3 ${activityTime ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
                 <div>
                     <label htmlFor={`${idPrefix}-date`} className="block text-xs font-medium text-gray-600 mb-1">Date of Activity {req}</label>
@@ -267,9 +272,10 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                 </div>
             </div>
             {activityTime && <p className="text-xs text-gray-500 -mt-2">{ACTIVITY_TIME_HINT}</p>}
+            </>}
 
             {/* ── Invoice lines ── */}
-            <div className="space-y-2">
+            {sections.lines && <div className="space-y-2">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                     <h3 className="text-sm font-semibold text-gray-700">{title} {req}</h3>
                     <p className="text-xs text-gray-500">{intro}</p>
@@ -471,9 +477,9 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                     </p>
                 </div>
                 {showErrors && errors.linesMessage && <p className="text-xs text-red-600">{errors.linesMessage}</p>}
-            </div>
+            </div>}
 
-            {!vehicles && issues.length > 0 && (
+            {sections.lines && !vehicles && issues.length > 0 && (
                 <CostPerWorkItem
                     issues={issues}
                     shares={shares}
@@ -483,7 +489,7 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
             )}
 
             {/* ── GST summary and the bill's totals ── */}
-            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_24rem] gap-6 border-t border-gray-200 pt-4">
+            {sections.totals && <div className={`grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_24rem] gap-6 ${sections.lines ? 'border-t border-gray-200 pt-4' : ''}`}>
                 <div className="space-y-2">
                     <div className="flex flex-wrap items-baseline gap-x-3">
                         <h3 className="text-sm font-semibold text-gray-700">GST summary</h3>
@@ -581,7 +587,7 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                         </div>
                     </div>
                 </div>
-            </div>
+            </div>}
 
             {children}
         </div>

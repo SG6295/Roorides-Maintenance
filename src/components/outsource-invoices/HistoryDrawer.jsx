@@ -25,7 +25,7 @@ export default function HistoryDrawer({ invoice, onClose }) {
                                 ? `${invoice.refurbishment ? 'Refurbishment' : 'Purchase'} · ${supplierLabel(invoice.purchase_invoice.supplier?.entity_name, invoice.purchase_invoice.supplier?.supplier_number) || '—'}`
                                 : invoice.batch_service
                                 // A multi-vehicle invoice (MAIN-99) has a batch in place of a job card.
-                                ? `${formatBatchNumber(invoice.batch_service.batch_number)} · ${workTypeSummary(invoice.batch_service.vehicles)} · ${vehicleCountLabel(invoice.batch_service.vehicles)} · ${supplierLabel(invoice.batch_service.supplier?.entity_name, invoice.batch_service.supplier?.supplier_number) || '—'}`
+                                ? [formatBatchNumber(invoice.batch_service.batch_number), workTypeSummary(invoice.batch_service.vehicles), vehicleCountLabel(invoice.batch_service.vehicles), supplierLabel(invoice.batch_service.supplier?.entity_name, invoice.batch_service.supplier?.supplier_number) || '—'].filter(Boolean).join(' · ')
                                 : `Job card #${invoice.job_card?.job_card_number} · ${invoice.job_card?.vehicle_number || '—'} · ${supplierLabel(invoice.job_card?.supplier?.entity_name, invoice.job_card?.supplier?.supplier_number) || '—'}`}
                         </p>
                     </div>

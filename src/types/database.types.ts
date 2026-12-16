@@ -271,12 +271,16 @@ export type Database = {
           odometer: number | null
           quantity: number | null
           rate: number | null
+          severity: Database["public"]["Enums"]["issue_severity"] | null
           site: string | null
           vehicle_number: string
           work_type: string | null
           work_type_other: string | null
+          batch_row_category:
+            | Database["public"]["Enums"]["issue_category"]
+            | null
         }
-        ComputedFields: never
+        ComputedFields: "batch_row_category"
         Insert: {
           amount: number
           batch_service_id: string
@@ -288,6 +292,7 @@ export type Database = {
           odometer?: number | null
           quantity?: number | null
           rate?: number | null
+          severity?: Database["public"]["Enums"]["issue_severity"] | null
           site?: string | null
           vehicle_number: string
           work_type?: string | null
@@ -304,6 +309,7 @@ export type Database = {
           odometer?: number | null
           quantity?: number | null
           rate?: number | null
+          severity?: Database["public"]["Enums"]["issue_severity"] | null
           site?: string | null
           vehicle_number?: string
           work_type?: string | null
@@ -4102,6 +4108,13 @@ export type Database = {
         Returns: undefined
       }
       batch_activity_at: { Args: { p_batch_id: string }; Returns: string }
+      batch_bill_line_keys: {
+        Args: { p_keys: string[]; p_line: Json }
+        Returns: string[]
+      }
+      batch_bill_line_name: { Args: { p_line: Json }; Returns: string }
+      batch_bill_line_unit: { Args: { p_line: Json }; Returns: string }
+      batch_bill_line_whole: { Args: { p_line: Json }; Returns: boolean }
       batch_bill_lines_problem: {
         Args: { p_bill: Json; p_rows: Json }
         Returns: string
@@ -4119,6 +4132,26 @@ export type Database = {
       }
       batch_rated_message: {
         Args: { p_action: string; p_issue_ids: string[] }
+        Returns: string
+      }
+      batch_row_category: {
+        Args: {
+          p_row: Omit<
+            Database["public"]["Tables"]["batch_service_vehicles"]["Row"],
+            Database["public"]["Tables"]["batch_service_vehicles"]["ComputedFields"]
+          >
+        }
+        Returns: Database["public"]["Enums"]["issue_category"]
+      }
+      batch_row_issue_text: {
+        Args: {
+          p_bill: Json
+          p_number: number
+          p_row: Omit<
+            Database["public"]["Tables"]["batch_service_vehicles"]["Row"],
+            Database["public"]["Tables"]["batch_service_vehicles"]["ComputedFields"]
+          >
+        }
         Returns: string
       }
       batch_vehicle_shares: {
