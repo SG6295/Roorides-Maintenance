@@ -14,6 +14,7 @@ import { COLUMNS, DEFAULT_COLUMN_KEYS } from '../components/outsource-invoices/c
 import { enrichInvoice } from '../components/outsource-invoices/invoiceRows'
 import { FINANCE_ROLES } from '../components/outsource-invoices/format'
 import { isRejectedInvoice } from '../constants/outsourceInvoices'
+import { batchPath } from '../utils/batchNumber'
 import {
     INVOICE_LIST_RPC, INVOICE_LIST_KEY, INVOICE_LIST_DEFAULTS, FINANCE_STATUS_KEY,
     legacyInvoiceParams, tileActive, tileCounts, invoiceExportRows,
@@ -86,14 +87,23 @@ function InvoiceList() {
             cellClassName: 'whitespace-nowrap align-top',
             render: inv => (
                 <div className="flex items-center gap-2">
-                    {canResubmit && isRejectedInvoice(inv) && !inv.cancelled && (
+                    {/* MAIN-232: a multi-vehicle invoice is resubmitted on its own page, which shows
+                        finance's reason and every detail; the others in the popup. */}
+                    {canResubmit && isRejectedInvoice(inv) && !inv.cancelled && (inv.batch_service ? (
+                        <Link
+                            to={batchPath(inv.batch_service.batch_number)}
+                            className="text-xs px-2.5 py-1 text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
+                        >
+                            Resubmit
+                        </Link>
+                    ) : (
                         <button
                             onClick={() => setResubmitting(inv)}
                             className="text-xs px-2.5 py-1 text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
                         >
                             Resubmit
                         </button>
-                    )}
+                    ))}
                     <button
                         onClick={() => setOpenedInvoice(inv)}
                         className="text-xs px-2.5 py-1 text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50 transition-colors"

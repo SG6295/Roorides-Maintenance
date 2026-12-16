@@ -17,7 +17,7 @@ import SearchableSelect from '../components/shared/SearchableSelect'
 import CustomSelect from '../components/shared/CustomSelect'
 import { InvoiceDetailsReadOnly } from '../components/outsource-invoices/InvoiceDetailsFields'
 import JobCardInvoiceFields, { JobCardInvoiceReadOnly } from '../components/outsource-invoices/JobCardInvoiceFields'
-import { billedToIssue, savedToLines, scrapBlockLink } from '../utils/invoiceLines'
+import { applyAgreed, billedToIssue, savedFinalLines, scrapBlockLink } from '../utils/invoiceLines'
 import ResubmitInvoiceModal from '../components/outsource-invoices/ResubmitInvoiceModal'
 import AddGstBreakdown from '../components/outsource-invoices/AddGstBreakdown'
 import { isLockedByFinance, isRejectedInvoice } from '../constants/outsourceInvoices'
@@ -422,7 +422,8 @@ export default function JobCardDetail() {
     // MAIN-214: the invoice lines tagged to each work item show on its card — the lines
     // being typed while the invoice can still be edited, the saved ones after.
     const showCosts = canSeeCosts(userProfile?.role)
-    const invoiceLines = !isOutsource ? [] : invoiceReadOnly ? savedToLines(existingInvoice?.invoice_lines) : invoiceForm.lines
+    // After the discount agreed with the vendor (MAIN-234), as each work item's cost is.
+    const invoiceLines = !isOutsource ? [] : invoiceReadOnly ? savedFinalLines(existingInvoice?.invoice_lines) : applyAgreed(invoiceForm).lines
     const billedLines = issueId => billedToIssue(invoiceLines, issueId, l => partLabel(l.description, l.partCode))
 
     // Once an in-house card has issued parts, its stock has already left the current

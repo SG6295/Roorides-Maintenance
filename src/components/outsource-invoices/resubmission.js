@@ -26,12 +26,13 @@ const FIELDS = [
     ['invoiceNo',                'Invoice No'],
     ['dateOfActivity',           'Date'],
     ['paidBy',                   'Paid By'],
+    ['billAmount',               'Bill as printed'],
     ['invoiceValue',             'Invoice value'],
     ['approvedAmount',           'Approved amount'],
     ['advanceAmount',            'Advance'],
     ['maintenancePaymentStatus', 'Maintenance status'],
 ]
-const MONEY = ['invoiceValue', 'approvedAmount', 'advanceAmount']
+const MONEY = ['billAmount', 'invoiceValue', 'approvedAmount', 'advanceAmount']
 const DATES = ['dateOfActivity']
 
 // "1000" and "1000.00" are the same amount; " A1 " and "A1" the same number.

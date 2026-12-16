@@ -30,13 +30,20 @@ import { TicketDetailSkeleton } from '../components/shared/LoadingSkeleton'
 import SearchableSelect from '../components/shared/SearchableSelect'
 import CustomSelect from '../components/shared/CustomSelect'
 import DocumentUpload from '../components/suppliers/DocumentUpload'
-import InvoiceDetailsFields, { InvoiceDetailsReadOnly } from '../components/outsource-invoices/InvoiceDetailsFields'
+import { InvoiceDetailsReadOnly } from '../components/outsource-invoices/InvoiceDetailsFields'
+import JobCardInvoiceFields, { JobCardInvoiceReadOnly } from '../components/outsource-invoices/JobCardInvoiceFields'
 import {
-    EMPTY_INVOICE_FORM,
+    EMPTY_MVI_INVOICE_FORM,
     invoiceFormFromRow,
     invoiceFormToRow,
     validateInvoiceForm,
 } from '../components/outsource-invoices/invoiceForm'
+import { applyAgreed, filledLines, invoiceTotals, lineFinalPaise, lineTypeLabel } from '../utils/invoiceLines'
+import { shareExplanation, unitCountedWhole, vehicleShares, wholeUnitProblem } from '../utils/batchShares'
+import { useParts } from '../hooks/useParts'
+import { usePartUnits } from '../hooks/useInventory'
+import FormulaTip from '../components/shared/FormulaTip'
+import { partLabel } from '../utils/codeLabels'
 import { fmtMoney, fmtPaise, fmtDate } from '../components/outsource-invoices/format'
 import { formatSiteLabel } from '../utils/siteLabel'
 import { activityTimeError, timeFromRow } from '../utils/activityTime'
@@ -44,7 +51,6 @@ import { isUnassignedVehicle, unassignedVehicleMessage, companyLabel, companySho
 import BilledToField from '../components/inventory/BilledToField'
 import { wrongCompanyLines } from '../utils/batchCompany'
 import { formatBatchNumber, batchPath, parseBatchNumber } from '../utils/batchNumber'
-import { lineAmount, linesSummary } from '../utils/batchSplit'
 import { BATCH_WORK_TYPES, OTHER_WORK_TYPE, workTypeLabel } from '../constants/batchWorkTypes'
 import { isLockedByFinance, isRejectedInvoice } from '../constants/outsourceInvoices'
 import { useToast } from '../hooks/useFeedback'
@@ -55,17 +61,15 @@ const EXEC_ROLES = ['maintenance_exec', 'super_admin']
 
 const WORK_TYPE_OPTIONS = BATCH_WORK_TYPES.map(t => ({ value: t, label: t === OTHER_WORK_TYPE ? 'Other (specify)' : t }))
 
-// A client-side key per line: a vehicle can now have several lines, so its number no
-// longer identifies one, and a new line has no id until it is saved.
-let nextLineKey = 0
+// A key per vehicle row: a vehicle can have several rows, so its number does not identify
+// one. A new row's key is the id it is saved under, so the bill lines can name it before it
+// is saved (MAIN-234); a saved row's key is its id.
 const newLine = fields => ({
-    key: `line-${nextLineKey++}`,
+    key: globalThis.crypto.randomUUID(),
     id: null,
     site: '',
     work_type: '',
     work_type_other: '',
-    rate: '',
-    quantity: '1',
     job_card_id: '',
     linked_job_card: null,
     // MAIN-223: what the raised ticket and job card take from the line.
@@ -82,10 +86,11 @@ const inputClass = (hasError, padding = 'py-2') =>
 
 /**
  * A multi-vehicle outsource invoice (MAIN-99): one vendor invoice covering work on many
- * vehicles. Each line is one vehicle and one kind of work, priced rate × quantity
- * (MAIN-112). Saving raises a ticket and an outsourced job card for every bus the exec
- * leaves unlinked, with a Done issue per line, so the site's supervisor can rate the work
- * (MAIN-223). `/multi-vehicle-invoices/new` creates one; `/multi-vehicle-invoices/MVI-12`
+ * vehicles. The bill is typed line by line, each line naming the vehicles it is for, and
+ * each vehicle row's Amount is worked out from them (MAIN-234). A row is one vehicle and
+ * one kind of work (MAIN-112). Saving raises a ticket and an outsourced job card for every
+ * vehicle the exec leaves unlinked, with a Done issue per row, so the site's supervisor can
+ * rate the work (MAIN-223). `/multi-vehicle-invoices/new` creates one; `/multi-vehicle-invoices/MVI-12`
  * edits it until finance accepts it, and is read-only after that, once cancelled, and for
  * finance.
  */
@@ -105,7 +110,7 @@ export default function BatchServiceDetail() {
                 { label: isNew ? 'New multi-vehicle invoice' : formatBatchNumber(batchNumber ?? number) },
             ]} />
             {/* Wide enough for the odometer and the raised ticket and job card on each line (MAIN-223). */}
-            <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-4">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-4">
                 {error ? (
                     <p className="text-sm text-red-600">Could not load this invoice: {error.message}</p>
                 ) : notFound ? (
@@ -136,39 +141,46 @@ function BatchForm({ batch }) {
     const { data: suppliers = [] } = useApprovedSuppliers()
     const { data: sites = [] } = useActiveSites()
     const { data: vehicles = [] } = useVehicles({ active: 'active' })
+    const { data: parts = [] } = useParts()
+    const { data: partUnits = [] } = usePartUnits()
     const todayStr = todayLocal()
 
     const [supplierId, setSupplierId] = useState(batch?.supplier_id ?? '')
     const [invoiceUrl, setInvoiceUrl] = useState(batch?.invoice_url ?? '')
     // Required, and empty on a new invoice (MAIN-161): every vehicle must belong to it.
     const [billedTo, setBilledTo] = useState(batch?.billed_to ?? '')
-    const [invoiceForm, setInvoiceForm] = useState(batch?.invoice ? invoiceFormFromRow(batch.invoice) : EMPTY_INVOICE_FORM)
+    // MAIN-232: a new invoice's Approved Amount follows the bill, its Advance starts at ₹0.00
+    // and maintenance's status at Approved.
+    const [invoiceForm, setInvoiceForm] = useState(batch?.invoice ? invoiceFormFromRow(batch.invoice) : EMPTY_MVI_INVOICE_FORM)
     // MAIN-226: when the work was done; every work item the invoice raises takes it.
     const [activityTime, setActivityTime] = useState(timeFromRow(batch?.activity_time))
-    const [lines, setLines] = useState(
+    // The vehicle rows. A row is shown while a bill line names it (MAIN-234); one added with
+    // "+ another type of work", or every row of an invoice saved before bill lines, is
+    // `pinned` so it shows until it is removed.
+    const savedHasLines = Array.isArray(batch?.invoice?.invoice_lines)
+    const [rows, setRows] = useState(
         () => (batch?.vehicles ?? []).map(v => newLine({
+            key: v.id,
             id: v.id,
             vehicle_number: v.vehicle_number,
             site: v.site ?? '',
             work_type: v.work_type ?? '',
             work_type_other: v.work_type_other ?? '',
-            rate: v.rate != null ? String(v.rate) : '',
-            quantity: v.quantity != null ? String(v.quantity) : '1',
             job_card_id: v.job_card_id ?? '',
             linked_job_card: v.linked_job_card,
             odometer: v.odometer != null ? String(v.odometer) : '',
             issue_category: v.issue_category ?? '',
             location_id: v.location_id ?? '',
+            pinned: !savedHasLines,
         })),
     )
-    const [rateForAll, setRateForAll] = useState('')
     const [showErrors, setShowErrors] = useState(false)
     const [saveError, setSaveError] = useState(null)
     // A rejected invoice is saved only by resubmitting it (MAIN-120), with an optional
     // note to finance.
     const [resubmitNote, setResubmitNote] = useState('')
 
-    const { data: jobCards = [] } = useOutsourceJobCardsForVehicles(lines.map(l => l.vehicle_number))
+    const { data: jobCards = [] } = useOutsourceJobCardsForVehicles(rows.map(l => l.vehicle_number))
     const { data: siteWorkshops = [] } = useSiteWorkshops()
     const { data: workshops = [] } = useWorkshopLocations()
 
@@ -181,16 +193,64 @@ function BatchForm({ batch }) {
         return <BatchReadOnly batch={batch} lockedByFinance={isExec && lockedByFinance && !cancelled} />
     }
 
-    const invoiceErrs = validateInvoiceForm(invoiceForm, todayStr, { gst: true })
+    // ── The vehicles the bill lines name (MAIN-234) ──
+    const billLines = filledLines(invoiceForm.lines)
+    const named = new Set(billLines.flatMap(l => l.vehicles ?? []))
+    // In registration order, as the database lists them, so a leftover paisa goes to the
+    // same vehicle on the screen and when saved.
+    const visibleRows = rows
+        .filter(r => named.has(r.key) || r.pinned)
+        .map((r, i) => ({ r, i }))
+        .sort((a, b) => (a.r.vehicle_number < b.r.vehicle_number ? -1 : a.r.vehicle_number > b.r.vehicle_number ? 1 : a.i - b.i))
+        .map(x => x.r)
+    const rowKeys = visibleRows.map(r => r.key)
+    const rowByKey = new Map(rows.map(r => [r.key, r]))
+    const rowsOfVehicle = reg => visibleRows.filter(r => r.vehicle_number === reg)
+    const rowLabel = key => {
+        const r = rowByKey.get(key)
+        if (!r) return 'Removed'
+        return rowsOfVehicle(r.vehicle_number).length > 1 ? `${r.vehicle_number} · ${r.work_type ? workTypeLabel(r) : 'work?'}` : r.vehicle_number
+    }
+
+    // Each vehicle's Amount, worked out from the lines after the agreed discount.
+    const totals = invoiceTotals(invoiceForm)
+    const applied = applyAgreed(invoiceForm)
+    const shareLines = filledLines(applied.lines).map(l => ({
+        description: l.type === 'part' ? (l.description || 'Part') : (l.description || lineTypeLabel(l.type)),
+        total: lineFinalPaise(l)?.total ?? 0,
+        vehicles: (l.vehicles ?? []).filter(k => rowKeys.includes(k)),
+        allVehicles: l.allVehicles,
+    }))
+    const roundOffPaise = Number.isNaN(totals.roundOff) ? 0 : totals.roundOff
+    const amounts = applied.ok ? vehicleShares(shareLines, roundOffPaise, rowKeys) : new Map()
+    const sharedTotal = [...amounts.values()].reduce((a, b) => a + b, 0)
+
+    // A Part line counted in whole numbers shares only evenly (decision D1/D3).
+    const partById = new Map(parts.map(p => [p.id, p]))
+    const lineProblems = line => {
+        if (line.type !== 'part' || !line.partId) return {}
+        const part = partById.get(line.partId)
+        const unit = part?.unit ?? line.unit
+        const count = line.allVehicles ? rowKeys.length : (line.vehicles ?? []).length
+        const problem = wholeUnitProblem({
+            quantity: line.quantity,
+            unit,
+            label: partLabel(part?.name ?? line.description, part?.part_code ?? line.partCode),
+            countedWhole: unitCountedWhole(unit, partUnits),
+            vehicleCount: count,
+        })
+        return problem ? { vehicles: problem } : {}
+    }
+
+    const invoiceErrs = validateInvoiceForm(invoiceForm, todayStr, { lines: true, vehicles: true, lineProblems })
     const activityTimeErr = activityTimeError(invoiceForm.dateOfActivity, activityTime)
-    const summary = linesSummary(lines, invoiceForm.approvedAmount)
     const errors = {
         ...(supplierId ? {} : { supplier: 'Required' }),
         ...(invoiceUrl ? {} : { invoiceUrl: 'Upload the invoice' }),
         ...(billedTo ? {} : { billedTo: 'Required' }),
     }
 
-    // What each line still lacks. The database checks the same things.
+    // What each vehicle row still lacks. The database checks the same things.
     const isOther = line => line.work_type === OTHER_WORK_TYPE
     const lacksWork = line => !line.work_type || (isOther(line) && !line.work_type_other.trim())
     // MAIN-223: a line whose job card the app raises needs a category for Other work, and
@@ -199,11 +259,11 @@ function BatchForm({ batch }) {
     const siteNameById = new Map(sites.map(s => [s.id, s.name]))
     const mappedSites = new Set(siteWorkshops.map(m => siteNameById.get(m.site_id)).filter(Boolean))
     const lacksCategory = line => !!categoryError(line, batchId)
-    const lacksWorkshop = line => !!workshopError(line, batchId, mappedSites, lines)
-    // A vehicle may have one line per standard work type; Other repeats freely.
+    const lacksWorkshop = line => !!workshopError(line, batchId, mappedSites, visibleRows)
+    // A vehicle may have one row per standard work type; Other repeats freely.
     const duplicateKeys = new Set()
     const seen = new Map()
-    for (const line of lines) {
+    for (const line of visibleRows) {
         if (!line.work_type || isOther(line)) continue
         const k = `${line.vehicle_number}|${line.work_type}`
         if (seen.has(k)) { duplicateKeys.add(seen.get(k)); duplicateKeys.add(line.key) }
@@ -212,28 +272,30 @@ function BatchForm({ batch }) {
     // Vehicles of the other company (MAIN-161), checked as the database does.
     const companyOf = new Map(vehicles.map(v => [v.registration_number, v.company]))
     const wrongCompany = wrongCompanyLines({
-        lines,
+        lines: visibleRows,
         billedTo,
         savedBilledTo: batch?.billed_to,
         savedVehicles: new Map((batch?.vehicles ?? []).map(v => [v.id, v.vehicle_number])),
         companyOf,
     })
+    const onNoLine = visibleRows.filter(r => !named.has(r.key) && !billLines.some(l => l.allVehicles))
     const problems = {
         company: wrongCompany.size,
-        work: lines.filter(lacksWork).length,
-        site: lines.filter(l => !l.site).length,
-        category: lines.filter(lacksCategory).length,
-        workshop: lines.filter(lacksWorkshop).length,
-        odometer: lines.filter(l => odometerError(l.odometer)).length,
+        work: visibleRows.filter(lacksWork).length,
+        site: visibleRows.filter(l => !l.site).length,
+        category: visibleRows.filter(lacksCategory).length,
+        workshop: visibleRows.filter(lacksWorkshop).length,
+        odometer: visibleRows.filter(l => odometerError(l.odometer)).length,
         duplicate: duplicateKeys.size,
+        noLine: onNoLine.length,
     }
-    const linesAddUp = lines.length > 0 && summary.invalid.length === 0 && summary.difference === 0
-    const linesReady = linesAddUp && Object.values(problems).every(n => n === 0)
-    const isValid = Object.keys(invoiceErrs).length === 0 && !activityTimeErr && Object.keys(errors).length === 0 && linesReady
+    const rowsReady = visibleRows.length > 0 && Object.values(problems).every(n => n === 0)
+        && applied.ok && !Number.isNaN(totals.approved) && sharedTotal === totals.approved
+    const isValid = Object.keys(invoiceErrs).length === 0 && !activityTimeErr && Object.keys(errors).length === 0 && rowsReady
 
-    // Each vehicle's current site links. A line's site is fixed when its vehicle has one
+    // Each vehicle's current site links. A row's site is fixed when its vehicle has one
     // site and a choice among them when it has several; the database only requires that
-    // one is set, since these links are rebuilt nightly and a bus can move after the work.
+    // one is set, since these links are rebuilt nightly and a vehicle can move after the work.
     const vehicleSites = new Map(vehicles.map(v => [v.registration_number, (v.vehicle_sites ?? []).map(s => s.site_name)]))
     const siteByName = new Map(sites.map(s => [s.name, s]))
     const siteOptionsFor = line => {
@@ -241,37 +303,75 @@ function BatchForm({ batch }) {
         // A vehicle with no site links can be at any active site.
         const names = own.length > 0 ? own : sites.map(s => s.name)
         const options = names.map(name => ({ value: name, label: siteByName.has(name) ? formatSiteLabel(siteByName.get(name)) : name }))
-        // A saved site the bus has since moved away from stays selectable, so the line
-        // still shows it and the batch can be saved without re-choosing.
+        // A saved site the vehicle has since moved away from stays selectable, so the row
+        // still shows it and the invoice can be saved without re-choosing.
         if (line.site && !names.includes(line.site)) {
             options.unshift({ value: line.site, label: `${line.site} (former site)` })
         }
         return options
     }
-
-    // Already-added vehicles stay pickable: a bus can need a second line for other work.
-    // A vehicle finance has not assigned to a company can't be added (MAIN-155).
-    // A vehicle of the other company can't be added once Billed to is chosen (MAIN-161).
-    const vehicleOptions = vehicles.map(v => ({
-        value: v.registration_number,
-        label: v.registration_number,
-        ...(isUnassignedVehicle(v)
-            ? { badge: 'Unassigned — contact finance', disabled: true }
-            : billedTo && v.company !== billedTo
-                ? { badge: `${companyShortLabel(v.company)} vehicle`, disabled: true }
-                : { badge: v.vehicle_sites?.map(s => s.site_name).join(', ') || undefined }),
-    }))
     const unassignedVehicles = new Set(vehicles.filter(isUnassignedVehicle).map(v => v.registration_number))
 
-    const addVehicle = vehicleNumber => {
-        if (!vehicleNumber) return
-        const own = vehicleSites.get(vehicleNumber) ?? []
-        setLines(prev => [...prev, newLine({ vehicle_number: vehicleNumber, site: own.length === 1 ? own[0] : '' })])
+    // The bill lines' Vehicles pick: every active vehicle of the Billed to company, in
+    // registration order — one entry per row for a vehicle already on the invoice — so
+    // nothing moves as vehicles are ticked. A vehicle finance has not assigned (MAIN-155), or
+    // one of the other company (MAIN-161), isn't offered; one already on the invoice stays,
+    // and its row says what is wrong.
+    const vehiclePick = {
+        options: () => {
+            if (!billedTo) return [{ value: 'veh:', label: 'Choose Billed to first', disabled: true }]
+            const regs = new Set(vehicles.map(v => v.registration_number))
+            // A row whose vehicle has since left the active list keeps its place on top.
+            const gone = visibleRows.filter(r => !regs.has(r.vehicle_number))
+            return [
+                ...gone.map(r => ({ value: r.key, label: rowLabel(r.key), badge: r.site || undefined })),
+                ...vehicles.flatMap(v => {
+                    const own = rowsOfVehicle(v.registration_number)
+                    if (own.length > 0) return own.map(r => ({ value: r.key, label: rowLabel(r.key), badge: r.site || undefined }))
+                    // Only the Billed to company's vehicles are offered (MAIN-234).
+                    if (isUnassignedVehicle(v) || v.company !== billedTo) return []
+                    return [{
+                        value: `veh:${v.registration_number}`,
+                        label: v.registration_number,
+                        badge: v.vehicle_sites?.map(x => x.site_name).join(', ') || undefined,
+                    }]
+                }),
+            ]
+        },
+        labelOf: rowLabel,
+        // A vehicle not yet on the invoice gets its row; one dropped earlier gets its old row
+        // back, with what was chosen on it.
+        resolve: value => {
+            if (!value.startsWith('veh:')) return value
+            const reg = value.slice(4)
+            if (!reg) return null
+            const earlier = rows.find(r => r.vehicle_number === reg && !visibleRows.includes(r))
+            if (earlier) return earlier.key
+            const own = vehicleSites.get(reg) ?? []
+            const row = newLine({ vehicle_number: reg, site: own.length === 1 ? own[0] : '' })
+            setRows(prev => [...prev, row])
+            return row.key
+        },
     }
-    const setLine = (key, fields) => setLines(prev => prev.map(l => (l.key === key ? { ...l, ...fields } : l)))
-    const removeLine = key => setLines(prev => prev.filter(l => l.key !== key))
-    const rateForAllValid = Number.isFinite(lineAmount({ rate: rateForAll, quantity: '1' }))
-    const applyRateToAll = () => setLines(prev => prev.map(l => ({ ...l, rate: rateForAll })))
+
+    const setLine = (key, fields) => setRows(prev => prev.map(l => (l.key === key ? { ...l, ...fields } : l)))
+    // Removing a vehicle takes it off every bill line; a line left with none says so.
+    const removeLine = key => {
+        const reg = rowByKey.get(key)?.vehicle_number
+        setRows(prev => prev.filter(l => l.key !== key))
+        setInvoiceForm(f => ({
+            ...f,
+            lines: f.lines.map(l => {
+                if (!(l.vehicles ?? []).includes(key)) return l
+                const left = l.vehicles.filter(k => k !== key)
+                return { ...l, vehicles: left, removedVehicle: left.length === 0 && !l.allVehicles ? reg : null }
+            }),
+        }))
+    }
+    const addWorkType = row => {
+        const own = vehicleSites.get(row.vehicle_number) ?? []
+        setRows(prev => [...prev, newLine({ vehicle_number: row.vehicle_number, site: row.site || (own.length === 1 ? own[0] : ''), pinned: true })])
+    }
 
     const handleSave = async () => {
         setSaveError(null)
@@ -284,11 +384,12 @@ function BatchForm({ batch }) {
                 batchId: batch?.id,
                 batch: { supplier_id: supplierId, invoice_url: invoiceUrl, billed_to: billedTo, activity_time: activityTime },
                 invoice: {
-                    ...invoiceFormToRow(invoiceForm, { gst: true }),
+                    ...invoiceFormToRow(invoiceForm, { lines: true, vehicles: true }),
                     ...(rejected ? { resubmit: true, resubmit_note: resubmitNote.trim() || null } : {}),
                 },
-                lines: lines.map(l => ({
+                lines: visibleRows.map(l => ({
                     id: l.id,
+                    key: l.key,
                     vehicle_number: l.vehicle_number,
                     site: l.site,
                     work_type: l.work_type,
@@ -296,8 +397,6 @@ function BatchForm({ batch }) {
                     issue_category: isOther(l) && raisesWork(l, batchId) ? (l.issue_category || null) : null,
                     odometer: l.odometer.trim() || null,
                     location_id: l.location_id || null,
-                    rate: l.rate,
-                    quantity: l.quantity,
                     job_card_id: l.job_card_id || null,
                 })),
             })
@@ -320,13 +419,13 @@ function BatchForm({ batch }) {
                 {batch ? `Multi-vehicle invoice ${formatBatchNumber(batch.batch_number)}` : 'New multi-vehicle invoice'}
             </h1>
             <p className="text-sm text-gray-500 -mt-2">
-                One vendor invoice covering several vehicles. Each bus gets a ticket and an outsourced job card, so its supervisor can rate the work. Link one that already exists, or leave it empty and one is raised when you save.
+                One vendor invoice covering several vehicles. Each vehicle gets a ticket and an outsourced job card, so its supervisor can rate the work. Link one that already exists, or leave it empty and one is raised when you save.
             </p>
             {rejected && (
                 <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                     Rejected by finance: {batch.invoice.finance_remark || '—'}
                     <span className="block text-xs text-red-700 mt-0.5">
-                        Correct it below and resubmit — the vendor, the lines, the invoice details or the file. Saving resubmits it to finance.
+                        Correct it below and resubmit — the vendor, the bill lines, the vehicles, the invoice details or the file. Saving resubmits it to finance.
                     </span>
                 </p>
             )}
@@ -355,45 +454,37 @@ function BatchForm({ batch }) {
                 </div>
             </section>
 
-            {/* ── Vehicles and work ────────────────────────────────────────── */}
+            {/* ── Invoice details and bill lines (MAIN-234) ───────────────── */}
+            <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
+                <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">Invoice details</h2>
+                <JobCardInvoiceFields
+                    form={invoiceForm}
+                    setForm={setInvoiceForm}
+                    errors={invoiceErrs}
+                    showErrors={showErrors}
+                    todayStr={todayStr}
+                    parts={parts}
+                    idPrefix="mvi-invoice"
+                    vehicles={vehiclePick}
+                    activityTime={{ value: activityTime, onChange: setActivityTime, error: activityTimeErr }}
+                    title="Bill lines"
+                    intro="Type each line as it is printed on the supplier's bill, and pick the vehicles it is for."
+                />
+            </section>
+
+            {/* ── Vehicles and work, filled in from the bill lines ─────────── */}
             <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
                     <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider">
-                        Vehicles and work {lines.length > 0 && <span className="text-gray-400 normal-case">({lines.length})</span>}
+                        Vehicles and work {visibleRows.length > 0 && <span className="text-gray-400 normal-case">({visibleRows.length})</span>}
                     </h2>
-                    <div className="flex items-center gap-1.5">
-                        <input
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            value={rateForAll}
-                            onChange={e => setRateForAll(e.target.value)}
-                            placeholder="Rate ₹"
-                            aria-label="Rate to apply to all lines"
-                            className="w-24 text-xs border border-gray-300 rounded-lg px-2 py-1 text-right focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                        <button
-                            type="button"
-                            onClick={applyRateToAll}
-                            disabled={!rateForAllValid || lines.length === 0}
-                            title={lines.length === 0 ? 'Add vehicles first' : !rateForAllValid ? 'Enter a rate first' : undefined}
-                            className="text-xs px-2.5 py-1 text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50 disabled:opacity-40 disabled:cursor-not-allowed"
-                        >
-                            Apply rate to all lines
-                        </button>
-                    </div>
+                    <p className="text-xs text-gray-500 mt-1">
+                        A row appears when a vehicle is first picked on a bill line, and goes when no line names it. Site is filled in when the vehicle has one site; Type of work, Odometer and Job card are chosen here. Amount is worked out from the bill lines: each line's total after the discount is shared evenly between the vehicles it names, and the Round off evenly between all the vehicles, so they add up to the Approved Amount.
+                    </p>
                 </div>
 
-                <SearchableSelect
-                    value=""
-                    onChange={addVehicle}
-                    options={vehicleOptions}
-                    placeholder={billedTo ? 'Search a registration number to add a line...' : 'Choose Billed to first'}
-                    disabled={!billedTo}
-                />
-
-                {lines.length === 0 ? (
-                    <p className={`text-xs ${showErrors ? 'text-red-600' : 'text-gray-400 italic'}`}>No vehicles added yet.</p>
+                {visibleRows.length === 0 ? (
+                    <p className={`text-xs ${showErrors ? 'text-red-600' : 'text-gray-400 italic'}`}>No vehicles yet — pick them on the bill lines above.</p>
                 ) : (
                     <div className="overflow-x-auto">
                         <table className="min-w-full text-sm">
@@ -403,22 +494,28 @@ function BatchForm({ batch }) {
                                     <th className="text-left font-medium py-1 px-2">Site</th>
                                     <th className="text-left font-medium py-1 px-2">Type of work</th>
                                     <th className="text-right font-medium py-1 pl-2 pr-5">Odometer (km)</th>
-                                    <th className="text-right font-medium py-1 pl-2 pr-5">Rate (₹)</th>
-                                    <th className="text-right font-medium py-1 pl-2 pr-5">Qty</th>
                                     <th className="text-right font-medium py-1 px-2">Amount</th>
                                     <th className="text-left font-medium py-1 px-2">Job card</th>
                                     <th className="w-8" />
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-100">
-                                {lines.map((line, i) => {
-                                    const amount = lineAmount(line)
+                                {visibleRows.map(line => {
+                                    const amount = amounts.get(line.key)
                                     const own = vehicleSites.get(line.vehicle_number) ?? []
                                     const duplicate = duplicateKeys.has(line.key)
+                                    const noLine = onNoLine.includes(line)
                                     return (
                                         <tr key={line.key} className="align-top">
                                             <td className="py-1.5 pt-3.5 font-mono text-gray-800 whitespace-nowrap">
                                                 {line.vehicle_number}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => addWorkType(line)}
+                                                    className="block font-sans text-xs text-blue-600 hover:underline mt-0.5"
+                                                >
+                                                    + another type of work
+                                                </button>
                                                 {wrongCompany.has(line.key) && (
                                                     <p className="font-sans text-xs text-red-600 whitespace-normal max-w-[12rem]">
                                                         {companyShortLabel(companyOf.get(line.vehicle_number))} vehicle — remove it or change Billed to
@@ -427,6 +524,11 @@ function BatchForm({ batch }) {
                                                 {unassignedVehicles.has(line.vehicle_number) && (
                                                     <p className="font-sans text-xs text-red-600 whitespace-normal max-w-[12rem]">
                                                         {unassignedVehicleMessage(line.vehicle_number)}
+                                                    </p>
+                                                )}
+                                                {noLine && (
+                                                    <p className="font-sans text-xs text-red-600 whitespace-normal max-w-[12rem]">
+                                                        {line.vehicle_number} is on no bill line. Pick it on a bill line, or remove it.
                                                     </p>
                                                 )}
                                             </td>
@@ -447,7 +549,7 @@ function BatchForm({ batch }) {
                                                             compact
                                                         />
                                                     )}
-                                                    {siteNeedsWorkshop(line.site, mappedSites) && needsNewCard(line, batchId, lines) && (
+                                                    {siteNeedsWorkshop(line.site, mappedSites) && needsNewCard(line, batchId, visibleRows) && (
                                                         <div className="mt-1 space-y-0.5">
                                                             <CustomSelect
                                                                 value={line.location_id}
@@ -459,7 +561,7 @@ function BatchForm({ batch }) {
                                                             />
                                                             {lacksWorkshop(line) && (
                                                                 <p className={`text-xs ${showErrors ? 'text-red-600' : 'text-gray-500'}`}>
-                                                                    {workshopError(line, batchId, mappedSites, lines)}
+                                                                    {workshopError(line, batchId, mappedSites, visibleRows)}
                                                                 </p>
                                                             )}
                                                         </div>
@@ -517,31 +619,16 @@ function BatchForm({ batch }) {
                                                     <p className="text-xs text-red-600 text-right">{odometerError(line.odometer)}</p>
                                                 )}
                                             </td>
-                                            <td className="py-1.5 px-2 min-w-[6.5rem]">
-                                                <input
-                                                    type="number"
-                                                    min="0.01"
-                                                    step="0.01"
-                                                    value={line.rate}
-                                                    onChange={e => setLine(line.key, { rate: e.target.value })}
-                                                    placeholder="0.00"
-                                                    aria-label={`Rate for ${line.vehicle_number}`}
-                                                    className={`${inputClass(showErrors && summary.invalid.includes(i), 'py-1')} text-right mt-1`}
-                                                />
-                                            </td>
-                                            <td className="py-1.5 px-2 min-w-[4.5rem]">
-                                                <input
-                                                    type="number"
-                                                    min="1"
-                                                    step="1"
-                                                    value={line.quantity}
-                                                    onChange={e => setLine(line.key, { quantity: e.target.value })}
-                                                    aria-label={`Quantity for ${line.vehicle_number}`}
-                                                    className={`${inputClass(showErrors && summary.invalid.includes(i), 'py-1')} text-right mt-1`}
-                                                />
-                                            </td>
                                             <td className="py-1.5 px-2 text-right text-gray-800 whitespace-nowrap pt-3.5">
-                                                {Number.isFinite(amount) ? fmtPaise(amount) : '—'}
+                                                {amount != null ? (
+                                                    <span className="inline-flex items-center gap-1">
+                                                        {fmtPaise(amount)}
+                                                        <FormulaTip
+                                                            title={`${line.vehicle_number}: how its Amount was worked out`}
+                                                            text={shareExplanation(line.key, shareLines, roundOffPaise, rowKeys, amount)}
+                                                        />
+                                                    </span>
+                                                ) : '—'}
                                             </td>
                                             <td className="py-1.5 px-2 min-w-[15rem]">
                                                 {line.job_card_id && raisesWork(line, batchId) ? (
@@ -558,7 +645,7 @@ function BatchForm({ batch }) {
                                                 <button
                                                     type="button"
                                                     onClick={() => removeLine(line.key)}
-                                                    aria-label={`Remove line for ${line.vehicle_number}`}
+                                                    aria-label={`Remove ${line.vehicle_number}`}
                                                     className="p-1 rounded text-gray-400 hover:text-red-600 hover:bg-red-50"
                                                 >
                                                     <XMarkIcon className="w-4 h-4" />
@@ -572,21 +659,9 @@ function BatchForm({ batch }) {
                     </div>
                 )}
 
-                {lines.length > 0 && <LinesTotal summary={summary} problems={problems} />}
-            </section>
-
-            {/* ── Invoice details + file ───────────────────────────────────── */}
-            <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
-                <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">Invoice Details</h2>
-                <InvoiceDetailsFields
-                    form={invoiceForm}
-                    setForm={setInvoiceForm}
-                    errors={invoiceErrs}
-                    showErrors={showErrors}
-                    todayStr={todayStr}
-                    gst
-                    activityTime={{ value: activityTime, onChange: setActivityTime, error: activityTimeErr }}
-                />
+                {visibleRows.length > 0 && (
+                    <VehiclesTotal shared={sharedTotal} approved={totals.approved} problems={problems} worked={applied.ok} />
+                )}
             </section>
 
             <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
@@ -621,14 +696,14 @@ function BatchForm({ batch }) {
             <button
                 type="button"
                 onClick={handleSave}
-                disabled={save.isPending || !linesReady}
+                disabled={save.isPending || !rowsReady}
                 className="w-full py-3 rounded-xl text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed"
             >
                 {save.isPending ? 'Saving…' : rejected ? 'Resubmit to finance' : batch ? 'Save changes' : 'Save multi-vehicle invoice'}
             </button>
-            {!linesReady && (
+            {!rowsReady && (
                 <p className="text-xs text-gray-500 text-center -mt-2">
-                    Save is enabled once every vehicle belongs to the company billed, every line has a site, a type of work, a rate and a quantity (and a category for Other, and a workshop where the site has none), and the amounts add up to the approved amount.
+                    Save is enabled once every vehicle belongs to the company billed, every bill line is complete and names its vehicles, every vehicle has a site, a type of work (and a category for Other, and a workshop where the site has none), and the amounts add up.
                 </p>
             )}
 
@@ -780,40 +855,38 @@ function JobCardPicker({ line, jobCards, onChange }) {
 }
 
 /**
- * Running total of the vehicle lines against the approved amount. What lines still lack
- * is named before the total is judged: an unusable line counts for nothing, so the
- * others can add up while a vehicle still has no rate.
+ * The vehicles' Amounts against the Approved Amount (MAIN-232). They always add up once
+ * every bill line names its vehicles; until then the rest is still to share. What the rows
+ * still lack is named first.
  */
-function LinesTotal({ summary, problems }) {
-    const { total, approved, difference, invalid } = summary
-    const plural = n => `${n} line${n === 1 ? '' : 's'}`
+function VehiclesTotal({ shared, approved, problems, worked }) {
+    const plural = n => `${n} vehicle${n === 1 ? '' : 's'}`
     const need = (n, what) => <span className="text-amber-700">{plural(n)} need{n === 1 ? 's' : ''} {what}</span>
     let status
-    if (problems.company > 0) status = <span className="text-red-600">{plural(problems.company)} {problems.company === 1 ? 'has a vehicle' : 'have vehicles'} of the other company</span>
+    if (problems.company > 0) status = <span className="text-red-600">{plural(problems.company)} of the other company</span>
     else if (problems.duplicate > 0) status = <span className="text-red-600">The same vehicle has the same work twice</span>
+    else if (problems.noLine > 0) status = <span className="text-red-600">{plural(problems.noLine)} on no bill line</span>
     else if (problems.work > 0) status = need(problems.work, 'a type of work')
-    else if (invalid.length > 0) status = need(invalid.length, 'a rate and quantity')
     else if (problems.site > 0) status = need(problems.site, 'a site')
     else if (problems.category > 0) status = need(problems.category, 'a category')
     else if (problems.workshop > 0) status = need(problems.workshop, 'a workshop')
     else if (problems.odometer > 0) status = need(problems.odometer, 'a whole-km odometer')
-    else if (!Number.isFinite(approved) || approved === 0) status = <span className="text-gray-500">Enter the approved amount</span>
-    else if (difference === 0) status = <span className="text-green-700">✓ Adds up to the approved amount</span>
-    else if (difference > 0) status = <span className="text-amber-700">{fmtPaise(difference)} left to allocate</span>
-    else status = <span className="text-red-600">{fmtPaise(-difference)} over the approved amount</span>
+    else if (!worked || !Number.isFinite(approved)) status = <span className="text-gray-500">Worked out once the bill lines and the Approved Amount are complete</span>
+    else if (shared === approved) status = <span className="text-green-700">✓ Vehicles add up to the approved {fmtPaise(approved)}.</span>
+    else status = <span className="text-amber-700">Vehicles add up to {fmtPaise(shared)} of {fmtPaise(approved)} approved. {fmtPaise(approved - shared)} still to share.</span>
 
-    return (
-        <div className="flex items-center justify-between border-t border-gray-100 pt-2 text-sm">
-            <span className="text-gray-700">
-                Total <span className="font-semibold">{fmtPaise(total)}</span>
-                {Number.isFinite(approved) && approved > 0 && <> of {fmtPaise(approved)}</>}
-            </span>
-            {status}
-        </div>
-    )
+    return <div className="border-t border-gray-100 pt-2 text-sm text-right">{status}</div>
 }
 
 function BatchReadOnly({ batch, lockedByFinance }) {
+    // MAIN-234: an invoice with bill lines shows them, and each vehicle's worked-out Amount.
+    const hasBill = Array.isArray(batch.invoice?.invoice_lines)
+    const rowsOf = reg => batch.vehicles.filter(v => v.vehicle_number === reg)
+    const vehicleLabel = key => {
+        const v = batch.vehicles.find(x => x.id === key)
+        if (!v) return 'Removed'
+        return rowsOf(v.vehicle_number).length > 1 ? `${v.vehicle_number} · ${workTypeLabel(v)}` : v.vehicle_number
+    }
     return (
         <>
             <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
@@ -859,7 +932,7 @@ function BatchReadOnly({ batch, lockedByFinance }) {
                                 <th className="text-left font-medium py-1">Vehicle</th>
                                 <th className="text-left font-medium py-1 px-2">Site</th>
                                 <th className="text-left font-medium py-1 px-2">Type of work</th>
-                                <th className="text-right font-medium py-1 px-2">Rate × Qty</th>
+                                {!hasBill && <th className="text-right font-medium py-1 px-2">Rate × Qty</th>}
                                 <th className="text-right font-medium py-1 px-2">Amount</th>
                                 <th className="text-left font-medium py-1 px-2">Job card</th>
                             </tr>
@@ -874,9 +947,11 @@ function BatchReadOnly({ batch, lockedByFinance }) {
                                     </td>
                                     <td className="py-1.5 px-2 text-gray-700">{v.site || '—'}</td>
                                     <td className="py-1.5 px-2 text-gray-700">{workTypeLabel(v)}</td>
-                                    <td className="py-1.5 px-2 text-right text-gray-600 whitespace-nowrap">
-                                        {v.rate != null ? `${fmtMoney(v.rate)} × ${v.quantity}` : '—'}
-                                    </td>
+                                    {!hasBill && (
+                                        <td className="py-1.5 px-2 text-right text-gray-600 whitespace-nowrap">
+                                            {v.rate != null ? `${fmtMoney(v.rate)} × ${v.quantity}` : '—'}
+                                        </td>
+                                    )}
                                     <td className="py-1.5 px-2 text-right text-gray-800">{fmtMoney(v.amount)}</td>
                                     <td className="py-1.5 px-2">
                                         {v.linked_job_card?.source_batch_service_id === batch.id ? (
@@ -896,7 +971,11 @@ function BatchReadOnly({ batch, lockedByFinance }) {
 
             <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
                 <h2 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">Invoice Details</h2>
-                <InvoiceDetailsReadOnly invoice={batch.invoice} gst activityTime={batch.activity_time ?? null} />
+                {hasBill ? (
+                    <JobCardInvoiceReadOnly invoice={batch.invoice} vehicleLabel={vehicleLabel} activityTime={timeFromRow(batch.activity_time) || null} />
+                ) : (
+                    <InvoiceDetailsReadOnly invoice={batch.invoice} gst activityTime={batch.activity_time ?? null} />
+                )}
             </section>
 
             <section className="bg-white rounded-xl shadow-sm border border-gray-200 p-4">

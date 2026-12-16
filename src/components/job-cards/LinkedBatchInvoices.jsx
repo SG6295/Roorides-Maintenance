@@ -36,7 +36,8 @@ export default function LinkedBatchInvoices({ jobCardId, enabled, raised = false
                             <span className="text-gray-500"> · Invoice {line.batch.invoice?.invoice_no || '—'}</span>
                             <span className="text-gray-500">
                                 {' · '}{workTypeLabel(line)}
-                                {' · '}{line.quantity} × {fmtMoney(line.rate)} = {fmtMoney(line.amount)}
+                                {/* A vehicle's share of a bill-line invoice is stored as Amount × 1 (MAIN-234). */}
+                                {' · '}{Number(line.quantity) === 1 ? fmtMoney(line.amount) : `${line.quantity} × ${fmtMoney(line.rate)} = ${fmtMoney(line.amount)}`}
                                 {line.batch.invoice?.date_of_activity && ` · ${fmtDate(line.batch.invoice.date_of_activity)}`}
                             </span>
                         </div>

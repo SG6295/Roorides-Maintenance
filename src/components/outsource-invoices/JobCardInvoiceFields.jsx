@@ -10,6 +10,7 @@ import { formatDate } from '../../utils/datetime'
 import { paiseToInput } from '../../utils/settlement'
 import {
     LINE_TYPES,
+    applyAgreed,
     changeLine,
     emptyLine,
     filledLines,
@@ -17,32 +18,42 @@ import {
     gstSummary,
     invoiceTotals,
     lineBoxValue,
+    lineFinalPaise,
+    agreedNote,
     lineTypeLabel,
+    savedFinalLines,
     savedIssueShares,
-    savedToLines,
 } from '../../utils/invoiceLines'
 import { fmtMoney, fmtPaise } from './format'
+import VehiclesPick from './VehiclesPick'
+import { ACTIVITY_TIME_HINT } from '../../utils/activityTime'
 
 /**
- * An outsourced job card's invoice, entered line by line (MAIN-214) — shared by the job
- * card page and the Resubmit popup. The form's values and rules are in invoiceForm.js
- * (`{ lines: true }`) and the arithmetic in utils/invoiceLines.js.
+ * An invoice entered line by line — an outsourced job card's (MAIN-214), shared by the job
+ * card page and the Resubmit popup, and a multi-vehicle invoice's (MAIN-234). The form's
+ * values and rules are in invoiceForm.js (`{ lines: true }`) and the arithmetic in
+ * utils/invoiceLines.js.
  *
- * The exec types the supplier's bill as it is printed; the GST summary, the Invoice Value
- * and each work item's cost are worked out. `issues` are the job card's work items and
- * `parts` the Parts Catalog.
+ * The exec types the supplier's bill as it is printed; the GST summary, Bill as printed and
+ * each work item's cost are worked out. Typing a lower Approved Amount — or the discount
+ * agreed with the vendor — spreads that discount over the lines (MAIN-234); the Invoice
+ * Value is the Approved Amount. `issues` are the job card's work items and `parts` the Parts
+ * Catalog. A multi-vehicle invoice passes `vehicles` ({ options(line), labelOf(key),
+ * resolve(value) }) instead of `issues`, so each line names its vehicles, and
+ * `activityTime` for its Time of Activity.
  */
 
 const NEW_PART = '__new_part__'
 const NO_ISSUE = '__none__'
 
-const LINE_GRID = 'grid gap-2 grid-cols-2 lg:grid-cols-[6rem_minmax(0,1fr)_8.5rem_6rem_5.5rem_6.5rem_6rem_5rem_7rem_1.25rem]'
+// Type, Particulars, Work item / Vehicles, HSN / SAC, Qty, Rate, Disc %, Discount, GST, Line total, remove.
+const LINE_GRID = 'grid gap-2 grid-cols-2 lg:grid-cols-[5.5rem_minmax(0,1fr)_8.5rem_4.5rem_5rem_6rem_4.25rem_5.25rem_5rem_6.25rem_1.25rem]'
 const BOX = 'w-full text-sm border rounded-lg px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500'
 const NUM = `${BOX} no-spinner text-right tabular-nums`
 
 const LINE_BOX_LABELS = {
     type: 'Type', description: 'Particulars', issueId: 'Work item', hsn: 'HSN / SAC', quantity: 'Qty',
-    rate: 'Rate before GST', discount: 'Discount', gstRate: 'GST', total: 'Line total',
+    rate: 'Rate before GST', discount: 'Discount', gstRate: 'GST', total: 'Line total', vehicles: 'Vehicles',
 }
 
 const issueLabel = issue => `${issue.issue_number} · ${issue.description}`
@@ -108,7 +119,7 @@ export function CostPerWorkItem({ issues, shares, approved, note }) {
     )
 }
 
-const SHARE_NOTE = 'A line is charged to the work item picked on it. Lines with no work item, and the Round off, are split evenly across the work items. If the Approved Amount is lower than the Invoice Value, every share is lowered in the same proportion.'
+const SHARE_NOTE = 'A line is charged to the work item picked on it, after the discount. Lines with no work item, and the Round off, are split evenly across the work items.'
 
 function TotalRow({ label, hint, htmlFor, children, strong = false }) {
     return (
@@ -122,7 +133,7 @@ function TotalRow({ label, hint, htmlFor, children, strong = false }) {
     )
 }
 
-export default function JobCardInvoiceFields({ form, setForm, errors, showErrors, todayStr, optional = false, issues = [], parts = [], idPrefix = 'jc-invoice', children }) {
+export default function JobCardInvoiceFields({ form, setForm, errors, showErrors, todayStr, optional = false, issues = [], parts = [], idPrefix = 'jc-invoice', vehicles = null, activityTime = null, title = 'Invoice lines', intro = "Type each line as it is printed on the supplier's bill.", children }) {
     const req = optional ? null : <span className="text-red-500">*</span>
     const star = <span className="text-red-500">*</span>
     const [newPartFor, setNewPartFor] = useState(null)
@@ -157,8 +168,11 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
 
     const totals = invoiceTotals(form)
     const hasLines = filledLines(form.lines).length > 0
-    const summary = gstSummary(form.lines)
-    const shares = hasLines ? formIssueShares(form, issues.map(i => i.id)) : null
+    const applied = applyAgreed(form)
+    const finalOf = new Map(filledLines(applied.lines).map(l => [l.key, lineFinalPaise(l)]))
+    const hasAgreed = totals.agreed > 0 && applied.ok
+    const summary = gstSummary(applied.lines)
+    const shares = hasLines && !vehicles ? formIssueShares(form, issues.map(i => i.id)) : null
     const text = paise => (Number.isNaN(paise) ? '' : paiseToInput(paise))
     const payable = !Number.isNaN(totals.approved) && form.advanceAmount !== '' && !Number.isNaN(parseFloat(form.advanceAmount))
         ? totals.approved - Math.round(parseFloat(form.advanceAmount) * 100)
@@ -166,16 +180,32 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
 
     // errors.lines follows the filled lines, in order.
     const filledIndex = new Map(filledLines(shown).map((l, n) => [l.key, n]))
-    const errorsOf = line => (showErrors && errors.lines?.[filledIndex.get(line.key)]) || {}
+    const errorsOf = line => {
+        const e = errors.lines?.[filledIndex.get(line.key)] || {}
+        if (showErrors) return e
+        // A multi-vehicle line's vehicle problem (a part shared unevenly, a vehicle removed)
+        // is said at once, as the vehicles are picked (MAIN-234).
+        return e.vehicles && ((line.vehicles?.length ?? 0) > 0 || line.allVehicles || line.removedVehicle) ? { vehicles: e.vehicles } : {}
+    }
     const border = bad => (bad ? 'border-red-400' : 'border-gray-300')
     const fieldClass = bad => `${BOX} ${border(bad)}`
 
     const issueOptions = [{ value: NO_ISSUE, label: 'Split evenly' }, ...issues.map(i => ({ value: i.id, label: issueLabel(i) }))]
 
+    // A typed Approved Amount below the bill is the discount agreed with the vendor; typing
+    // that discount instead sets the Approved Amount (MAIN-234).
+    const typeAgreed = value => setForm(f => {
+        const bill = invoiceTotals(f).bill
+        if (value === '' || Number.isNaN(bill)) return { ...f, approvedAmount: '', approvedEntered: false }
+        const paise = Math.round(parseFloat(value) * 100)
+        return Number.isNaN(paise) ? f : { ...f, approvedAmount: paiseToInput(bill - paise), approvedEntered: true }
+    })
+    const agreedText = Number.isNaN(totals.agreed) || !hasLines ? '' : paiseToInput(Math.max(totals.agreed, 0))
+
     return (
         <div className="space-y-4">
             {/* ── The bill's header ── */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className={`grid grid-cols-2 gap-3 ${activityTime ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
                 <div>
                     <label htmlFor={`${idPrefix}-date`} className="block text-xs font-medium text-gray-600 mb-1">Date of Activity {req}</label>
                     <input
@@ -188,6 +218,19 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                     />
                     {showErrors && errors.dateOfActivity && <p className="text-xs text-red-600 mt-0.5">{errors.dateOfActivity}</p>}
                 </div>
+                {activityTime && (
+                    <div>
+                        <label htmlFor="activity-time" className="block text-xs font-medium text-gray-600 mb-1">Time of Activity {req}</label>
+                        <input
+                            id="activity-time"
+                            type="time"
+                            value={activityTime.value}
+                            onChange={e => activityTime.onChange(e.target.value)}
+                            className={`w-full text-sm border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 ${border(showErrors && activityTime.error)}`}
+                        />
+                        {showErrors && activityTime.error && <p className="text-xs text-red-600 mt-0.5">{activityTime.error}</p>}
+                    </div>
+                )}
                 <div>
                     <label htmlFor={`${idPrefix}-no`} className="block text-xs font-medium text-gray-600 mb-1">Invoice No {req}</label>
                     <input
@@ -224,25 +267,31 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                     {showErrors && errors.maintenancePaymentStatus && <p className="text-xs text-red-600 mt-0.5">{errors.maintenancePaymentStatus}</p>}
                 </div>
             </div>
+            {activityTime && <p className="text-xs text-gray-500 -mt-2">{ACTIVITY_TIME_HINT}</p>}
 
             {/* ── Invoice lines ── */}
             <div className="space-y-2">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                    <h3 className="text-sm font-semibold text-gray-700">Invoice lines {req}</h3>
-                    <p className="text-xs text-gray-500">Type each line as it is printed on the supplier's bill.</p>
+                    <h3 className="text-sm font-semibold text-gray-700">{title} {req}</h3>
+                    <p className="text-xs text-gray-500">{intro}</p>
                 </div>
                 <p className="text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
                     Type <strong>either</strong> Rate before GST <strong>or</strong> Line total (incl. GST) — the other is worked out from Qty, Discount and GST.
-                    A blank Discount counts as ₹0. HSN / SAC and Work item are the only boxes that may be left empty{issues.length > 1 && <> — but a Part line needs its Work item, so the old part can get its scrap decision when the job card is closed</>}.
+                    Type a discount printed on the bill as Disc % or Discount (₹); blank counts as ₹0.
+                    {vehicles
+                        ? <> HSN / SAC is the only box that may be left empty.</>
+                        : <> HSN / SAC and Work item are the only boxes that may be left empty{issues.length > 1 && <> — but a Part line needs its Work item, so the old part can get its scrap decision when the job card is closed</>}.</>}
+                    {hasAgreed && <> The discount agreed with the vendor is spread over the lines, so their Disc % and Discount show it and can't be typed; clear the agreed discount to change a line's own discount.</>}
                 </p>
 
                 <div className={`hidden lg:grid ${LINE_GRID} items-end px-0.5 text-xs font-medium text-gray-500`}>
                     <span>Type {star}</span>
                     <span>Particulars {star}</span>
-                    <span>Work item</span>
+                    {vehicles ? <span>Vehicles {star}</span> : <span>Work item</span>}
                     <span>HSN / SAC</span>
                     <span className="text-right">Qty {star}</span>
                     <span className="text-right">Rate before GST (₹) {star}</span>
+                    <span className="text-right">Disc %</span>
                     <span className="text-right">Discount (₹)</span>
                     <span>GST {star}</span>
                     <span className="text-right">Line total (₹) {star}</span>
@@ -251,7 +300,12 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
 
                 {shown.map((line, i) => {
                     const e = errorsOf(line)
-                    const problems = Object.entries(e).map(([box, msg]) => `${LINE_BOX_LABELS[box]}: ${msg}`)
+                    const problems = Object.entries(e).map(([box, msg]) => (/[.]$/.test(msg) ? msg : `${LINE_BOX_LABELS[box]}: ${msg}`))
+                    const fin = finalOf.get(line.key)
+                    // With an agreed discount the line shows its whole discount, read-only.
+                    const gross = fin ? fin.before + fin.discount : null
+                    const shownPct = hasAgreed && fin && gross > 0 ? (fin.discount * 100 / gross).toFixed(2) : line.discountMode === 'pct' ? line.discountPct : ''
+                    const shownDiscount = hasAgreed && fin ? paiseToInput(fin.discount) : line.discountMode === 'pct' ? (fin && fin.discount ? paiseToInput(fin.discount) : '') : line.discount
                     return (
                         <div key={line.key} className="space-y-1">
                             <div className={`${LINE_GRID} items-start`}>
@@ -302,13 +356,22 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                                 {line.type === 'part' && newPartFor === line.key && (
                                     <><span className="hidden lg:block" /><span className="hidden lg:block" /></>
                                 )}
-                                <CustomSelect
-                                    compact
-                                    value={line.issueId || NO_ISSUE}
-                                    onChange={v => update(i, { issueId: v === NO_ISSUE ? '' : v })}
-                                    options={issueOptions}
-                                    error={!!e.issueId}
-                                />
+                                {vehicles ? (
+                                    <VehiclesPick
+                                        line={line}
+                                        vehicles={vehicles}
+                                        error={!!e.vehicles}
+                                        onChange={patch => update(i, { ...patch, removedVehicle: null })}
+                                    />
+                                ) : (
+                                    <CustomSelect
+                                        compact
+                                        value={line.issueId || NO_ISSUE}
+                                        onChange={v => update(i, { issueId: v === NO_ISSUE ? '' : v })}
+                                        options={issueOptions}
+                                        error={!!e.issueId}
+                                    />
+                                )}
                                 <input
                                     type="text"
                                     aria-label="HSN or SAC"
@@ -346,12 +409,27 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                                 <input
                                     type="number"
                                     min="0"
+                                    max="100"
+                                    step="0.01"
+                                    aria-label="Discount %"
+                                    value={shownPct}
+                                    readOnly={hasAgreed}
+                                    onChange={ev => update(i, { discountPct: ev.target.value })}
+                                    placeholder="0"
+                                    title={hasAgreed ? 'Includes the discount agreed with the vendor' : undefined}
+                                    className={`${NUM} ${border(e.discount)} ${hasAgreed ? 'bg-gray-50 text-gray-700' : ''}`}
+                                />
+                                <input
+                                    type="number"
+                                    min="0"
                                     step="0.01"
                                     aria-label="Discount"
-                                    value={line.discount}
+                                    value={shownDiscount}
+                                    readOnly={hasAgreed}
                                     onChange={ev => update(i, { discount: ev.target.value })}
                                     placeholder="0.00"
-                                    className={`${NUM} ${border(e.discount)}`}
+                                    title={hasAgreed && fin ? `${paiseToInput(fin.agreed)} of it is the line's share of the agreed discount` : undefined}
+                                    className={`${NUM} ${border(e.discount)} ${hasAgreed ? 'bg-gray-50 text-gray-700' : ''}`}
                                 />
                                 <CustomSelect
                                     compact
@@ -365,7 +443,9 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                                     min="0"
                                     step="0.01"
                                     aria-label="Line total including GST"
-                                    value={lineBoxValue(line, 'total')}
+                                    value={hasAgreed && fin ? paiseToInput(fin.total) : lineBoxValue(line, 'total')}
+                                    readOnly={hasAgreed}
+                                    title={hasAgreed && fin ? `${paiseToInput(fin.total + fin.agreedTotal)} as printed, less the agreed discount` : undefined}
                                     onChange={ev => update(i, { total: ev.target.value })}
                                     placeholder="0.00"
                                     className={`${NUM} font-medium ${border(e.total)}`}
@@ -387,13 +467,14 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                         Add line
                     </button>
                     <p className="text-xs text-gray-500">
+                        {vehicles && <>The Vehicles pick lists every active vehicle of the Billed to company, plus <strong>All vehicles on this invoice</strong>. </>}
                         A Part line records what the supplier fitted — it does not change our stock.
                     </p>
                 </div>
                 {showErrors && errors.linesMessage && <p className="text-xs text-red-600">{errors.linesMessage}</p>}
             </div>
 
-            {issues.length > 0 && (
+            {!vehicles && issues.length > 0 && (
                 <CostPerWorkItem
                     issues={issues}
                     shares={shares}
@@ -407,14 +488,15 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                 <div className="space-y-2">
                     <div className="flex flex-wrap items-baseline gap-x-3">
                         <h3 className="text-sm font-semibold text-gray-700">GST summary</h3>
-                        <p className="text-xs text-gray-500">Worked out from the lines — nothing to type.</p>
+                        <p className="text-xs text-gray-500">Worked out from the lines, after the discount — nothing to type.</p>
                     </div>
                     <GstSummaryTable summary={summary} />
+                    {hasAgreed && <p className="text-xs text-gray-600 max-w-xl">{agreedNote(totals)}</p>}
                 </div>
 
                 <div className="space-y-2.5">
                     <div className="grid grid-cols-[minmax(0,1fr)_9.5rem] gap-3 text-sm">
-                        <span className="text-gray-600">Lines total</span>
+                        <span className="text-gray-600">Lines total, as printed</span>
                         <span className="text-right tabular-nums pr-2">{fmtPaise(totals.linesTotal)}</span>
                     </div>
                     <TotalRow label="Round off (₹)" hint="As on the bill, ₹1 at most; start with − when the bill rounds down" htmlFor={`${idPrefix}-round`}>
@@ -428,23 +510,21 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                             className={`${NUM} ${border(errors.roundOff)}`}
                         />
                     </TotalRow>
-                    <TotalRow label={<>Invoice Value (₹) {req}</>} hint="Filled in from the lines. Or type the bill's printed total and the Round off is worked out." htmlFor={`${idPrefix}-value`} strong>
+                    <TotalRow label={<>Bill as printed (₹) {req}</>} hint="Filled in from the lines. Or type the bill's printed total and the Round off is worked out." htmlFor={`${idPrefix}-bill`}>
                         <input
-                            id={`${idPrefix}-value`}
+                            id={`${idPrefix}-bill`}
                             type="number"
                             min="0"
                             step="0.01"
-                            value={form.roundEntered === 'value' ? form.invoiceValue : (hasLines ? text(totals.invoiceValue) : '')}
-                            onChange={e => setForm(f => ({ ...f, invoiceValue: e.target.value, roundEntered: e.target.value === '' ? 'round' : 'value', roundOff: e.target.value === '' ? '' : f.roundOff }))}
+                            value={form.roundEntered === 'value' ? form.billAmount : (hasLines ? text(totals.bill) : '')}
+                            onChange={e => setForm(f => ({ ...f, billAmount: e.target.value, roundEntered: e.target.value === '' ? 'round' : 'value', roundOff: e.target.value === '' ? '' : f.roundOff }))}
                             placeholder="0.00"
-                            className={`${NUM} font-semibold ${border(errors.roundOff || (showErrors && errors.invoiceValue))}`}
+                            className={`${NUM} ${border(errors.roundOff)}`}
                         />
                     </TotalRow>
                     {/* A Round off out of range is said at once: it means a line does not match the bill. */}
-                    {(errors.roundOff || (showErrors && errors.invoiceValue)) && (
-                        <p className="text-xs text-red-600">{errors.roundOff || `Invoice Value: ${errors.invoiceValue}`}</p>
-                    )}
-                    <TotalRow label={<>Approved Amount (₹) {req}</>} hint="Starts equal to the Invoice Value; lower it if you approve less." htmlFor={`${idPrefix}-approved`}>
+                    {errors.roundOff && <p className="text-xs text-red-600">{errors.roundOff}</p>}
+                    <TotalRow label={<>Approved Amount (₹) {req}</>} hint="Starts equal to the bill. Type what the vendor agreed to take if it is less; it can't be more than the bill, or ₹0." htmlFor={`${idPrefix}-approved`}>
                         <input
                             id={`${idPrefix}-approved`}
                             type="number"
@@ -455,8 +535,30 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                             placeholder="0.00"
                             className={`${NUM} ${border(showErrors && errors.approvedAmount)}`}
                         />
-                        {showErrors && errors.approvedAmount && <p className="text-xs text-red-600 mt-0.5">{errors.approvedAmount}</p>}
                     </TotalRow>
+                    <TotalRow label="Discount agreed with the vendor (₹)" hint="Bill as printed − Approved Amount. Typing it moves the Approved Amount." htmlFor={`${idPrefix}-agreed`}>
+                        <input
+                            id={`${idPrefix}-agreed`}
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={agreedText}
+                            onChange={e => typeAgreed(e.target.value)}
+                            placeholder="0.00"
+                            disabled={!hasLines}
+                            className={`${NUM} border-gray-300 disabled:bg-gray-50`}
+                        />
+                    </TotalRow>
+                    {showErrors && errors.approvedAmount && <p className="text-xs text-red-600">{/[.]$/.test(errors.approvedAmount) ? errors.approvedAmount : `Approved Amount: ${errors.approvedAmount}`}</p>}
+                    <div className="grid grid-cols-[minmax(0,1fr)_9.5rem] gap-3 text-sm items-center">
+                        <span className="font-semibold text-gray-900">
+                            Invoice Value (₹)
+                            <span className="block text-xs font-normal text-gray-500">The lines after the discount, plus the Round off. Always equal to the Approved Amount.</span>
+                        </span>
+                        <div className="text-right tabular-nums border border-gray-200 rounded-lg px-2 py-1.5 bg-gray-50 font-semibold min-h-[34px]">
+                            {!Number.isNaN(totals.approved) && (hasLines || form.approvedEntered) ? paiseToInput(totals.approved) : <span className="text-gray-400 font-normal">Auto-computed</span>}
+                        </div>
+                    </div>
                     <TotalRow label={<>Advance Amount (₹) {req}</>} htmlFor={`${idPrefix}-advance`}>
                         <input
                             id={`${idPrefix}-advance`}
@@ -488,11 +590,16 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
 
 /**
  * The saved invoice with its lines, read-only — after closure, or for anyone who may not
- * edit it. `showCosts` adds each work item's cost (exec, super admin and finance).
+ * edit it. `showCosts` adds each work item's cost (exec, super admin and finance). A
+ * multi-vehicle invoice passes `vehicleLabel(key)` to show each line's vehicles instead of
+ * its work item, and `activityTime` (MAIN-234).
  */
-export function JobCardInvoiceReadOnly({ invoice, issues = [], showCosts = false, children }) {
-    const lines = savedToLines(invoice.invoice_lines)
+export function JobCardInvoiceReadOnly({ invoice, issues = [], showCosts = false, vehicleLabel = null, activityTime, children }) {
+    const lines = savedFinalLines(invoice.invoice_lines)
     const summary = gstSummary(lines)
+    // Bill as printed, saved since MAIN-234; before that the Invoice Value was the bill.
+    const bill = invoice.bill_amount ?? invoice.invoice_value
+    const agreed = bill != null && invoice.approved_amount != null ? Number(bill) - Number(invoice.approved_amount) : null
     const shares = showCosts ? savedIssueShares(invoice, issues.map(i => i.id)) : null
     const issueNumber = id => issues.find(i => i.id === id)?.issue_number
     const money = v => (v != null ? fmtMoney(v) : '—')
@@ -503,6 +610,7 @@ export function JobCardInvoiceReadOnly({ invoice, issues = [], showCosts = false
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-x-6 gap-y-3">
                 {[
                     ['Date of Activity', invoice.date_of_activity ? formatDate(invoice.date_of_activity) : '—'],
+                    ...(activityTime !== undefined ? [['Time of Activity', activityTime || 'Not recorded']] : []),
                     ['Invoice No', invoice.invoice_no || '—'],
                     ['Paid By', invoice.paid_by || '—'],
                     ['Payment status reported by maintenance', invoice.maintenance_payment_status || '—'],
@@ -516,14 +624,14 @@ export function JobCardInvoiceReadOnly({ invoice, issues = [], showCosts = false
             </div>
 
             <div>
-                <h3 className="text-sm font-semibold text-gray-700 mb-1.5">Invoice lines</h3>
+                <h3 className="text-sm font-semibold text-gray-700 mb-1.5">{vehicleLabel ? 'Bill lines' : 'Invoice lines'}</h3>
                 <div className="overflow-x-auto">
                     <table className="w-full text-sm tabular-nums">
                         <thead>
                             <tr className="bg-gray-50 text-xs text-gray-500 text-right">
                                 <th scope="col" className="py-2 px-2 text-left font-medium">Type</th>
                                 <th scope="col" className="py-2 px-2 text-left font-medium">Particulars</th>
-                                <th scope="col" className="py-2 px-2 text-left font-medium">Work item</th>
+                                <th scope="col" className="py-2 px-2 text-left font-medium">{vehicleLabel ? 'Vehicles' : 'Work item'}</th>
                                 <th scope="col" className="py-2 px-2 text-left font-medium">HSN / SAC</th>
                                 <th scope="col" className="py-2 px-2 font-medium">Qty</th>
                                 <th scope="col" className="py-2 px-2 font-medium">Rate before GST (₹)</th>
@@ -537,13 +645,19 @@ export function JobCardInvoiceReadOnly({ invoice, issues = [], showCosts = false
                                 <tr key={l.key} className="border-t border-gray-200">
                                     <td className="py-2 px-2 text-left text-gray-600">{lineTypeLabel(l.type)}</td>
                                     <td className="py-2 px-2 text-left">{l.type === 'part' ? partLabel(l.description, l.partCode) : l.description}</td>
-                                    <td className="py-2 px-2 text-left text-gray-600">{issueNumber(l.issueId) ?? <span className="text-gray-400">Split evenly</span>}</td>
+                                    <td className="py-2 px-2 text-left text-gray-600">
+                                        {vehicleLabel
+                                            ? (l.allVehicles ? 'All vehicles' : l.vehicles.map(vehicleLabel).join(', ') || '—')
+                                            : (issueNumber(l.issueId) ?? <span className="text-gray-400">Split evenly</span>)}
+                                    </td>
                                     <td className="py-2 px-2 text-left text-gray-600">{l.hsn || '—'}</td>
                                     <td className="py-2 px-2">{l.quantity}{l.type === 'part' && l.unit ? ` ${l.unit}` : ''}</td>
-                                    <td className="py-2 px-2">{paiseToInput(l.saved.rate)}</td>
-                                    <td className="py-2 px-2">{l.saved.discount ? paiseToInput(l.saved.discount) : '—'}</td>
+                                    <td className="py-2 px-2">{paiseToInput(l.final.rate)}</td>
+                                    <td className="py-2 px-2" title={l.final.agreed ? `${paiseToInput(l.final.agreed)} of it is the line's share of the agreed discount` : undefined}>
+                                        {l.final.discount ? paiseToInput(l.final.discount) : '—'}
+                                    </td>
                                     <td className="py-2 px-2">{Number(l.gstRate)}%</td>
-                                    <td className="py-2 px-2 font-medium">{paiseToInput(l.saved.total)}</td>
+                                    <td className="py-2 px-2 font-medium">{paiseToInput(l.final.total)}</td>
                                 </tr>
                             ))}
                         </tbody>
@@ -567,10 +681,12 @@ export function JobCardInvoiceReadOnly({ invoice, issues = [], showCosts = false
                 </div>
                 <dl className="space-y-1.5 tabular-nums">
                     {[
-                        ['Lines total', fmtPaise(summary.total.incl)],
+                        ['Lines total, after the discount', fmtPaise(summary.total.incl)],
                         ['Round off', `${roundOff < 0 ? '−' : ''}${fmtMoney(Math.abs(roundOff).toFixed(2))}`],
-                        ['Invoice Value', money(invoice.invoice_value), true],
+                        ['Bill as printed', money(bill)],
+                        ['Discount agreed with the vendor', agreed != null ? fmtMoney(agreed.toFixed(2)) : '—'],
                         ['Approved Amount', money(invoice.approved_amount)],
+                        ['Invoice Value', money(invoice.invoice_value), true],
                         ['Advance Amount', money(invoice.advance_amount)],
                     ].map(([label, value, strong]) => (
                         <div key={label} className={`flex justify-between ${strong ? 'font-semibold text-gray-900' : ''}`}>

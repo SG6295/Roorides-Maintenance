@@ -129,14 +129,16 @@ describe('the bill', () => {
     })
 
     it('fills Invoice Value from the lines and the Round off, and Approved follows it', () => {
-        expect(invoiceTotals(form())).toEqual({ linesTotal: 1194350, roundOff: 50, invoiceValue: 1194400, approved: 1194400 })
-        expect(invoiceTotals(form({ approvedEntered: true, approvedAmount: '11000' })).approved).toBe(1100000)
-        expect(resolveInvoiceForm(form())).toMatchObject({ invoiceValue: '11944.00', approvedAmount: '11944.00', roundOff: '0.50' })
+        expect(invoiceTotals(form())).toEqual({ linesTotal: 1194350, roundOff: 50, bill: 1194400, approved: 1194400, agreed: 0, invoiceValue: 1194400 })
+        // MAIN-234: a lower Approved Amount is the discount agreed with the vendor, and the
+        // Invoice Value is the Approved Amount.
+        expect(invoiceTotals(form({ approvedEntered: true, approvedAmount: '11000' }))).toMatchObject({ bill: 1194400, approved: 1100000, agreed: 94400, invoiceValue: 1100000 })
+        expect(resolveInvoiceForm(form())).toMatchObject({ billAmount: '11944.00', invoiceValue: '11944.00', approvedAmount: '11944.00', roundOff: '0.50' })
     })
 
     it('works the Round off out when the printed total is typed instead', () => {
-        const f = form({ roundEntered: 'value', invoiceValue: '11943', roundOff: '' })
-        expect(invoiceTotals(f)).toMatchObject({ roundOff: -50, invoiceValue: 1194300, approved: 1194300 })
+        const f = form({ roundEntered: 'value', billAmount: '11943', roundOff: '' })
+        expect(invoiceTotals(f)).toMatchObject({ roundOff: -50, bill: 1194300, invoiceValue: 1194300, approved: 1194300 })
         expect(roundOffProblem(f)).toBeNull()
         expect(resolveInvoiceForm(f).roundOff).toBe('-0.50')
     })
@@ -145,7 +147,7 @@ describe('the bill', () => {
         expect(roundOffProblem(form({ roundOff: '1' }))).toBeNull()
         expect(roundOffProblem(form({ roundOff: '1.01' }))).toBe('The Round off can be ₹1 at most, either way.')
         expect(roundOffProblem(form({ roundOff: 'x' }))).toBe('Not an amount')
-        expect(roundOffProblem(form({ roundEntered: 'value', invoiceValue: '12000' }))).toMatch(/lines add up to ₹11943.50/)
+        expect(roundOffProblem(form({ roundEntered: 'value', billAmount: '12000' }))).toMatch(/lines add up to ₹11943.50/)
     })
 })
 
@@ -159,6 +161,7 @@ describe('saving', () => {
         expect(saved[0]).toEqual({
             id: saved[0].id, type: 'part', part_id: 'p1', description: 'Clutch Plate', issue_id: A, hsn: null,
             quantity: 1, rate: 4200, discount: 0, gst_rate: 28, before_gst: 4200, gst: 1176, total: 5376,
+            agreed: 0, agreed_total: 0,
         })
         expect(saved[2]).not.toHaveProperty('part_id')
         const back = savedToLines(saved)
@@ -204,7 +207,8 @@ describe('saving', () => {
         const bad = validateInvoiceForm(form({ lines: [...bill(), byRate({ rate: '' })] }), '2026-12-07', { lines: true })
         expect(bad.lines[4]).toEqual({ rate: 'Required' })
         expect(validateInvoiceForm(form({ roundOff: '2' }), '2026-12-07', { lines: true }).roundOff).toBeTruthy()
-        expect(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '12000' }), '2026-12-07', { lines: true }).approvedAmount).toBe('Must be ≤ invoice value')
+        expect(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '12000' }), '2026-12-07', { lines: true }).approvedAmount).toBe("Approved Amount can't be more than the bill (₹11,944.00).")
+        expect(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '0' }), '2026-12-07', { lines: true }).approvedAmount).toBe('Approved Amount must be more than ₹0. If nothing is payable, set the payment status reported by maintenance to Reject.')
     })
 
     it('lists what a half-filled invoice still needs, in the order of the form', () => {
@@ -215,7 +219,7 @@ describe('saving', () => {
         ])
         expect(invoiceMissingList(validateInvoiceForm(form({ lines: [] }), '2026-12-07', { lines: true }))).toEqual(['At least one invoice line'])
         expect(invoiceMissingList(validateInvoiceForm(form({ roundOff: '2' }), '2026-12-07', { lines: true }))[0]).toMatch(/^Round off \(/)
-        expect(invoiceMissingList(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '99999' }), '2026-12-07', { lines: true }))).toEqual(['Approved Amount (Must be ≤ invoice value)'])
+        expect(invoiceMissingList(validateInvoiceForm(form({ approvedEntered: true, approvedAmount: '99999' }), '2026-12-07', { lines: true }))).toEqual(["Approved Amount can't be more than the bill (₹11,944.00)."])
         expect(invoiceMissingList(validateInvoiceForm(form(), '2026-12-07', { lines: true }))).toEqual([])
         const untagged = form({ lines: [byRate({ type: 'part', partId: 'p1', description: 'X', rate: '100' })], roundOff: '', advanceAmount: '0' })
         expect(invoiceMissingList(validateInvoiceForm(untagged, '2026-12-07', { lines: true, issueCount: 2 }))).toEqual(['Line 1: Work item'])
@@ -291,5 +295,79 @@ describe('scrapBlockLink', () => {
             .toEqual({ href: '/scrap', label: 'View scrap' })
         expect(scrapBlockLink({ hint: 'AMOUNT_MISMATCH', details: '{}' })).toBeNull()
         expect(scrapBlockLink(null)).toBeNull()
+    })
+})
+
+// ── MAIN-234: the discount agreed with the vendor ─────────────────────────────
+import { applyAgreed, discountPct, lineFinalPaise, savedFinalLines, spreadAgreed } from '../invoiceLines'
+import { EMPTY_MVI_INVOICE_FORM } from '../../components/outsource-invoices/invoiceForm'
+
+describe('a line\'s own discount', () => {
+    it('is typed as ₹ or as %', () => {
+        expect(discountPct('')).toBe(0)
+        expect(discountPct('12.5')).toBe(12.5)
+        expect(discountPct('101')).toBeNaN()
+        const pct = changeLine(byRate({ quantity: '2', rate: '100' }), { discountPct: '10' })
+        expect(pct.discountMode).toBe('pct')
+        expect(linePaise(pct)).toEqual({ rate: 10000, discount: 2000, before: 18000, gst: 3240, total: 21240 })
+        expect(changeLine(pct, { discount: '5' }).discountMode).toBe('amount')
+        expect(lineErrors(changeLine(byRate({ rate: '100' }), { discountPct: 'x' })).discount).toBe('Not a % from 0 to 100')
+    })
+})
+
+describe('the agreed discount', () => {
+    it('comes off every line as the same % before GST, adding up exactly', () => {
+        // ₹11,944.00 bill agreed down to ₹11,000.00: ₹944.00 off.
+        const f = form({ approvedEntered: true, approvedAmount: '11000' })
+        const { lines, ok } = applyAgreed(f)
+        expect(ok).toBe(true)
+        const finals = filledLines(lines).map(lineFinalPaise)
+        const off = finals.reduce((t, x) => t + x.agreedTotal, 0)
+        expect(off).toBe(94400)
+        // lines + Round off = the Approved Amount, the Invoice Value
+        expect(finals.reduce((t, x) => t + x.total, 0) + 50).toBe(1100000)
+        // each line keeps its GST rate, within a paisa
+        filledLines(lines).forEach((l, i) => expect(Math.abs(finals[i].gst - finals[i].before * Number(l.gstRate) / 100)).toBeLessThanOrEqual(1))
+        // the same % before GST on every line but the last, which takes the leftover paise
+        const pcts = finals.slice(0, -1).map(x => x.agreed / (x.before + x.agreed))
+        pcts.forEach(p => expect(p).toBeCloseTo(pcts[0], 4))
+        // its share is inside the line's discount
+        expect(finals[0].discount).toBe(finals[0].agreed)
+    })
+
+    it('is nothing while Approved follows the bill, and refused above it', () => {
+        expect(filledLines(applyAgreed(form()).lines).every(l => lineFinalPaise(l).agreed === 0)).toBe(true)
+        expect(applyAgreed(form({ approvedEntered: true, approvedAmount: '12000' })).ok).toBe(false)
+        expect(spreadAgreed([byRate({ rate: '1' })], 200)).toBeNull()
+    })
+
+    it('saves the lines after the discount, with Bill as printed, and opens them as printed', () => {
+        const f = form({ approvedEntered: true, approvedAmount: '11000' })
+        const row = invoiceFormToRow(f, { lines: true })
+        expect(row).toMatchObject({ bill_amount: 11944, approved_amount: 11000, invoice_value: 11000, round_off: 0.5 })
+        const sum = row.invoice_lines.reduce((t, l) => t + Math.round(l.total * 100), 0)
+        expect(sum + 50).toBe(1100000)
+        expect(row.invoice_lines.reduce((t, l) => t + Math.round(l.agreed_total * 100), 0)).toBe(94400)
+        // Opened again: the lines read as printed, and the agreed discount comes back.
+        const back = invoiceFormFromRow({ ...row, advance_amount: 5000 })
+        expect(back).toMatchObject({ billAmount: '11944.00', approvedEntered: true })
+        expect(linesTotalPaise(back.lines)).toBe(1194350)
+        expect(invoiceTotals(back)).toMatchObject({ bill: 1194400, approved: 1100000, agreed: 94400 })
+        expect(sameSavedLines(linesToSaved(applyAgreed(back).lines), row.invoice_lines)).toBe(true)
+        // Read-only, they read as saved.
+        expect(gstSummary(savedFinalLines(row.invoice_lines)).total.incl).toBe(1099950)
+    })
+
+    it('starts a new multi-vehicle invoice at Advance ₹0.00 and Approved', () => {
+        expect(EMPTY_MVI_INVOICE_FORM).toMatchObject({ advanceAmount: '0.00', maintenancePaymentStatus: 'Approved', approvedEntered: false, paidBy: '', dateOfActivity: '' })
+    })
+
+    it('saves a multi-vehicle invoice\'s lines with their vehicles', () => {
+        const lines = [byRate({ rate: '100', vehicles: ['k1', 'k2'] }), byRate({ rate: '50', allVehicles: true })]
+        const saved = linesToSaved(lines, { vehicles: true })
+        expect(saved[0]).toMatchObject({ vehicles: ['k1', 'k2'], issue_id: null })
+        expect(saved[1]).toMatchObject({ all_vehicles: true })
+        expect(lineErrors(byRate({ rate: '100' }), { vehicles: true }).vehicles).toBe('Pick the vehicles this line is for.')
+        expect(lineErrors(byRate({ rate: '100', removedVehicle: 'KA51AH1042' }), { vehicles: true }).vehicles).toBe('Pick the vehicles this line is for — KA51AH1042 was removed.')
     })
 })

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { PlusIcon, TrashIcon } from '@heroicons/react/24/outline'
-import { usePartUnits, useAddPartUnit, useDeletePartUnit } from '../../hooks/useInventory'
+import { usePartUnits, useAddPartUnit, useDeletePartUnit, useSetPartUnitCountedWhole } from '../../hooks/useInventory'
 import { useConfirm } from '../../hooks/useFeedback'
 import { useLocalList } from '../../hooks/useLocalList'
 import DataTable, { ActiveFilters, ListSearch } from '../../components/shared/table/DataTable'
@@ -8,7 +8,11 @@ import DataTable, { ActiveFilters, ListSearch } from '../../components/shared/ta
 const EMPTY = []
 const DEFAULTS = { sort: 'name', dir: 'asc' }
 // Sorted and searched in the browser (MAIN-189).
-const OPTIONS = { search: u => [u.name] }
+const OPTIONS = { search: u => [u.name], fields: { counted_whole: u => (u.counted_whole ? 'Yes' : 'No') } }
+
+// MAIN-234: on a multi-vehicle invoice a part in a unit counted in whole numbers can be
+// shared between vehicles only evenly — 2 tyre tubes can't go to 3 vehicles.
+const WHOLE_HINT = 'A part in a unit counted in whole numbers (pcs, set…) can be shared between the vehicles of a multi-vehicle invoice only evenly. Measured units (kg, litre, metre…) share freely.'
 
 export default function PartUnitsSettings() {
     const confirm = useConfirm()
@@ -16,7 +20,9 @@ export default function PartUnitsSettings() {
     const units = data ?? EMPTY
     const addUnit = useAddPartUnit()
     const deleteUnit = useDeletePartUnit()
+    const setWhole = useSetPartUnitCountedWhole()
     const [newName, setNewName] = useState('')
+    const [newWhole, setNewWhole] = useState(true)
     const [error, setError] = useState(null)
     const local = useLocalList(units, DEFAULTS, OPTIONS)
 
@@ -30,8 +36,9 @@ export default function PartUnitsSettings() {
         }
         setError(null)
         try {
-            await addUnit.mutateAsync(trimmed)
+            await addUnit.mutateAsync({ name: trimmed, countedWhole: newWhole })
             setNewName('')
+            setNewWhole(true)
         } catch (err) {
             setError(err.message)
         }
@@ -53,6 +60,26 @@ export default function PartUnitsSettings() {
     const columns = [
         { key: 'name', label: 'Unit', sortKey: 'name', render: unit => <span className="text-sm text-gray-800">{unit.name}</span> },
         {
+            key: 'counted_whole', label: 'Counted in whole numbers', sortKey: 'counted_whole', filter: 'values',
+            render: unit => (
+                <input
+                    type="checkbox"
+                    checked={!!unit.counted_whole}
+                    disabled={setWhole.isPending}
+                    onChange={async e => {
+                        setError(null)
+                        try {
+                            await setWhole.mutateAsync({ id: unit.id, countedWhole: e.target.checked })
+                        } catch (err) {
+                            setError(err.message)
+                        }
+                    }}
+                    aria-label={`${unit.name} is counted in whole numbers`}
+                    className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                />
+            ),
+        },
+        {
             key: 'remove', label: '', align: 'right',
             render: unit => (
                 <button
@@ -73,6 +100,7 @@ export default function PartUnitsSettings() {
                 <p className="text-sm text-gray-500 mt-1">
                     Manage the units of measure available when creating inventory parts.
                 </p>
+                <p className="text-xs text-gray-500 mt-1">{WHOLE_HINT}</p>
             </div>
 
             {/* Add new unit */}
@@ -84,6 +112,15 @@ export default function PartUnitsSettings() {
                     onChange={e => { setNewName(e.target.value); setError(null) }}
                     className="flex-1 max-w-xs border rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500"
                 />
+                <label className="flex items-center gap-1.5 text-sm text-gray-700">
+                    <input
+                        type="checkbox"
+                        checked={newWhole}
+                        onChange={e => setNewWhole(e.target.checked)}
+                        className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    Counted in whole numbers
+                </label>
                 <button
                     type="submit"
                     disabled={addUnit.isPending || !newName.trim()}

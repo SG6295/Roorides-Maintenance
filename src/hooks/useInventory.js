@@ -443,7 +443,7 @@ export function usePartUnits() {
         queryFn: async () => {
             const { data, error } = await supabase
                 .from('part_units')
-                .select('id, name')
+                .select('id, name, counted_whole')
                 .order('sort_order')
             if (error) throw error
             return data || []
@@ -454,14 +454,30 @@ export function usePartUnits() {
 export function useAddPartUnit() {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (name) => {
+        // MAIN-234: whether the new unit is counted in whole numbers is decided when it is added.
+        mutationFn: async ({ name, countedWhole = false }) => {
             const { data, error } = await supabase
                 .from('part_units')
-                .insert([{ name: name.trim() }])
+                .insert([{ name: name.trim(), counted_whole: countedWhole }])
                 .select()
                 .single()
             if (error) throw error
             return data
+        },
+        onSuccess: () => queryClient.invalidateQueries({ queryKey: ['part_units'] }),
+    })
+}
+
+/** MAIN-234: ticks or unticks a unit's "Counted in whole numbers". */
+export function useSetPartUnitCountedWhole() {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async ({ id, countedWhole }) => {
+            const { error } = await supabase
+                .from('part_units')
+                .update({ counted_whole: countedWhole })
+                .eq('id', id)
+            if (error) throw error
         },
         onSuccess: () => queryClient.invalidateQueries({ queryKey: ['part_units'] }),
     })

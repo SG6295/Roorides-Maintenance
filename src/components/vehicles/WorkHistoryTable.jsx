@@ -306,7 +306,8 @@ function JobCardRow({ row }) {
                             Billed on <Link to={batchPath(l.batch.batch_number)} className="text-blue-700 hover:underline">{formatBatchNumber(l.batch.batch_number)}</Link>
                             {' '}· Invoice {one(l.batch.invoice)?.invoice_no || '—'}
                         </div>
-                        {l.rate != null && <div className="text-xs text-gray-700">{workTypeLabel(l)} · {l.quantity} × {inrExact(l.rate)} for this vehicle</div>}
+                        {/* A vehicle's share of a bill-line invoice is stored as Amount × 1 (MAIN-234). */}
+                        {l.rate != null && <div className="text-xs text-gray-700">{workTypeLabel(l)} · {Number(l.quantity) === 1 ? inrExact(l.amount ?? l.rate) : `${l.quantity} × ${inrExact(l.rate)}`} for this vehicle</div>}
                     </div>
                 ))}
             </td>
@@ -341,7 +342,7 @@ function MviRow({ row }) {
             </td>
             <td className="px-2 py-3 leading-relaxed">
                 <div>Invoice {one(batch.invoice)?.invoice_no || '—'}</div>
-                {line.rate != null && <div>{line.quantity} × {inrExact(line.rate)} for this vehicle</div>}
+                {line.rate != null && <div>{Number(line.quantity) === 1 ? inrExact(line.amount ?? line.rate) : `${line.quantity} × ${inrExact(line.rate)}`} for this vehicle</div>}
             </td>
             <td className="pl-2 pr-5 py-3 text-right font-bold">{inr(line.amount)}</td>
         </tr>

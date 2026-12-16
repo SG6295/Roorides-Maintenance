@@ -28,13 +28,14 @@ const FIELD_LABELS = {
     // A job card invoice's lines and Round off (MAIN-214).
     invoice_lines:              'Invoice lines',
     round_off:                  'Round off',
+    bill_amount:                'Bill as printed',
     // Finance's switch (MAIN-222).
     tds_applicable:             'TDS applicable',
     // A multi-vehicle invoice's Time of Activity (MAIN-226).
     activity_time:              'Time of Activity',
 }
 
-const MONEY_FIELDS = ['invoice_value', 'approved_amount', 'advance_amount']
+const MONEY_FIELDS = ['invoice_value', 'approved_amount', 'advance_amount', 'bill_amount']
 
 function fmtValue(field, value) {
     if (value == null || value === '') return '—'
