@@ -222,7 +222,11 @@ function BatchForm({ batch }) {
         allVehicles: l.allVehicles,
     }))
     const roundOffPaise = Number.isNaN(totals.roundOff) ? 0 : totals.roundOff
-    const amounts = applied.ok ? vehicleShares(shareLines, roundOffPaise, rowKeys) : new Map()
+    // Only vehicles a bill line names share the bill; a row just added with "+ another type
+    // of work" gets its Amount once a line picks it (until then it can't be saved).
+    const allLine = billLines.some(l => l.allVehicles)
+    const shareKeys = rowKeys.filter(k => allLine || named.has(k))
+    const amounts = applied.ok ? vehicleShares(shareLines, roundOffPaise, shareKeys) : new Map()
     const sharedTotal = [...amounts.values()].reduce((a, b) => a + b, 0)
 
     // A Part line counted in whole numbers shares only evenly (decision D1/D3).
@@ -625,7 +629,7 @@ function BatchForm({ batch }) {
                                                         {fmtPaise(amount)}
                                                         <FormulaTip
                                                             title={`${line.vehicle_number}: how its Amount was worked out`}
-                                                            text={shareExplanation(line.key, shareLines, roundOffPaise, rowKeys, amount)}
+                                                            text={shareExplanation(line.key, shareLines, roundOffPaise, shareKeys, amount)}
                                                         />
                                                     </span>
                                                 ) : '—'}
