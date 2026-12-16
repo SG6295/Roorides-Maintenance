@@ -196,6 +196,7 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
     // that discount instead sets the Approved Amount (MAIN-234).
     // The box keeps what is typed; clearing it lets the Approved Amount follow the bill again.
     const typeAgreed = value => setForm(f => ({ ...f, agreedAmount: value, agreedEntered: value !== '', approvedEntered: false }))
+    const approvedProblem = !!errors.approvedAmount && (showErrors || /[.]$/.test(errors.approvedAmount))
     const agreedText = form.agreedEntered
         ? form.agreedAmount
         : (Number.isNaN(totals.agreed) || !hasLines ? '' : paiseToInput(Math.max(totals.agreed, 0)))
@@ -531,7 +532,7 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                             value={form.approvedEntered && !form.agreedEntered ? form.approvedAmount : (hasLines || form.roundEntered === 'value' ? text(totals.approved) : '')}
                             onChange={e => setForm(f => ({ ...f, approvedAmount: e.target.value, approvedEntered: e.target.value !== '', agreedAmount: '', agreedEntered: false }))}
                             placeholder="0.00"
-                            className={`${NUM} ${border(showErrors && errors.approvedAmount)}`}
+                            className={`${NUM} ${border(approvedProblem)}`}
                         />
                     </TotalRow>
                     <TotalRow label="Discount agreed with the vendor (₹)" hint="Bill as printed − Approved Amount. Typing it moves the Approved Amount." htmlFor={`${idPrefix}-agreed`}>
@@ -547,7 +548,8 @@ export default function JobCardInvoiceFields({ form, setForm, errors, showErrors
                             className={`${NUM} border-gray-300 disabled:bg-gray-50`}
                         />
                     </TotalRow>
-                    {showErrors && errors.approvedAmount && <p className="text-xs text-red-600">{/[.]$/.test(errors.approvedAmount) ? errors.approvedAmount : `Approved Amount: ${errors.approvedAmount}`}</p>}
+                    {/* Above the bill, ₹0, or a discount too large for a line: said at once (MAIN-234). */}
+                    {approvedProblem && <p className="text-xs text-red-600">{/[.]$/.test(errors.approvedAmount) ? errors.approvedAmount : `Approved Amount: ${errors.approvedAmount}`}</p>}
                     <div className="grid grid-cols-[minmax(0,1fr)_9.5rem] gap-3 text-sm items-center">
                         <span className="font-semibold text-gray-900">
                             Invoice Value (₹)
