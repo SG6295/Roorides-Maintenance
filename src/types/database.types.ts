@@ -1270,6 +1270,7 @@ export type Database = {
       }
       part_units: {
         Row: {
+          counted_whole: boolean
           created_at: string | null
           id: string
           name: string
@@ -1277,12 +1278,14 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          counted_whole?: boolean
           created_at?: string | null
           id?: string
           name: string
           sort_order?: number | null
         }
         Update: {
+          counted_whole?: boolean
           created_at?: string | null
           id?: string
           name?: string
@@ -5061,6 +5064,7 @@ export type Database = {
         }
         Returns: number
       }
+      unit_counted_whole: { Args: { p_unit: string }; Returns: boolean }
       user_names: {
         Args: { p_ids: string[] }
         Returns: {
