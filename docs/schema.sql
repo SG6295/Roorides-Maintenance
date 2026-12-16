@@ -14858,6 +14858,31 @@ $$;
 ALTER FUNCTION public.trg_stamp_acceptance_deadline() OWNER TO postgres;
 
 --
+-- Name: unit_counted_whole(text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.unit_counted_whole(p_unit text) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT coalesce(
+        (SELECT bool_or(u.counted_whole)
+         FROM   public.part_units u
+         WHERE  lower(btrim(u.name)) = lower(btrim(coalesce(p_unit, 'pcs')))),
+        true);
+$$;
+
+
+ALTER FUNCTION public.unit_counted_whole(p_unit text) OWNER TO postgres;
+
+--
+-- Name: FUNCTION unit_counted_whole(p_unit text); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.unit_counted_whole(p_unit text) IS 'MAIN-234: true when a part in this unit is counted in whole numbers (Part Units tick, matched ignoring capitals; a unit not in Part Units counts as whole numbers — decision D3). A NULL unit is the parts default, pcs.';
+
+
+--
 -- Name: update_ticket_status_on_issue_change(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -19697,11 +19722,19 @@ CREATE TABLE public.part_units (
     id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
     name text NOT NULL,
     sort_order integer DEFAULT 0,
-    created_at timestamp without time zone DEFAULT now()
+    created_at timestamp without time zone DEFAULT now(),
+    counted_whole boolean DEFAULT false NOT NULL
 );
 
 
 ALTER TABLE public.part_units OWNER TO postgres;
+
+--
+-- Name: COLUMN part_units.counted_whole; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.part_units.counted_whole IS 'MAIN-234: "Counted in whole numbers" — a part in this unit is shared between vehicles only evenly.';
+
 
 --
 -- Name: parts; Type: TABLE; Schema: public; Owner: postgres
@@ -30535,6 +30568,15 @@ GRANT ALL ON FUNCTION public.trg_set_acceptance_sla_on_first_issue() TO service_
 GRANT ALL ON FUNCTION public.trg_stamp_acceptance_deadline() TO anon;
 GRANT ALL ON FUNCTION public.trg_stamp_acceptance_deadline() TO authenticated;
 GRANT ALL ON FUNCTION public.trg_stamp_acceptance_deadline() TO service_role;
+
+
+--
+-- Name: FUNCTION unit_counted_whole(p_unit text); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.unit_counted_whole(p_unit text) TO anon;
+GRANT ALL ON FUNCTION public.unit_counted_whole(p_unit text) TO authenticated;
+GRANT ALL ON FUNCTION public.unit_counted_whole(p_unit text) TO service_role;
 
 
 --
