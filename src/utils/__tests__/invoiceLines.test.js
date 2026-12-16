@@ -371,3 +371,13 @@ describe('the agreed discount', () => {
         expect(lineErrors(byRate({ rate: '100', removedVehicle: 'KA51AH1042' }), { vehicles: true }).vehicles).toBe('Pick the vehicles this line is for — KA51AH1042 was removed.')
     })
 })
+
+describe('typing the agreed discount', () => {
+    it('keeps the typed discount and works the Approved Amount out from the bill', () => {
+        const f = form({ agreedEntered: true, agreedAmount: '944' })
+        expect(invoiceTotals(f)).toMatchObject({ bill: 1194400, agreed: 94400, approved: 1100000, invoiceValue: 1100000 })
+        // half typed: "9" is ₹9 off
+        expect(invoiceTotals(form({ agreedEntered: true, agreedAmount: '9' })).approved).toBe(1193500)
+        expect(resolveInvoiceForm(f).approvedAmount).toBe('11000.00')
+    })
+})

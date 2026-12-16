@@ -11,7 +11,8 @@ export function enrichInvoice(inv) {
         // A purchase invoice records whether it is a refurbishment (MAIN-130).
         refurbishment: inv.purchase_invoice?.kind === 'refurbishment',
         payable: toPaise(inv.approved_amount ?? 0) - toPaise(inv.advance_amount ?? 0),
-        // Discount = Invoice value − Approved amount (MAIN-95).
-        discount: toPaise(inv.invoice_value ?? 0) - toPaise(inv.approved_amount ?? 0),
+        // Discount = the discount agreed with the vendor: Bill as printed − Approved (MAIN-234);
+        // for an invoice from before, Invoice value − Approved (MAIN-95) — as invoice_list_rows.
+        discount: toPaise(inv.bill_amount ?? inv.invoice_value ?? 0) - toPaise(inv.approved_amount ?? 0),
     }
 }

@@ -296,9 +296,17 @@ export function invoiceTotals(form) {
         roundOff = signedPaise(form.roundOff)
         bill = linesTotal + roundOff
     }
-    const approved = form.approvedEntered
-        ? (typed(form.approvedAmount) ? toPaise(form.approvedAmount) : NaN)
-        : bill
+    // Whichever of Approved Amount and the agreed discount was typed last stays as typed;
+    // the other follows from the bill.
+    let approved
+    if (form.agreedEntered) {
+        const agreedTyped = typed(form.agreedAmount) ? toPaise(form.agreedAmount) : 0
+        approved = Number.isNaN(bill) || Number.isNaN(agreedTyped) ? NaN : bill - agreedTyped
+    } else {
+        approved = form.approvedEntered
+            ? (typed(form.approvedAmount) ? toPaise(form.approvedAmount) : NaN)
+            : bill
+    }
     const agreed = Number.isNaN(bill) || Number.isNaN(approved) ? NaN : bill - approved
     return { linesTotal, roundOff, bill, approved, agreed, invoiceValue: approved }
 }

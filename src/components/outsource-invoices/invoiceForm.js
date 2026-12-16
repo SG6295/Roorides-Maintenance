@@ -41,6 +41,9 @@ export const EMPTY_INVOICE_FORM = {
     billAmount: '',
     roundEntered: 'round',
     approvedEntered: true,
+    // The discount agreed with the vendor, when it was typed rather than the Approved Amount.
+    agreedAmount: '',
+    agreedEntered: false,
 }
 
 /** A job card's empty invoice form: Approved Amount starts by following the bill. */
@@ -75,6 +78,8 @@ export function invoiceFormFromRow(row) {
         // value as typed, as the bill, so the lines entered now are checked against it.
         roundEntered: !hasLines && row.invoice_value != null ? 'value' : 'round',
         approvedEntered: row.approved_amount != null && bill != null && Number(row.approved_amount) !== bill,
+        agreedAmount: '',
+        agreedEntered: false,
     }
 }
 
@@ -87,7 +92,7 @@ export function resolveInvoiceForm(f) {
     const t = invoiceTotals(f)
     const text = paise => (Number.isNaN(paise) ? '' : paiseToInput(paise))
     const any = filledLines(f.lines).length > 0 || f.roundEntered === 'value'
-    const approvedAmount = f.approvedEntered ? f.approvedAmount : (any ? text(t.approved) : '')
+    const approvedAmount = f.approvedEntered && !f.agreedEntered ? f.approvedAmount : (any ? text(t.approved) : '')
     return {
         ...f,
         roundOff: f.roundEntered === 'value' ? text(t.roundOff) : f.roundOff,
@@ -131,7 +136,7 @@ export function invoiceFormToRow(f, { gst = false, lines = false, vehicles = fal
 /** True when nothing has been typed — a job card's invoice is optional until started. */
 export function isInvoiceFormEmpty(f) {
     // eslint-disable-next-line no-unused-vars
-    const { gstRows, lines, roundOff, roundEntered, approvedEntered, billAmount, ...fields } = f
+    const { gstRows, lines, roundOff, roundEntered, approvedEntered, billAmount, agreedAmount, agreedEntered, ...fields } = f
     return isGstBreakdownEmpty(gstRows) && filledLines(lines).length === 0 && String(roundOff ?? '').trim() === ''
         && Object.values(fields).every(v => String(v).trim() === '')
 }
