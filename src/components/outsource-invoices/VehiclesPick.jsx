@@ -83,8 +83,9 @@ export default function VehiclesPick({ line, vehicles, error = false, onChange }
             >
                 {chips.length === 0 && <span className="px-0.5 text-gray-400">Pick…</span>}
                 {shownChips.map(c => (
-                    <span key={c.key} className="inline-flex items-center gap-0.5 rounded bg-blue-50 text-blue-800 text-xs px-1.5 py-0.5 font-mono">
-                        {c.label}
+                    <span key={c.key} title={c.label} className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded bg-blue-50 text-blue-800 text-xs px-1.5 py-0.5 font-mono whitespace-nowrap">
+                        {/* One line, cut short: a second type of work can make the label long. */}
+                        <span className="truncate">{c.label}</span>
                         <span
                             role="button"
                             tabIndex={-1}
@@ -96,7 +97,7 @@ export default function VehiclesPick({ line, vehicles, error = false, onChange }
                         </span>
                     </span>
                 ))}
-                {more > 0 && <span className="text-xs text-gray-600 whitespace-nowrap">+{more}</span>}
+                {more > 0 && <span className="shrink-0 text-xs text-gray-600 whitespace-nowrap">+{more}</span>}
             </button>
             {open && (
                 <div className="absolute left-0 mt-1 w-72 bg-white rounded-lg shadow-lg border border-gray-200 z-30">
