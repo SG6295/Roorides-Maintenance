@@ -112,7 +112,9 @@ export function invoiceExportRows(rows) {
             'Paid By':            inv.paid_by ?? '',
             'Invoice Value':      money(inv.invoice_value),
             'GST':                inv.gst == null ? 'Not recorded' : Number(inv.gst),
-            'Discount':           (toPaise(inv.invoice_value ?? 0) - toPaise(inv.approved_amount ?? 0)) / 100,
+            // MAIN-234: the discount agreed with the vendor — Bill as printed − Approved, or
+            // for an invoice from before, Invoice Value − Approved (invoice_list_rows).
+            'Discount':           (toPaise(inv.bill_amount ?? inv.invoice_value ?? 0) - toPaise(inv.approved_amount ?? 0)) / 100,
             'Approved':           money(inv.approved_amount),
             // MAIN-222
             'TDS applicable':     inv.tds_applicable == null ? '' : (inv.tds_applicable ? 'Yes' : 'No'),

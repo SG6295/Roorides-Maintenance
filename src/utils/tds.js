@@ -1,4 +1,4 @@
-import { filledLines, linePaise } from './invoiceLines'
+import { filledLines, lineFinalPaise } from './invoiceLines'
 import { toPaise } from './settlement'
 
 /**
@@ -84,11 +84,15 @@ export function tdsPaise(labourPaise, rate) {
     return Math.round(rupees) * 100
 }
 
-/** The Labour lines' amount before GST, in paise, from a job card invoice form's lines. */
+/**
+ * The Labour lines' amount before GST, in paise, from a job card invoice form's lines —
+ * after the agreed discount when they come from applyAgreed (MAIN-234), as the database
+ * reads the saved lines.
+ */
 export function labourPaise(lines) {
     return filledLines(lines)
         .filter(l => l.type === 'labour')
-        .reduce((sum, l) => sum + (linePaise(l)?.before ?? 0), 0)
+        .reduce((sum, l) => sum + (lineFinalPaise(l)?.before ?? 0), 0)
 }
 
 /** The TDS a bill's labour carries at the supplier's PAN rate: { labour, letter, rate, tds } in paise. */
