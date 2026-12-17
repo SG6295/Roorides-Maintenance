@@ -48,7 +48,8 @@ export function initialDecision(part) {
 /** A saved decision (a get_batch_scrap entry) as the page holds it. */
 export function savedDecision(entry) {
     if (entry?.excluded) {
-        return { action: 'exclude', disposition: '', credit: '', reason: entry.excluded.reason, notes: entry.excluded.notes ?? '', fromDefault: Boolean(entry.excluded.from_default) }
+        // Opened with Change, so shown open even when it came from the part's default.
+        return { action: 'exclude', disposition: '', credit: '', reason: entry.excluded.reason, notes: entry.excluded.notes ?? '', fromDefault: Boolean(entry.excluded.from_default), collapsed: false }
     }
     if (entry?.scrap) {
         return { action: 'scrap', disposition: entry.scrap.disposition ?? '', credit: entry.scrap.credit != null ? String(entry.scrap.credit) : '', reason: null, notes: '', fromDefault: false }
