@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { vehicleBillItems } from '../../utils/batchForm'
 import { Link } from 'react-router-dom'
 import FormulaTip from '../shared/FormulaTip'
 import FilterSelect from '../shared/FilterSelect'
@@ -59,6 +60,23 @@ function jobCardRow(jc, billedLines = [], awaitingMvi = new Set()) {
         billedAwaiting: billedLines.some(l => awaitingMvi.has(l.id)),
         categories: new Set(issues.map(i => i.category)),
     }
+}
+
+/**
+ * What a job card raised from a multi-vehicle invoice was billed (MAIN-235): its vehicle's
+ * bill items, quantities and shares, from the invoice lines linked to it. Null for an
+ * invoice without bill lines.
+ */
+function raisedBillItems(billedLines) {
+    const batch = billedLines[0]?.batch
+    if (!batch) return null
+    const invoice = one(batch.invoice)
+    return vehicleBillItems({
+        invoiceLines: invoice?.invoice_lines,
+        roundOff: invoice?.round_off ?? 0,
+        vehicles: batch.vehicles,
+        rowIds: billedLines.filter(l => l.batch?.id === batch.id).map(l => l.id),
+    })
 }
 
 /** One work history row from a multi-vehicle invoice line. */
@@ -302,6 +320,16 @@ function JobCardRow({ row }) {
                 {/* MAIN-223: the multi-vehicle invoice lines a card linked by hand is billed on. A card
                     the invoice raised shows its work and Value like any other, with its "From MVI-n"
                     badge, and no invoice line under it (MAIN-235). */}
+                {/* MAIN-235: a card the invoice raised lists what its vehicle was billed, item by item. */}
+                {jc.source_batch_number && raisedBillItems(billedLines)?.map(item => (
+                    <div key={item.key} className="flex justify-between gap-3">
+                        <span>
+                            {item.type === 'round_off' ? 'Round off' : item.label}
+                            {item.quantity && ` · ${item.quantity} ${item.unit}`}
+                        </span>
+                        <span className="whitespace-nowrap">{item.paise < 0 ? `−${inrExact(-item.paise / 100)}` : inrExact(item.paise / 100)}</span>
+                    </div>
+                ))}
                 {!jc.source_batch_number && billedLines.map(l => (
                     <div key={l.id} className={invoice?.approved_amount != null ? 'mt-1.5' : ''}>
                         <div>

@@ -39,6 +39,7 @@ import IssueWorkCard from '../components/job-cards/IssueWorkCard'
 import LinkedBatchInvoices from '../components/job-cards/LinkedBatchInvoices'
 import SourceBadge from '../components/shared/SourceBadge'
 import { useJobCardBatchLines } from '../hooks/useBatchServices'
+import { vehicleBillItems } from '../utils/batchForm'
 import { formatBatchNumber } from '../utils/batchNumber'
 
 import {
@@ -86,7 +87,8 @@ export default function JobCardDetail() {
     const canAct = isExec && !vehicleBlocked
     // Multi-vehicle invoice lines linked to this card (MAIN-112). While any exist the
     // card must stay outsourced; the database refuses the switch too.
-    const { data: linkedBatchLines = [], isLoading: batchLinesLoading } = useJobCardBatchLines(jobCard?.id, { enabled: isExec })
+    // Finance reads them too: a raised card shows what its vehicle was billed (MAIN-235).
+    const { data: linkedBatchLines = [], isLoading: batchLinesLoading } = useJobCardBatchLines(jobCard?.id, { enabled: isExec || userProfile?.role === 'finance' })
     const isMechanic = ['mechanic', 'electrician', 'maintenance_exec', 'super_admin'].includes(userProfile?.role)
 
     const [remarks, setRemarks] = useState('')
@@ -425,6 +427,19 @@ export default function JobCardDetail() {
     // After the discount agreed with the vendor (MAIN-234), as each work item's cost is.
     const invoiceLines = !isOutsource ? [] : invoiceReadOnly ? savedFinalLines(existingInvoice?.invoice_lines) : applyAgreed(invoiceForm).lines
     const billedLines = issueId => billedToIssue(invoiceLines, issueId, l => partLabel(l.description, l.partCode))
+    // MAIN-235: a card raised from a multi-vehicle invoice has one work item per vehicle line
+    // of it; that work item shows the vehicle's own bill items, quantity and share.
+    const raisedBatch = raisedFromInvoice ? linkedBatchLines.find(l => l.batch?.id === jobCard.source_batch_service_id)?.batch : null
+    const raisedItems = issue => {
+        if (!raisedBatch || !issue.source_batch_line_id) return null
+        const invoice = Array.isArray(raisedBatch.invoice) ? raisedBatch.invoice[0] : raisedBatch.invoice
+        return vehicleBillItems({
+            invoiceLines: invoice?.invoice_lines,
+            roundOff: invoice?.round_off ?? 0,
+            vehicles: raisedBatch.vehicles,
+            rowIds: [issue.source_batch_line_id],
+        })
+    }
 
     // Once an in-house card has issued parts, its stock has already left the current
     // workshop, so the DB refuses a move. Reflect that in the UI rather than letting
@@ -816,6 +831,7 @@ export default function JobCardDetail() {
                                     blocked={vehicleBlocked}
                                     billedLines={isOutsource ? billedLines(issue.id) : null}
                                     raisedFromBatch={jobCard.source_batch_number ?? null}
+                                    raisedItems={raisedItems(issue)}
                                 />
                             ))}
                         </div>

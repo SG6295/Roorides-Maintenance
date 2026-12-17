@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { linesForSave, linesFromSaved, rowsFromSaved, vehicleWorkText, workOut, newBillItem, newVehicleRow } from '../batchForm'
+import { linesForSave, linesFromSaved, rowsFromSaved, vehicleWorkText, workOut, newBillItem, newVehicleRow, vehicleBillItems } from '../batchForm'
 import { applyAgreed } from '../invoiceLines'
 
 const batch = {
@@ -87,5 +87,52 @@ describe('a vehicle\'s work on a saved invoice', () => {
             { type: 'other', description: 'Towing', vehicles: ['b'], vehicle_qty: { b: '1' } },
         ]
         expect(vehicleWorkText(lines, 'a')).toBe('Greasing labour 1 hrs · Grease (Red) 0.4 kg')
+    })
+})
+
+// MAIN-235: what each raised job card shows it was billed — staging MVI-17 and MVI-14.
+describe('vehicleBillItems', () => {
+    const mvi17 = {
+        roundOff: 0,
+        invoiceLines: [
+            { id: 'g', type: 'part', description: 'Grease (Red )', part_code: 161, unit: 'kg', vehicles: ['a', 'b'], vehicle_qty: { a: '0.9', b: '0.4' }, before_gst: 410.69, agreed: 39.31, total: 484.61 },
+            { id: 'l', type: 'labour', description: 'Greasing labour', vehicles: ['c'], vehicle_qty: { c: '1' }, before_gst: 182.53, agreed: 17.47, total: 215.39 },
+        ],
+        vehicles: [
+            { id: 'a', vehicle_number: 'KA51AB4328', amount: 335.5 },
+            { id: 'b', vehicle_number: 'KA51AB4344', amount: 149.11 },
+            { id: 'c', vehicle_number: 'KA51AH7271', amount: 215.39 },
+        ],
+    }
+    const brief = items => items.map(i => [i.label, i.quantity, i.unit, i.paise])
+
+    it("gives each vehicle its quantity and share of the line, after the agreed discount", () => {
+        expect(brief(vehicleBillItems({ ...mvi17, rowIds: ['a'] }))).toEqual([['PRT-161 · Grease (Red )', '0.9', 'kg', 33550]])
+        expect(brief(vehicleBillItems({ ...mvi17, rowIds: ['b'] }))).toEqual([['PRT-161 · Grease (Red )', '0.4', 'kg', 14911]])
+        expect(brief(vehicleBillItems({ ...mvi17, rowIds: ['c'] }))).toEqual([['Greasing labour', '1', 'hrs', 21539]])
+    })
+
+    it("shows the vehicle's share of the bill's Round off as its own item, so the items add up to its Amount", () => {
+        const both = ['x', 'y']
+        const items = vehicleBillItems({
+            roundOff: -0.2,
+            invoiceLines: [{ id: 'l', type: 'labour', description: 'Greasing labour', vehicles: both, vehicle_qty: { x: '1', y: '1' }, before_gst: 200, agreed: 0, total: 236.2 }],
+            vehicles: [{ id: 'x', vehicle_number: 'KA01', amount: 118 }, { id: 'y', vehicle_number: 'KA02', amount: 118 }],
+            rowIds: ['x'],
+        })
+        expect(brief(items)).toEqual([['Greasing labour', '1', 'hrs', 11810], ['Round off', null, null, -10]])
+    })
+
+    it('shares a line saved before quantities evenly, with no quantity', () => {
+        const items = vehicleBillItems({
+            invoiceLines: [{ id: 't', type: 'part', description: '7.50 tube', part_code: 22, unit: 'pcs', vehicles: ['x', 'y'], before_gst: 100, agreed: 0, total: 118 }],
+            vehicles: [{ id: 'x', vehicle_number: 'KA01', amount: 59 }, { id: 'y', vehicle_number: 'KA02', amount: 59 }],
+            rowIds: ['y'],
+        })
+        expect(brief(items)).toEqual([['PRT-22 · 7.50 tube', null, 'pcs', 5900]])
+    })
+
+    it('is null for an invoice without bill lines', () => {
+        expect(vehicleBillItems({ invoiceLines: null, vehicles: [], rowIds: ['x'] })).toBeNull()
     })
 })
