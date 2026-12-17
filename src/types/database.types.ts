@@ -4130,6 +4130,7 @@ export type Database = {
         Args: { p_batch_number: number; p_other: string; p_work_type: string }
         Returns: string
       }
+      batch_part_ref: { Args: { p_issue_part_id: string }; Returns: string }
       batch_rated_message: {
         Args: { p_action: string; p_issue_ids: string[] }
         Returns: string
@@ -4157,6 +4158,15 @@ export type Database = {
       batch_vehicle_shares: {
         Args: { p_bill: Json; p_keys: string[]; p_round_off: number }
         Returns: Json
+      }
+      batch_wanted_parts: {
+        Args: { p_batch_id: string }
+        Returns: {
+          line_id: string
+          part_id: string
+          quantity: number
+          vehicle_line_id: string
+        }[]
       }
       can_read_outsource_invoice: {
         Args: { p_batch_service_id: string; p_job_card_id: string }
@@ -4192,6 +4202,10 @@ export type Database = {
         Args: { p_pan: string; p_supplier_id?: string }
         Returns: Json
       }
+      clear_batch_part_scrap: {
+        Args: { p_issue_part_id: string; p_why: string }
+        Returns: undefined
+      }
       close_job_card_with_scrap: {
         Args: {
           p_invoice_pending?: boolean
@@ -4224,6 +4238,10 @@ export type Database = {
       consumption_list_rows: {
         Args: { p_from: string; p_to: string }
         Returns: Json[]
+      }
+      decide_batch_parts: {
+        Args: { p_batch_id: string; p_decisions: Json }
+        Returns: Json
       }
       delete_issue_part_with_scrap_check: {
         Args: { p_issue_part_id: string }
@@ -4288,6 +4306,7 @@ export type Database = {
           line_id: string
         }[]
       }
+      get_batch_scrap: { Args: { p_batch_id: string }; Returns: Json }
       get_blocking_scrap_for_issue_part: {
         Args: { p_issue_part_id: string }
         Returns: Json
@@ -4808,6 +4827,7 @@ export type Database = {
         Returns: undefined
       }
       refresh_ticket_sla: { Args: { p_ticket_id: string }; Returns: undefined }
+      release_batch_parts: { Args: { p_batch_id: string }; Returns: undefined }
       resubmit_outsource_invoice: {
         Args: { p_invoice_id: string; p_resubmission: Json }
         Returns: undefined
@@ -4854,6 +4874,7 @@ export type Database = {
         Returns: string
       }
       save_tds_rates: { Args: { p_change: Json }; Returns: undefined }
+      scrap_status_words: { Args: { p_status: string }; Returns: string }
       seed_assert_staging: {
         Args: Record<PropertyKey, never>
         Returns: undefined

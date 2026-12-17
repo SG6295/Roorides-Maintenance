@@ -23,6 +23,8 @@ const BATCH_QUERY_KEYS = [
     // Saving and cancelling raise and delete tickets, job cards and issues (MAIN-223).
     ['tickets'], ['ticket'], ['issues'], ['job_cards'], ['job_card'], ['feedback_pending'],
     ['vehicle_work_history'], ['maintenance_cost'],
+    // MAIN-237: a save or cancel writes the copied parts' scrap and part defaults.
+    ['batch_scrap'], ['scrap_inventory'], ['parts'],
 ]
 
 // A line's columns as every reader shows them; linked_job_card is the outsourced job
@@ -184,5 +186,22 @@ export function useJobCardBatchLines(jobCardId, { enabled = true } = {}) {
             return data || []
         },
         enabled: !!jobCardId && enabled,
+    })
+}
+
+/**
+ * The parts a multi-vehicle invoice copied onto its raised job cards, each with its scrap
+ * decision and where its scrap is now (MAIN-237, get_batch_scrap). Exec, super admin and
+ * finance.
+ */
+export function useBatchScrap(batchId) {
+    return useQuery({
+        queryKey: ['batch_scrap', batchId],
+        queryFn: async () => {
+            const { data, error } = await supabase.rpc('get_batch_scrap', { p_batch_id: batchId })
+            if (error) throw error
+            return data ?? []
+        },
+        enabled: !!batchId,
     })
 }
