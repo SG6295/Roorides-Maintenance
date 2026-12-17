@@ -1,4 +1,5 @@
-import { XMarkIcon, ArrowUturnLeftIcon } from '@heroicons/react/20/solid'
+import { useState } from 'react'
+import { XMarkIcon, ArrowUturnLeftIcon, ChevronRightIcon } from '@heroicons/react/20/solid'
 import CustomSelect from '../shared/CustomSelect'
 import { lineBoxValue, lineTypeLabel } from '../../utils/invoiceLines'
 import { gstRateOptions } from '../../constants/gstRates'
@@ -16,10 +17,19 @@ const money = v => (Number.isFinite(v) && v >= 0 ? (v / 100).toFixed(2) : '—')
  * Bill items (MAIN-235, was "Bill lines"): one line per column of Quick create job cards,
  * in step with it. Type either the Amount before GST or the Line total as printed; the
  * other is worked out, with GST between them. The agreed discount's share of each line is
- * shown in grey. A line on several vehicles opens into one grey row per vehicle: its
- * quantity and its part of the line — split by quantity, or typed (↺ splits again).
+ * shown in grey. A line on several vehicles has one grey row per vehicle — its quantity and
+ * its part of the line, split by quantity or typed (↺ splits again) — folded away until its
+ * "N vehicles" is clicked (owner, 17 Dec 2026). A line with a typed vehicle amount says so
+ * while folded.
  */
 export default function BillItemsTable({ items, work, onItem, onRemove, onAmount, onUntypeAmount, rowName, showErrors, lineErrors }) {
+    const [open, setOpen] = useState(() => new Set())
+    const toggle = key => setOpen(prev => {
+        const next = new Set(prev)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+    })
     const byKey = new Map(work.items.map(it => [it.line.key, it]))
     return (
         <div className="space-y-2">
@@ -28,7 +38,7 @@ export default function BillItemsTable({ items, work, onItem, onRemove, onAmount
                 Once a line's amount is entered, it is split between its vehicles in the ratio of their part units (Part) or hours spent (Labour) from the grid;
                 a vehicle's amount can still be typed in its row, and the rest is split again.
                 Type <strong>either</strong> the Amount (before GST) <strong>or</strong> the Line total as printed (incl. GST): the other is worked out, GST in the middle.
-                The discount agreed with the vendor is then spread over every line as the same % before GST (grey — worked out). A line on more than one vehicle opens into one row per vehicle.
+                The discount agreed with the vendor is then spread over every line as the same % before GST (grey — worked out). Click a line's vehicles to see each vehicle's quantity and share, or to type a vehicle's amount.
             </p>
             <div className="overflow-x-auto">
                 <table className="min-w-full text-sm">
@@ -66,7 +76,21 @@ export default function BillItemsTable({ items, work, onItem, onRemove, onAmount
                                     <td className="py-1.5 px-1 w-20"><span className={GREY_TEXT}>{lineTypeLabel(line.type)}</span></td>
                                     <td className="py-1.5 px-1 min-w-[10rem]"><span className={GREY_TEXT}>{it?.name ?? line.description}</span></td>
                                     <td className={`py-1.5 px-1 whitespace-nowrap text-xs pt-2.5 ${keys.length === 0 ? 'text-red-600' : 'text-gray-700'}`}>
-                                        {keys.length === 0 ? 'None yet' : keys.length === 1 ? rowName(keys[0]) : `${keys.length} vehicles`}
+                                        {keys.length === 0 ? 'None yet' : keys.length === 1 ? rowName(keys[0]) : (
+                                            <button
+                                                type="button"
+                                                onClick={() => toggle(line.key)}
+                                                aria-expanded={open.has(line.key)}
+                                                title={open.has(line.key) ? 'Hide each vehicle\'s share' : 'Show each vehicle\'s share'}
+                                                className="inline-flex items-center gap-0.5 text-blue-700 hover:underline"
+                                            >
+                                                <ChevronRightIcon className={`w-4 h-4 transition-transform ${open.has(line.key) ? 'rotate-90' : ''}`} />
+                                                {keys.length} vehicles
+                                                {!open.has(line.key) && keys.some(k => line.amountTyped?.[k] != null) && (
+                                                    <span className="ml-1 text-gray-500 no-underline">· amount typed</span>
+                                                )}
+                                            </button>
+                                        )}
                                     </td>
                                     <td className="py-1.5 px-1 w-24">
                                         <input type="text" maxLength={20} value={line.hsn} onChange={ev => onItem(line.key, { hsn: ev.target.value })} placeholder="Optional" aria-label="HSN or SAC" className={`${BOX} w-full border-gray-300`} />
@@ -102,7 +126,7 @@ export default function BillItemsTable({ items, work, onItem, onRemove, onAmount
                                         </td>
                                     </tr>
                                 ),
-                                ...(keys.length > 1 ? keys.map(k => {
+                                ...(keys.length > 1 && open.has(line.key) ? keys.map(k => {
                                     const f = fractions.get(k) ?? 0
                                     const typed = line.amountTyped?.[k] != null
                                     const q = it.qty.get(k)
