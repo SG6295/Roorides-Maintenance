@@ -577,13 +577,16 @@ function RaisedOnSave({ batch }) {
 /**
  * Cancelling a multi-vehicle invoice, with a required reason (MAIN-112). Opened from Cancel
  * invoice on the read-only view, only while finance has not accepted it (MAIN-235). It deletes the
- * tickets and job cards the invoice raised and releases the ones the exec linked; it is
+ * tickets and job cards the invoice raised and releases any the exec linked before MAIN-235
+ * (only then does the box mention them); it is
  * refused while a supervisor has rated any of that work, and can't be undone (MAIN-223).
  */
 function CancelInvoice({ batch, onClose }) {
     const cancel = useCancelBatchService()
     const [reason, setReason] = useState('')
     const [error, setError] = useState(null)
+    // Only invoices saved before MAIN-235 can still have a job card linked by hand.
+    const handLinked = (batch.vehicles ?? []).some(v => v.job_card_id && v.linked_job_card?.source_batch_service_id !== batch.id)
 
     const handleCancel = async () => {
         setError(null)
@@ -599,7 +602,7 @@ function CancelInvoice({ batch, onClose }) {
             <h2 className="text-sm font-semibold text-red-700">Cancel {formatBatchNumber(batch.batch_number)}</h2>
             <p className="text-xs text-gray-600">
                 The invoice stays in the list, marked Cancelled, and can no longer be edited or restored. The tickets and job
-                cards raised from it are deleted. Job cards you linked yourself are kept and only detached from the invoice.
+                cards raised from it are deleted.{handLinked && ' Job cards you linked yourself are kept and only detached from the invoice.'}
             </p>
             <textarea
                 value={reason}
