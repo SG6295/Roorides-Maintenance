@@ -132,6 +132,9 @@ describe('editing a saved invoice', () => {
         const sent = scrapPayload({ blocks, choices }).decisions
         expect(sent.map(d => d.vehicle)).toEqual(['v46', 'v47'])
         expect(sent[0]).toMatchObject({ action: 'scrap', outsource_disposition: 'returned_to_nvs' })
+        const fromDefault = saved('v47', { quantity: 1, excluded: { reason: 'consumable', notes: null, from_default: true } })
+        expect(resolveBlock({ ...blocks[0], vehicles: [{ ...blocks[0].vehicles[1], saved: fromDefault, change: null }] }, { changing: { v47: true } }).each('v47'))
+            .toMatchObject({ action: 'exclude', reason: 'consumable', fromDefault: true, collapsed: false })
     })
 
     it('says what leaves the Scrap page when a vehicle is taken off', () => {
