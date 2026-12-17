@@ -88,10 +88,10 @@ function InvoiceList() {
             render: inv => (
                 <div className="flex items-center gap-2">
                     {/* MAIN-232: a multi-vehicle invoice is resubmitted on its own page, which shows
-                        finance's reason and every detail; the others in the popup. */}
+                        finance's reason and every detail, opened ready to edit (MAIN-235); the others in the popup. */}
                     {canResubmit && isRejectedInvoice(inv) && !inv.cancelled && (inv.batch_service ? (
                         <Link
-                            to={batchPath(inv.batch_service.batch_number)}
+                            to={`${batchPath(inv.batch_service.batch_number)}?edit=1`}
                             className="text-xs px-2.5 py-1 text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
                         >
                             Resubmit
