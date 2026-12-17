@@ -2331,6 +2331,25 @@ $$;
 ALTER FUNCTION public.batch_line_issue_text(p_work_type text, p_other text, p_batch_number integer) OWNER TO postgres;
 
 --
+-- Name: batch_part_ref(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_part_ref(p_issue_part_id uuid) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT format('%s from %s (JC-%s)', public.part_label(p.id, p.name), jc.vehicle_number, jc.job_card_number)
+    FROM   public.issue_parts ip
+    JOIN   public.parts p      ON p.id = ip.part_id
+    JOIN   public.issues i     ON i.id = ip.issue_id
+    JOIN   public.job_cards jc ON jc.id = i.job_card_id
+    WHERE  ip.id = p_issue_part_id
+$$;
+
+
+ALTER FUNCTION public.batch_part_ref(p_issue_part_id uuid) OWNER TO postgres;
+
+--
 -- Name: batch_rated_message(uuid[], text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -2548,6 +2567,31 @@ COMMENT ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeri
 
 
 --
+-- Name: batch_wanted_parts(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_wanted_parts(p_batch_id uuid) RETURNS TABLE(line_id uuid, vehicle_line_id uuid, part_id uuid, quantity numeric)
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $_$
+    SELECT (l->>'id')::uuid, q.key::uuid, (l->>'part_id')::uuid,
+           greatest(round(q.value::numeric, 2), 0.01)
+    FROM   public.outsource_invoices oi
+    CROSS  JOIN LATERAL jsonb_array_elements(coalesce(oi.invoice_lines, '[]'::jsonb)) l
+    CROSS  JOIN LATERAL jsonb_each_text(CASE WHEN jsonb_typeof(l->'vehicle_qty') = 'object'
+                                             THEN l->'vehicle_qty' ELSE '{}'::jsonb END) q
+    WHERE  oi.batch_service_id = p_batch_id
+      AND  l->>'type' = 'part'
+      AND  nullif(l->>'id', '') IS NOT NULL
+      AND  nullif(l->>'part_id', '') IS NOT NULL
+      AND  q.value ~ '^[0-9]+(\.[0-9]+)?$'
+      AND  q.value::numeric > 0
+$_$;
+
+
+ALTER FUNCTION public.batch_wanted_parts(p_batch_id uuid) OWNER TO postgres;
+
+--
 -- Name: calculate_issue_sla_dynamic(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -2733,6 +2777,8 @@ DECLARE
     v_invoice_id uuid;
     v_status     text;
     v_rated      uuid[];
+    v_block      record;
+    r            record;
 BEGIN
     IF NOT public.is_maintenance_exec() THEN
         RAISE EXCEPTION '%', json_build_object(
@@ -2784,6 +2830,42 @@ BEGIN
             'error_message', public.batch_rated_message(v_rated, 'cancel this invoice')
         )::text;
     END IF;
+
+    -- MAIN-237: scrap from the raised job cards that has been sold, written off or
+    -- refurbished stops the cancel; scrap still in storage and excluded records go with them.
+    SELECT si.id, si.status,
+           format('%s from %s (JC-%s)', public.part_label(si.part_id_snapshot, si.part_name_snapshot),
+                  jc.vehicle_number, jc.job_card_number) AS ref
+    INTO   v_block
+    FROM   public.scrap_inventory si
+    JOIN   public.job_cards jc ON jc.id = si.source_job_card_id
+    WHERE  jc.source_batch_service_id = p_batch_id
+      AND  si.status IN ('sold', 'written_off', 'refurbished', 'sent_for_refurbishment')
+    ORDER  BY jc.vehicle_number
+    LIMIT  1;
+    IF v_block.id IS NOT NULL THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'SCRAP_BLOCKS_CANCEL',
+            'error_message', format('MVI-%s can''t be cancelled: the scrap of %s has been %s.',
+                                    (SELECT batch_number FROM public.batch_services WHERE id = p_batch_id),
+                                    v_block.ref, public.scrap_status_words(v_block.status::text))
+        )::text;
+    END IF;
+
+    FOR r IN DELETE FROM public.scrap_inventory si
+             USING public.job_cards jc
+             WHERE jc.id = si.source_job_card_id AND jc.source_batch_service_id = p_batch_id
+             RETURNING si.id, si.status, si.quantity_snapshot, si.source_job_card_id
+    LOOP
+        INSERT INTO public.audit_logs (table_name, record_id, action, old_data, performed_by)
+        VALUES ('scrap_inventory', r.id, 'DELETE',
+                jsonb_build_object('status', r.status, 'quantity', r.quantity_snapshot, 'source_job_card_id', r.source_job_card_id,
+                                   'reason', 'MAIN-237: its multi-vehicle invoice was cancelled'),
+                auth.uid());
+    END LOOP;
+    DELETE FROM public.scrap_excluded_parts se
+    USING  public.job_cards jc
+    WHERE  jc.id = se.source_job_card_id AND jc.source_batch_service_id = p_batch_id;
 
     PERFORM set_config('app.batch_raising', 'on', true);
 
@@ -3076,6 +3158,51 @@ $$;
 ALTER FUNCTION public.check_supplier_pan(p_pan text, p_supplier_id uuid) OWNER TO postgres;
 
 --
+-- Name: clear_batch_part_scrap(uuid, text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.clear_batch_part_scrap(p_issue_part_id uuid, p_why text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_block jsonb := public.get_blocking_scrap_for_issue_part(p_issue_part_id);
+    r       record;
+BEGIN
+    IF v_block IS NOT NULL THEN
+        RAISE EXCEPTION 'The scrap of % has been %, so %',
+            public.batch_part_ref(p_issue_part_id), public.scrap_status_words(v_block->>'status'), p_why
+            USING HINT = 'SCRAP_BLOCKS_LINE', DETAIL = v_block::text;
+    END IF;
+
+    FOR r IN DELETE FROM public.scrap_inventory
+             WHERE source_issue_part_id = p_issue_part_id
+             RETURNING id, status, quantity_snapshot, source_job_card_id
+    LOOP
+        INSERT INTO public.audit_logs (table_name, record_id, action, old_data, performed_by)
+        VALUES ('scrap_inventory', r.id, 'DELETE',
+                jsonb_build_object('status', r.status, 'quantity', r.quantity_snapshot,
+                                   'source_job_card_id', r.source_job_card_id, 'reason', 'MAIN-237: its multi-vehicle invoice line changed'),
+                auth.uid());
+    END LOOP;
+
+    FOR r IN DELETE FROM public.scrap_excluded_parts
+             WHERE source_issue_part_id = p_issue_part_id
+             RETURNING id, reason, quantity_snapshot, source_job_card_id
+    LOOP
+        INSERT INTO public.audit_logs (table_name, record_id, action, old_data, performed_by)
+        VALUES ('scrap_excluded_parts', r.id, 'DELETE',
+                jsonb_build_object('reason', r.reason, 'quantity', r.quantity_snapshot,
+                                   'source_job_card_id', r.source_job_card_id),
+                auth.uid());
+    END LOOP;
+END;
+$$;
+
+
+ALTER FUNCTION public.clear_batch_part_scrap(p_issue_part_id uuid, p_why text) OWNER TO postgres;
+
+--
 -- Name: clear_labour_on_outsource(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -3152,6 +3279,17 @@ BEGIN
         RAISE EXCEPTION '%', json_build_object(
             'error_code',    'JOB_CARD_NOT_FOUND_OR_NOT_OPEN',
             'error_message', 'Job card not found or is not currently Open.',
+            'details',       null
+        )::text;
+    END IF;
+
+    -- MAIN-237: a job card raised from a multi-vehicle invoice has its parts' scrap decided
+    -- on the invoice, in the invoice's save.
+    IF v_job_card.source_batch_service_id IS NOT NULL THEN
+        RAISE EXCEPTION '%', json_build_object(
+            'error_code',    'RAISED_FROM_INVOICE',
+            'error_message', format('Job card %s was raised from multi-vehicle invoice MVI-%s — decide its scrap there.',
+                                    v_job_card.job_card_number, v_job_card.source_batch_number),
             'details',       null
         )::text;
     END IF;
@@ -4080,6 +4218,9 @@ CREATE FUNCTION public.consumption_list_rows(p_from date, p_to date) RETURNS SET
     ) lab ON true
     WHERE (p_from IS NULL OR ip.added_at >= public.list_ist_day_start_utc(p_from))
       AND (p_to   IS NULL OR ip.added_at <  public.list_ist_day_start_utc(p_to + 1))
+      -- MAIN-238: a part a vendor fitted (on an outsourced job card, nothing drawn from
+      -- stock) never left our stock, so it is not consumption — as the Part page's History.
+      AND NOT coalesce(jc.type = 'Outsource' AND ip.stock_draws = '{}'::jsonb, false)
 
     UNION ALL
 
@@ -4124,6 +4265,211 @@ ALTER FUNCTION public.consumption_list_rows(p_from date, p_to date) OWNER TO pos
 
 COMMENT ON FUNCTION public.consumption_list_rows(p_from date, p_to date) IS 'MAIN-173: one jsonb per Consumption History row — each spare used (issue_parts) and each reason line of a completed stock-audit difference — in the IST date window. Read through list_query.';
 
+
+--
+-- Name: decide_batch_parts(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.decide_batch_parts(p_batch_id uuid, p_decisions jsonb) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $_$
+DECLARE
+    d          jsonb;
+    r          record;
+    v_ip       uuid;
+    v_action   text;
+    v_new_id   uuid;
+    v_same     boolean;
+    v_left     text;
+    v_conflict uuid[];
+    v_part     record;
+    v_changes  jsonb := '[]'::jsonb;
+    v_prev     text := coalesce(current_setting('app.batch_raising', true), 'off');
+    -- The page sends an array; anything else (none sent, a JSON null) means no decisions.
+    v_dec      jsonb := CASE WHEN jsonb_typeof(p_decisions) = 'array' THEN p_decisions ELSE '[]'::jsonb END;
+BEGIN
+    PERFORM set_config('app.batch_raising', 'on', true);
+
+    INSERT INTO public.issue_parts (issue_id, part_id, quantity_used, added_by, invoice_line_id)
+    SELECT i.id, w.part_id, w.quantity, auth.uid(), w.line_id
+    FROM   public.batch_wanted_parts(p_batch_id) w
+    JOIN   public.issues i  ON i.source_batch_line_id = w.vehicle_line_id
+    JOIN   public.tickets t ON t.id = i.ticket_id AND t.source_batch_service_id = p_batch_id
+    WHERE  NOT EXISTS (SELECT 1 FROM public.issue_parts ip
+                       WHERE ip.invoice_line_id = w.line_id AND ip.issue_id = i.id);
+
+    -- Part defaults may not disagree within one save (as at job card closure).
+    SELECT array_agg(part_id) INTO v_conflict FROM (
+        SELECT ip.part_id
+        FROM   jsonb_array_elements(v_dec) x
+        JOIN   public.issues i ON i.source_batch_line_id = nullif(x->>'vehicle', '')::uuid
+        JOIN   public.issue_parts ip ON ip.issue_id = i.id AND ip.invoice_line_id = nullif(x->>'line_id', '')::uuid
+        WHERE  coalesce((x->>'set_as_default')::boolean, false) OR coalesce((x->>'clear_default')::boolean, false)
+        GROUP  BY ip.part_id
+        HAVING count(DISTINCT CASE WHEN coalesce((x->>'set_as_default')::boolean, false)
+                                   THEN 'set:' || (x->>'exclusion_reason') ELSE 'clear' END) > 1) c;
+    IF v_conflict IS NOT NULL THEN
+        RAISE EXCEPTION 'The same part was given two different default instructions in one save.'
+            USING HINT = 'CONFLICTING_PART_DEFAULTS';
+    END IF;
+
+    FOR d IN SELECT * FROM jsonb_array_elements(v_dec) LOOP
+        SELECT ip.id INTO v_ip
+        FROM   public.issues i
+        JOIN   public.tickets t ON t.id = i.ticket_id AND t.source_batch_service_id = p_batch_id
+        JOIN   public.issue_parts ip ON ip.issue_id = i.id AND ip.invoice_line_id = nullif(d->>'line_id', '')::uuid
+        WHERE  i.source_batch_line_id = nullif(d->>'vehicle', '')::uuid;
+        IF v_ip IS NULL THEN
+            RAISE EXCEPTION 'The parts on this invoice changed while you were deciding their scrap. Reload the page and try again.'
+                USING HINT = 'SCRAP_DECISION_UNKNOWN';
+        END IF;
+
+        v_action := d->>'action';
+        IF v_action NOT IN ('scrap', 'exclude') THEN
+            RAISE EXCEPTION 'Decide the scrap of % before saving.', public.batch_part_ref(v_ip) USING HINT = 'SCRAP_DECISION_REQUIRED';
+        END IF;
+        IF v_action = 'exclude' AND coalesce(d->>'exclusion_reason', '') NOT IN ('consumable', 'destroyed_on_removal', 'retained_by_vendor', 'other') THEN
+            RAISE EXCEPTION 'Pick why the scrap of % is excluded.', public.batch_part_ref(v_ip) USING HINT = 'MISSING_EXCLUSION_REASON';
+        END IF;
+        IF v_action = 'exclude' AND d->>'exclusion_reason' = 'other' AND btrim(coalesce(d->>'exclusion_notes', '')) = '' THEN
+            RAISE EXCEPTION 'Say why the scrap of % is excluded — a note is needed for "Other".', public.batch_part_ref(v_ip) USING HINT = 'MISSING_EXCLUSION_NOTES';
+        END IF;
+        IF v_action = 'scrap' AND coalesce(d->>'outsource_disposition', '') NOT IN ('returned_to_nvs', 'retained_by_vendor', 'retained_by_vendor_with_credit') THEN
+            RAISE EXCEPTION 'Pick what happened to the old part of %: returned to NVS, or kept by the vendor.', public.batch_part_ref(v_ip) USING HINT = 'MISSING_DISPOSITION';
+        END IF;
+        IF v_action = 'scrap' AND d->>'outsource_disposition' = 'retained_by_vendor_with_credit'
+           AND NOT (CASE WHEN coalesce(d->>'outsource_credit_amount', '') ~ '^[0-9]{1,8}(\.[0-9]{1,2})?$'
+                         THEN (d->>'outsource_credit_amount')::numeric > 0 ELSE false END) THEN
+            RAISE EXCEPTION 'Enter the vendor credit amount for %.', public.batch_part_ref(v_ip) USING HINT = 'INVALID_CREDIT_AMOUNT';
+        END IF;
+        IF coalesce((d->>'set_as_default')::boolean, false)
+           AND (v_action <> 'exclude' OR d->>'exclusion_reason' NOT IN ('consumable', 'destroyed_on_removal')) THEN
+            RAISE EXCEPTION 'A part default can only be set on an excluded part, with reason "Consumable" or "Destroyed on removal".'
+                USING HINT = 'INVALID_DEFAULT_REASON';
+        END IF;
+
+        -- The same decision as saved changes nothing.
+        SELECT CASE WHEN v_action = 'scrap' THEN EXISTS (
+                        SELECT 1 FROM public.scrap_inventory si
+                        WHERE si.source_issue_part_id = v_ip AND si.status = 'in_storage'
+                          AND si.outsource_part_disposition_snapshot::text = d->>'outsource_disposition'
+                          AND si.outsource_vendor_credit_amount_snapshot IS NOT DISTINCT FROM
+                              CASE WHEN d->>'outsource_disposition' = 'retained_by_vendor_with_credit'
+                                   THEN (d->>'outsource_credit_amount')::numeric END)
+                    ELSE EXISTS (
+                        SELECT 1 FROM public.scrap_excluded_parts se
+                        WHERE se.source_issue_part_id = v_ip AND se.reason::text = d->>'exclusion_reason'
+                          AND coalesce(se.notes, '') = btrim(coalesce(d->>'exclusion_notes', ''))) END
+        INTO v_same;
+
+        IF NOT v_same THEN
+            PERFORM public.clear_batch_part_scrap(v_ip, 'its scrap decision can''t change.');
+
+            IF v_action = 'scrap' THEN
+                UPDATE public.issue_parts
+                SET    outsource_part_disposition     = (d->>'outsource_disposition')::public.outsource_part_disposition,
+                       outsource_vendor_credit_amount = CASE WHEN d->>'outsource_disposition' = 'retained_by_vendor_with_credit'
+                                                             THEN (d->>'outsource_credit_amount')::numeric END
+                WHERE  id = v_ip;
+
+                INSERT INTO public.scrap_inventory (
+                    source_ticket_id, source_job_card_id, source_issue_id, source_issue_part_id, source_vehicle_number,
+                    part_id_snapshot, part_name_snapshot, part_number_snapshot, quantity_snapshot, unit_snapshot, status,
+                    outsource_part_disposition_snapshot, outsource_vendor_credit_amount_snapshot, created_by)
+                SELECT i.ticket_id, jc.id, ip.issue_id, ip.id, jc.vehicle_number,
+                       p.id, p.name, p.part_number, ip.quantity_used, coalesce(p.unit, ''), 'in_storage',
+                       ip.outsource_part_disposition, ip.outsource_vendor_credit_amount, auth.uid()
+                FROM   public.issue_parts ip
+                JOIN   public.issues i     ON i.id = ip.issue_id
+                JOIN   public.job_cards jc ON jc.id = i.job_card_id
+                JOIN   public.parts p      ON p.id = ip.part_id
+                WHERE  ip.id = v_ip
+                RETURNING id INTO v_new_id;
+
+                INSERT INTO public.audit_logs (table_name, record_id, action, new_data, performed_by)
+                SELECT 'scrap_inventory', v_new_id, 'INSERT',
+                       jsonb_build_object('id', v_new_id, 'source_job_card_id', si.source_job_card_id, 'status', 'in_storage',
+                                          'source_batch_service_id', p_batch_id),
+                       auth.uid()
+                FROM   public.scrap_inventory si WHERE si.id = v_new_id;
+            ELSE
+                UPDATE public.issue_parts
+                SET    outsource_part_disposition = NULL, outsource_vendor_credit_amount = NULL
+                WHERE  id = v_ip AND outsource_part_disposition IS NOT NULL;
+
+                INSERT INTO public.scrap_excluded_parts (
+                    source_job_card_id, source_issue_id, source_issue_part_id, part_id_snapshot, part_name_snapshot,
+                    quantity_snapshot, reason, notes, from_part_default, excluded_by)
+                SELECT jc.id, ip.issue_id, ip.id, p.id, p.name, ip.quantity_used,
+                       (d->>'exclusion_reason')::public.scrap_exclusion_reason,
+                       nullif(btrim(coalesce(d->>'exclusion_notes', '')), ''),
+                       coalesce((d->>'from_default')::boolean, false), auth.uid()
+                FROM   public.issue_parts ip
+                JOIN   public.issues i     ON i.id = ip.issue_id
+                JOIN   public.job_cards jc ON jc.id = i.job_card_id
+                JOIN   public.parts p      ON p.id = ip.part_id
+                WHERE  ip.id = v_ip
+                RETURNING id INTO v_new_id;
+
+                INSERT INTO public.audit_logs (table_name, record_id, action, new_data, performed_by)
+                VALUES ('scrap_excluded_parts', v_new_id, 'INSERT',
+                        jsonb_build_object('id', v_new_id, 'source_batch_service_id', p_batch_id), auth.uid());
+            END IF;
+        END IF;
+    END LOOP;
+
+    -- Part defaults, inside the save (as at job card closure).
+    FOR r IN
+        SELECT DISTINCT ip.part_id,
+               coalesce((x->>'set_as_default')::boolean, false) AS set_default,
+               CASE WHEN coalesce((x->>'set_as_default')::boolean, false)
+                    THEN (x->>'exclusion_reason')::public.scrap_exclusion_reason END AS reason
+        FROM   jsonb_array_elements(v_dec) x
+        JOIN   public.issues i ON i.source_batch_line_id = nullif(x->>'vehicle', '')::uuid
+        JOIN   public.issue_parts ip ON ip.issue_id = i.id AND ip.invoice_line_id = nullif(x->>'line_id', '')::uuid
+        WHERE  coalesce((x->>'set_as_default')::boolean, false) OR coalesce((x->>'clear_default')::boolean, false)
+    LOOP
+        SELECT public.part_label(p.id, p.name) AS label, p.default_exclude_from_scrap AS flag, p.default_exclusion_reason AS reason
+        INTO   v_part FROM public.parts p WHERE p.id = r.part_id;
+        CONTINUE WHEN v_part.flag IS NOT DISTINCT FROM r.set_default AND v_part.reason IS NOT DISTINCT FROM r.reason;
+
+        UPDATE public.parts
+        SET    default_exclude_from_scrap = r.set_default, default_exclusion_reason = r.reason
+        WHERE  id = r.part_id;
+
+        INSERT INTO public.audit_logs (table_name, record_id, action, old_data, new_data, changed_fields, performed_by)
+        VALUES ('parts', r.part_id, 'UPDATE',
+                jsonb_build_object('default_exclude_from_scrap', v_part.flag, 'default_exclusion_reason', v_part.reason),
+                jsonb_build_object('default_exclude_from_scrap', r.set_default, 'default_exclusion_reason', r.reason,
+                                   'source_batch_service_id', p_batch_id),
+                ARRAY['default_exclude_from_scrap', 'default_exclusion_reason'], auth.uid());
+
+        v_changes := v_changes || jsonb_build_object('part_id', r.part_id, 'part_name', v_part.label,
+                                                      'new_exclude', r.set_default, 'new_reason', r.reason);
+    END LOOP;
+
+    -- Nothing is saved while a copied part has no decision.
+    SELECT public.batch_part_ref(ip.id) INTO v_left
+    FROM   public.issue_parts ip
+    JOIN   public.issues i  ON i.id = ip.issue_id
+    JOIN   public.tickets t ON t.id = i.ticket_id AND t.source_batch_service_id = p_batch_id
+    WHERE  ip.invoice_line_id IS NOT NULL
+      AND  NOT EXISTS (SELECT 1 FROM public.scrap_inventory si WHERE si.source_issue_part_id = ip.id AND si.status <> 'reversed')
+      AND  NOT EXISTS (SELECT 1 FROM public.scrap_excluded_parts se WHERE se.source_issue_part_id = ip.id)
+    ORDER  BY 1
+    LIMIT  1;
+    IF v_left IS NOT NULL THEN
+        RAISE EXCEPTION 'Decide the scrap of % before saving.', v_left USING HINT = 'SCRAP_DECISION_REQUIRED';
+    END IF;
+
+    PERFORM set_config('app.batch_raising', v_prev, true);
+    RETURN v_changes;
+END;
+$_$;
+
+
+ALTER FUNCTION public.decide_batch_parts(p_batch_id uuid, p_decisions jsonb) OWNER TO postgres;
 
 --
 -- Name: deduct_part_from_inventory(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -4651,6 +4997,59 @@ $$;
 
 
 ALTER FUNCTION public.get_advance_statement(p_company text, p_person text) OWNER TO postgres;
+
+--
+-- Name: get_batch_scrap(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_batch_scrap(p_batch_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+    IF NOT (public.is_maintenance_exec() OR public.is_finance()) THEN
+        RAISE EXCEPTION 'Only maintenance and finance can see this.' USING HINT = 'UNAUTHORIZED';
+    END IF;
+
+    RETURN coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+                   'issue_part_id',  ip.id,
+                   'line_id',        ip.invoice_line_id,
+                   'vehicle',        i.source_batch_line_id,
+                   'vehicle_number', jc.vehicle_number,
+                   'job_card_number', jc.job_card_number,
+                   'part_id',        p.id,
+                   'part_code',      p.part_code,
+                   'part_name',      p.name,
+                   'unit',           p.unit,
+                   'quantity',       ip.quantity_used,
+                   'workshop',       wl.name,
+                   'scrap', (SELECT jsonb_build_object('status', si.status,
+                                                       'disposition', si.outsource_part_disposition_snapshot,
+                                                       'credit', si.outsource_vendor_credit_amount_snapshot,
+                                                       'workshop', swl.name)
+                             FROM   public.scrap_inventory si
+                             LEFT   JOIN public.workshop_locations swl ON swl.id = si.location_id
+                             WHERE  si.source_issue_part_id = ip.id AND si.status <> 'reversed'
+                             ORDER  BY CASE WHEN si.status = 'in_storage' THEN 1 ELSE 0 END, si.created_at DESC
+                             LIMIT  1),
+                   'excluded', (SELECT jsonb_build_object('reason', se.reason, 'notes', se.notes, 'from_default', se.from_part_default)
+                                FROM   public.scrap_excluded_parts se
+                                WHERE  se.source_issue_part_id = ip.id
+                                ORDER  BY se.excluded_at DESC LIMIT 1))
+                 ORDER BY p.part_code, jc.vehicle_number)
+        FROM   public.issue_parts ip
+        JOIN   public.issues i     ON i.id = ip.issue_id
+        JOIN   public.tickets t    ON t.id = i.ticket_id AND t.source_batch_service_id = p_batch_id
+        JOIN   public.job_cards jc ON jc.id = i.job_card_id
+        JOIN   public.parts p      ON p.id = ip.part_id
+        LEFT   JOIN public.workshop_locations wl ON wl.id = jc.location_id
+        WHERE  ip.invoice_line_id IS NOT NULL), '[]'::jsonb);
+END;
+$$;
+
+
+ALTER FUNCTION public.get_batch_scrap(p_batch_id uuid) OWNER TO postgres;
 
 --
 -- Name: get_blocking_scrap_for_issue_part(uuid); Type: FUNCTION; Schema: public; Owner: postgres
@@ -6684,6 +7083,37 @@ $$;
 
 
 ALTER FUNCTION public.guard_raised_job_card_invoice() OWNER TO postgres;
+
+--
+-- Name: guard_raised_job_card_parts(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.guard_raised_job_card_parts() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_card job_cards%ROWTYPE;
+BEGIN
+    IF auth.uid() IS NULL OR current_setting('app.batch_raising', true) = 'on' THEN
+        RETURN COALESCE(NEW, OLD);
+    END IF;
+
+    SELECT jc.* INTO v_card
+    FROM   issues i JOIN job_cards jc ON jc.id = i.job_card_id
+    WHERE  i.id = COALESCE(NEW.issue_id, OLD.issue_id);
+
+    IF v_card.source_batch_service_id IS NOT NULL THEN
+        RAISE EXCEPTION 'Job card % was raised from multi-vehicle invoice MVI-% — correct its parts and their scrap there.',
+                        v_card.job_card_number, v_card.source_batch_number
+            USING HINT = 'RAISED_FROM_INVOICE';
+    END IF;
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+
+ALTER FUNCTION public.guard_raised_job_card_parts() OWNER TO postgres;
 
 --
 -- Name: guard_raised_ticket(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -11471,6 +11901,66 @@ $$;
 ALTER FUNCTION public.refresh_ticket_sla(p_ticket_id uuid) OWNER TO postgres;
 
 --
+-- Name: release_batch_parts(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.release_batch_parts(p_batch_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    r      record;
+    v_why  text;
+    v_prev text := coalesce(current_setting('app.batch_raising', true), 'off');
+BEGIN
+    PERFORM set_config('app.batch_raising', 'on', true);
+    FOR r IN
+        SELECT ip.id, ip.quantity_used, p.unit, bsv.id AS line_exists,
+               (bsv.vehicle_number IS DISTINCT FROM t.vehicle_number OR bsv.site IS DISTINCT FROM t.site) AS moved,
+               bsv.site IS DISTINCT FROM t.site AND bsv.vehicle_number = t.vehicle_number AS site_changed,
+               t.vehicle_number,
+               w.line_id IS NOT NULL AS bill_line_same_part,
+               EXISTS (SELECT 1 FROM public.batch_wanted_parts(p_batch_id) x WHERE x.line_id = ip.invoice_line_id) AS bill_line_exists,
+               w.quantity AS want_qty
+        FROM   public.issue_parts ip
+        JOIN   public.issues i  ON i.id = ip.issue_id
+        JOIN   public.tickets t ON t.id = i.ticket_id
+        JOIN   public.parts p   ON p.id = ip.part_id
+        LEFT   JOIN public.batch_service_vehicles bsv
+               ON bsv.id = i.source_batch_line_id AND bsv.batch_service_id = p_batch_id
+        LEFT   JOIN public.batch_wanted_parts(p_batch_id) w
+               ON w.line_id = ip.invoice_line_id AND w.vehicle_line_id = i.source_batch_line_id AND w.part_id = ip.part_id
+        WHERE  t.source_batch_service_id = p_batch_id
+          AND  ip.invoice_line_id IS NOT NULL
+    LOOP
+        CONTINUE WHEN r.line_exists IS NOT NULL AND NOT r.moved AND r.want_qty = r.quantity_used;
+
+        v_why := CASE
+            WHEN r.line_exists IS NULL THEN format('%s can''t be taken off the invoice.', r.vehicle_number)
+            WHEN r.site_changed        THEN format('%s''s site can''t change.', r.vehicle_number)
+            WHEN r.moved               THEN format('%s can''t be taken off the invoice.', r.vehicle_number)
+            WHEN NOT r.bill_line_same_part AND r.bill_line_exists THEN
+                 -- the line is there with another part, or without this vehicle
+                 CASE WHEN EXISTS (SELECT 1 FROM public.batch_wanted_parts(p_batch_id) x
+                                   JOIN public.issue_parts ip2 ON ip2.id = r.id
+                                   WHERE x.line_id = ip2.invoice_line_id AND x.part_id <> ip2.part_id)
+                      THEN 'the part on this bill item can''t change.'
+                      ELSE format('its quantity can''t change. Put it back to %s %s.', trim_scale(r.quantity_used), coalesce(r.unit, '')) END
+            WHEN NOT r.bill_line_exists THEN 'its bill item can''t be removed.'
+            ELSE format('its quantity can''t change. Put it back to %s %s.', trim_scale(r.quantity_used), coalesce(r.unit, ''))
+        END;
+
+        PERFORM public.clear_batch_part_scrap(r.id, v_why);
+        DELETE FROM public.issue_parts WHERE id = r.id;
+    END LOOP;
+    PERFORM set_config('app.batch_raising', v_prev, true);
+END;
+$$;
+
+
+ALTER FUNCTION public.release_batch_parts(p_batch_id uuid) OWNER TO postgres;
+
+--
 -- Name: restore_part_to_inventory(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -12374,7 +12864,16 @@ BEGIN
     WHERE  nullif(l->>'id', '') IS NULL;
 
     -- MAIN-223: the tickets, job cards and issues for every line the exec left unlinked.
+    -- MAIN-237: copied parts whose bill line or vehicle changed lose their scrap decision
+    -- first (refused once that scrap has moved on), so the work items can follow.
+    PERFORM public.release_batch_parts(v_batch_id);
+
     PERFORM public.raise_batch_work(v_batch_id);
+
+    -- MAIN-237: each vehicle's share of every Part bill item is copied onto its raised work
+    -- item and its scrap recorded from the page's decisions; nothing is saved while one is
+    -- undecided.
+    PERFORM public.decide_batch_parts(v_batch_id, p_invoice->'scrap_decisions');
 
     IF v_resubmit THEN
         PERFORM public.complete_invoice_resubmission(v_invoice_id, v_before, p_invoice->>'resubmit_note');
@@ -12759,6 +13258,24 @@ $_$;
 
 
 ALTER FUNCTION public.save_tds_rates(p_change jsonb) OWNER TO postgres;
+
+--
+-- Name: scrap_status_words(text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.scrap_status_words(p_status text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    AS $$
+    SELECT CASE p_status
+        WHEN 'sold'                   THEN 'sold'
+        WHEN 'written_off'            THEN 'written off'
+        WHEN 'sent_for_refurbishment' THEN 'sent for refurbishment'
+        WHEN 'refurbished'            THEN 'refurbished'
+        ELSE replace(p_status, '_', ' ') END
+$$;
+
+
+ALTER FUNCTION public.scrap_status_words(p_status text) OWNER TO postgres;
 
 --
 -- Name: seed_assert_staging(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -23959,7 +24476,7 @@ CREATE INDEX idx_tickets_vehicle_number ON public.tickets USING btree (vehicle_n
 -- Name: issue_parts_invoice_line_id_key; Type: INDEX; Schema: public; Owner: postgres
 --
 
-CREATE UNIQUE INDEX issue_parts_invoice_line_id_key ON public.issue_parts USING btree (invoice_line_id) WHERE (invoice_line_id IS NOT NULL);
+CREATE UNIQUE INDEX issue_parts_invoice_line_id_key ON public.issue_parts USING btree (invoice_line_id, issue_id) WHERE (invoice_line_id IS NOT NULL);
 
 
 --
@@ -24751,6 +25268,13 @@ CREATE TRIGGER trg_guard_raised_job_card BEFORE DELETE OR UPDATE ON public.job_c
 --
 
 CREATE TRIGGER trg_guard_raised_job_card_invoice BEFORE INSERT OR UPDATE OF job_card_id ON public.outsource_invoices FOR EACH ROW EXECUTE FUNCTION public.guard_raised_job_card_invoice();
+
+
+--
+-- Name: issue_parts trg_guard_raised_job_card_parts; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER trg_guard_raised_job_card_parts BEFORE INSERT OR DELETE OR UPDATE ON public.issue_parts FOR EACH ROW EXECUTE FUNCTION public.guard_raised_job_card_parts();
 
 
 --
@@ -28938,6 +29462,14 @@ GRANT ALL ON FUNCTION public.batch_line_issue_text(p_work_type text, p_other tex
 
 
 --
+-- Name: FUNCTION batch_part_ref(p_issue_part_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.batch_part_ref(p_issue_part_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.batch_part_ref(p_issue_part_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION batch_rated_message(p_issue_ids uuid[], p_action text); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -28980,6 +29512,14 @@ GRANT ALL ON FUNCTION public.batch_row_issue_text(p_row public.batch_service_veh
 GRANT ALL ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) TO anon;
 GRANT ALL ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) TO authenticated;
 GRANT ALL ON FUNCTION public.batch_vehicle_shares(p_bill jsonb, p_round_off numeric, p_keys text[]) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_wanted_parts(p_batch_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.batch_wanted_parts(p_batch_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.batch_wanted_parts(p_batch_id uuid) TO service_role;
 
 
 --
@@ -29090,6 +29630,14 @@ GRANT ALL ON FUNCTION public.check_supplier_pan(p_pan text, p_supplier_id uuid) 
 
 
 --
+-- Name: FUNCTION clear_batch_part_scrap(p_issue_part_id uuid, p_why text); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.clear_batch_part_scrap(p_issue_part_id uuid, p_why text) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.clear_batch_part_scrap(p_issue_part_id uuid, p_why text) TO service_role;
+
+
+--
 -- Name: FUNCTION clear_labour_on_outsource(); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -29141,6 +29689,14 @@ REVOKE ALL ON FUNCTION public.consumption_list_rows(p_from date, p_to date) FROM
 GRANT ALL ON FUNCTION public.consumption_list_rows(p_from date, p_to date) TO anon;
 GRANT ALL ON FUNCTION public.consumption_list_rows(p_from date, p_to date) TO authenticated;
 GRANT ALL ON FUNCTION public.consumption_list_rows(p_from date, p_to date) TO service_role;
+
+
+--
+-- Name: FUNCTION decide_batch_parts(p_batch_id uuid, p_decisions jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.decide_batch_parts(p_batch_id uuid, p_decisions jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.decide_batch_parts(p_batch_id uuid, p_decisions jsonb) TO service_role;
 
 
 --
@@ -29249,6 +29805,15 @@ GRANT ALL ON FUNCTION public.get_advance_repayment_choices(p_company text, p_per
 REVOKE ALL ON FUNCTION public.get_advance_statement(p_company text, p_person text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.get_advance_statement(p_company text, p_person text) TO authenticated;
 GRANT ALL ON FUNCTION public.get_advance_statement(p_company text, p_person text) TO service_role;
+
+
+--
+-- Name: FUNCTION get_batch_scrap(p_batch_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.get_batch_scrap(p_batch_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_batch_scrap(p_batch_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.get_batch_scrap(p_batch_id uuid) TO service_role;
 
 
 --
@@ -29629,6 +30194,15 @@ GRANT ALL ON FUNCTION public.guard_raised_job_card() TO service_role;
 GRANT ALL ON FUNCTION public.guard_raised_job_card_invoice() TO anon;
 GRANT ALL ON FUNCTION public.guard_raised_job_card_invoice() TO authenticated;
 GRANT ALL ON FUNCTION public.guard_raised_job_card_invoice() TO service_role;
+
+
+--
+-- Name: FUNCTION guard_raised_job_card_parts(); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.guard_raised_job_card_parts() TO anon;
+GRANT ALL ON FUNCTION public.guard_raised_job_card_parts() TO authenticated;
+GRANT ALL ON FUNCTION public.guard_raised_job_card_parts() TO service_role;
 
 
 --
@@ -30493,6 +31067,14 @@ GRANT ALL ON FUNCTION public.refresh_ticket_sla(p_ticket_id uuid) TO service_rol
 
 
 --
+-- Name: FUNCTION release_batch_parts(p_batch_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.release_batch_parts(p_batch_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.release_batch_parts(p_batch_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION restore_part_to_inventory(); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -30616,6 +31198,14 @@ GRANT ALL ON FUNCTION public.save_purchase_invoice(p_invoice_id uuid, p_invoice 
 REVOKE ALL ON FUNCTION public.save_tds_rates(p_change jsonb) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.save_tds_rates(p_change jsonb) TO authenticated;
 GRANT ALL ON FUNCTION public.save_tds_rates(p_change jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION scrap_status_words(p_status text); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.scrap_status_words(p_status text) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.scrap_status_words(p_status text) TO service_role;
 
 
 --

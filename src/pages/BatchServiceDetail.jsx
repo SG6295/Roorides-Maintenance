@@ -7,6 +7,7 @@ import {
     useBatchNumberById,
     useSaveBatchService,
     useCancelBatchService,
+    useBatchScrap,
 } from '../hooks/useBatchServices'
 import { useSiteWorkshops } from '../hooks/useSiteWorkshops'
 import { useWorkshopLocations } from '../hooks/useWorkshopLocations'
@@ -46,6 +47,9 @@ import { linesForSave, linesFromSaved, newBillItem, newVehicleRow, rowsFromSaved
 import VehiclesSection from '../components/multi-vehicle/VehiclesSection'
 import QuickCreateGrid from '../components/multi-vehicle/QuickCreateGrid'
 import BillItemsTable from '../components/multi-vehicle/BillItemsTable'
+import ScrapSection, { ScrapReadOnly } from '../components/multi-vehicle/ScrapSection'
+import { removedNotes, scrapBlocks, scrapPayload, scrapProblems } from '../utils/batchScrap'
+import { exclusionReasonLabel } from '../constants/scrapExclusion'
 
 const EXEC_ROLES = ['maintenance_exec', 'super_admin']
 const SECTION = 'bg-white rounded-xl shadow-sm border border-gray-200 p-4'
@@ -153,8 +157,12 @@ function BatchForm({ batch, editing, setEditing }) {
     // A rejected invoice is saved only by resubmitting it (MAIN-120), with an optional
     // note to finance.
     const [resubmitNote, setResubmitNote] = useState('')
+    // MAIN-237: what was chosen in Scrap, per Part bill item, and the part defaults ticked.
+    const [scrapChoices, setScrapChoices] = useState({})
+    const [partDefaults, setPartDefaults] = useState({})
+    const { data: savedScrap = [], isLoading: scrapLoading } = useBatchScrap(batch?.id)
     // What the form opened with, to ask before discarding changes.
-    const snapshot = () => JSON.stringify({ supplierId, invoiceUrl, billedTo, activityTime, rows, invoiceForm, resubmitNote })
+    const snapshot = () => JSON.stringify({ supplierId, invoiceUrl, billedTo, activityTime, rows, invoiceForm, resubmitNote, scrapChoices, partDefaults })
     const [opened] = useState(snapshot)
 
     const isExec = EXEC_ROLES.includes(userProfile?.role)
@@ -220,6 +228,11 @@ function BatchForm({ batch, editing, setEditing }) {
         return options
     }
 
+    // MAIN-237: each Part bill item's scrap, per vehicle, against what was saved.
+    const savedSites = new Map((batch?.vehicles ?? []).map(v => [v.id, v.site]))
+    const scrap = scrapBlocks({ work, rows, parts, saved: savedScrap, savedSites })
+    const scrapCheck = scrapProblems({ blocks: scrap.blocks, removed: scrap.removed, choices: scrapChoices })
+
     // What still stops the save, in plain words, in the order the page is filled in.
     const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
     const blockers = [
@@ -238,6 +251,8 @@ function BatchForm({ batch, editing, setEditing }) {
         (invoiceErrs.lines || work.items.some(it => it.amountProblem)) && 'Fix the lines marked in red in Bill items.',
         (invoiceErrs.roundOff || invoiceErrs.approvedAmount) && 'Fix the Round off or the Approved Amount.',
         errors.invoiceUrl && 'Upload the invoice.',
+        batch && scrapLoading && 'Loading the saved scrap decisions…',
+        ...scrapCheck.blockers,
     ].filter(Boolean)
     const sharedTotal = [...work.amounts.values()].reduce((a, b) => a + b, 0)
 
@@ -296,6 +311,17 @@ function BatchForm({ batch, editing, setEditing }) {
             return
         }
         const resolved = resolveInvoiceForm(invoiceForm)
+        // MAIN-237: the scrap decisions ride inside the invoice; a part default outlives
+        // this invoice, so it is confirmed first, as at job card closure.
+        const { decisions, directives } = scrapPayload({ blocks: scrap.blocks, choices: scrapChoices, partDefaults })
+        if (directives.length > 0 && !(await confirm({
+            title: 'Change part defaults?',
+            message: `This applies to all future job cards and invoices, for all users — not just this one.\n\n${directives.map(d => (d.kind === 'set'
+                ? `${d.partName} — excluded from scrap by default, reason ${exclusionReasonLabel(d.reason)}`
+                : `${d.partName} — no longer excluded from scrap by default`)).join('\n')}`,
+            confirmLabel: 'Change defaults and save',
+            tone: 'primary',
+        }))) return
         try {
             const savedNumber = await save.mutateAsync({
                 batchId: batch?.id,
@@ -303,6 +329,7 @@ function BatchForm({ batch, editing, setEditing }) {
                 invoice: {
                     ...invoiceFormToRow(invoiceForm, { lines: true, vehicles: true }),
                     invoice_lines: linesForSave(applyAgreed(resolved).lines, work),
+                    scrap_decisions: decisions,
                     ...(rejected ? { resubmit: true, resubmit_note: resubmitNote.trim() || null } : {}),
                 },
                 lines: rows.map(r => ({
@@ -491,6 +518,26 @@ function BatchForm({ batch, editing, setEditing }) {
                 {showErrors && errors.invoiceUrl && <p className="mt-2 text-xs text-red-600">{errors.invoiceUrl}</p>}
             </section>
 
+            {/* ── 7 Scrap (MAIN-237) ───────────────────────────────────────── */}
+            <ScrapSection
+                step={step(7)}
+                blocks={scrap.blocks}
+                removedNotes={removedNotes(scrap.removed)}
+                choices={scrapChoices}
+                setChoice={(lineId, fn) => setScrapChoices(c => ({ ...c, [lineId]: fn(c[lineId] ?? {}) }))}
+                rowErrors={scrapCheck.rowErrors}
+                showErrors={showErrors}
+                partDefaults={partDefaults}
+                onToggleDefault={offer => setPartDefaults(prev => {
+                    const next = { ...prev }
+                    const picked = prev[offer.partId]
+                    if (picked?.kind === offer.kind && picked?.reason === offer.reason) delete next[offer.partId]
+                    else next[offer.partId] = { kind: offer.kind, reason: offer.reason }
+                    return next
+                })}
+                siteOf={key => rows.find(r => r.key === key)?.site ?? ''}
+            />
+
             {rejected && (
                 <section className={SECTION}>
                     <label htmlFor="resubmit-note" className="block text-sm font-semibold text-gray-600 uppercase tracking-wider mb-2">
@@ -506,7 +553,12 @@ function BatchForm({ batch, editing, setEditing }) {
                 </section>
             )}
 
-            {saveError && <p className="text-sm text-red-600">{saveError}</p>}
+            {saveError && (
+                <p className="text-sm text-red-600">
+                    {saveError}
+                    {saveError.startsWith('The scrap of') && <> <Link to="/scrap" target="_blank" className="underline">See it on the Scrap page</Link></>}
+                </p>
+            )}
             <div className="flex gap-3">
                 {batch && (
                     <button
@@ -533,7 +585,7 @@ function BatchForm({ batch, editing, setEditing }) {
                 </ul>
             ) : (
                 <p className="text-xs text-gray-500 text-center -mt-2">
-                    Saving raises a ticket and an outsourced job card for each vehicle in Quick create job cards{batch ? ' that has none yet' : ''}.
+                    Saving raises a ticket and an outsourced job card for each vehicle in Quick create job cards{batch ? ' that has none yet' : ''}, and records the scrap decisions above on each vehicle&apos;s job card.
                 </p>
             )}
         </>
@@ -602,7 +654,7 @@ function CancelInvoice({ batch, onClose }) {
             <h2 className="text-sm font-semibold text-red-700">Cancel {formatBatchNumber(batch.batch_number)}</h2>
             <p className="text-xs text-gray-600">
                 The invoice stays in the list, marked Cancelled, and can no longer be edited or restored. The tickets and job
-                cards raised from it are deleted.{handLinked && ' Job cards you linked yourself are kept and only detached from the invoice.'}
+                cards raised from it are deleted, and their scrap still in storage is removed from the Scrap page.{handLinked && ' Job cards you linked yourself are kept and only detached from the invoice.'}
             </p>
             <textarea
                 value={reason}
@@ -613,7 +665,12 @@ function CancelInvoice({ batch, onClose }) {
                 aria-label="Reason for cancelling"
                 className={inputClass(false)}
             />
-            {error && <p className="text-xs text-red-600">{error}</p>}
+            {error && (
+                <p className="text-xs text-red-600">
+                    {error}
+                    {error.includes('can\'t be cancelled: the scrap of') && <> <Link to="/scrap" target="_blank" className="underline">See it on the Scrap page</Link></>}
+                </p>
+            )}
             <div className="flex gap-2 justify-end">
                 <button
                     type="button"
@@ -669,6 +726,9 @@ function RaisedLinks({ line, issue }) {
  */
 function BatchReadOnly({ batch, lockedByFinance, rejected, onEdit }) {
     const [cancelling, setCancelling] = useState(false)
+    // MAIN-237: what happened to each vehicle's old parts.
+    const { data: scrapEntries = [] } = useBatchScrap(batch.id)
+    const hasPartLines = (batch.invoice?.invoice_lines ?? []).some(l => l.type === 'part')
     const hasBill = Array.isArray(batch.invoice?.invoice_lines)
     const vehicleLabel = key => batch.vehicles.find(x => x.id === key)?.vehicle_number ?? 'Removed'
     return (
@@ -790,6 +850,8 @@ function BatchReadOnly({ batch, lockedByFinance, rejected, onEdit }) {
                     <InvoiceDetailsReadOnly invoice={batch.invoice} gst activityTime={batch.activity_time ?? null} />
                 )}
             </section>
+
+            {batch.status !== 'Cancelled' && <ScrapReadOnly entries={scrapEntries} hasPartLines={hasPartLines} heading={`${HEADING} mb-1`} />}
 
             <section className={SECTION}>
                 <h2 className={`${HEADING} mb-3`}>Invoice</h2>
