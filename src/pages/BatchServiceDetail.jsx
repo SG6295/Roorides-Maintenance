@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useParams, useNavigate, Link, Navigate } from 'react-router-dom'
+import { useParams, useNavigate, useSearchParams, Link, Navigate } from 'react-router-dom'
 import { todayLocal } from '../utils/datetime'
 import { useAuth } from '../hooks/useAuth'
 import {
@@ -39,7 +39,7 @@ import { wrongCompanyLines } from '../utils/batchCompany'
 import { formatBatchNumber, batchPath, parseBatchNumber } from '../utils/batchNumber'
 import { workTypeLabel } from '../constants/batchWorkTypes'
 import { isLockedByFinance, isRejectedInvoice } from '../constants/outsourceInvoices'
-import { useToast } from '../hooks/useFeedback'
+import { useToast, useConfirm } from '../hooks/useFeedback'
 import { supplierLabel } from '../utils/codeLabels'
 import { SupplierName } from '../components/shared/CodeName'
 import { linesForSave, linesFromSaved, newBillItem, newVehicleRow, rowsFromSaved, vehicleWorkText, workOut } from '../utils/batchForm'
@@ -60,15 +60,24 @@ const inputClass = hasError =>
  * Odometer and its quantity of every bill item) → Bill items (the bill's amounts, split
  * between the vehicles by quantity) → Invoice. Saving raises a ticket and an outsourced
  * job card for every vehicle, with one work item naming its bill items (MAIN-223), so the
- * site's supervisor can rate the work. `/multi-vehicle-invoices/new` creates one;
- * `/multi-vehicle-invoices/MVI-12` edits it until finance accepts it, and is read-only
- * after that, once cancelled, and for finance.
+ * site's supervisor can rate the work. `/multi-vehicle-invoices/new` creates one.
+ * `/multi-vehicle-invoices/MVI-12` opens it read-only for everyone; exec and super admin
+ * press Edit (`?edit=1`, also how Resubmit opens it) until finance accepts it or it is
+ * cancelled, and Save or Discard changes returns to the read-only view (MAIN-235).
  */
 export default function BatchServiceDetail() {
     const { number } = useParams()
     const isNew = number === 'new'
     const batchNumber = isNew ? null : parseBatchNumber(number)
     const { data: batch, isLoading, error } = useBatchService(batchNumber)
+    const [searchParams, setSearchParams] = useSearchParams()
+    const editing = searchParams.get('edit') === '1'
+    const setEditing = on => setSearchParams(prev => {
+        const next = new URLSearchParams(prev)
+        if (on) next.set('edit', '1')
+        else next.delete('edit')
+        return next
+    }, { replace: true })
 
     if (!isNew && batchNumber && isLoading) return <TicketDetailSkeleton />
     const notFound = !isNew && (!batchNumber || batch === null)
@@ -87,8 +96,14 @@ export default function BatchServiceDetail() {
                     <p className="text-sm text-gray-600">There is no multi-vehicle invoice {number}.</p>
                 ) : (
                     // Keyed by batch, its status and its lines' job cards: saving raises job
-                    // cards (MAIN-223) outside the form, so the form reloads to show them.
-                    <BatchForm key={batch ? batchFormKey(batch) : 'new'} batch={isNew ? null : batch} />
+                    // cards (MAIN-223) outside the form, so the form reloads to show them — and
+                    // by Edit, so Discard changes leaves nothing behind.
+                    <BatchForm
+                        key={batch ? `${batchFormKey(batch)}-${editing}` : 'new'}
+                        batch={isNew ? null : batch}
+                        editing={isNew || editing}
+                        setEditing={setEditing}
+                    />
                 )}
             </div>
         </div>
@@ -101,8 +116,9 @@ function batchFormKey(batch) {
     return `${batch.id}-${batch.status}-${links}`
 }
 
-function BatchForm({ batch }) {
+function BatchForm({ batch, editing, setEditing }) {
     const toast = useToast()
+    const confirm = useConfirm()
     const navigate = useNavigate()
     const { userProfile } = useAuth()
     const save = useSaveBatchService()
@@ -137,14 +153,25 @@ function BatchForm({ batch }) {
     // A rejected invoice is saved only by resubmitting it (MAIN-120), with an optional
     // note to finance.
     const [resubmitNote, setResubmitNote] = useState('')
+    // What the form opened with, to ask before discarding changes.
+    const snapshot = () => JSON.stringify({ supplierId, invoiceUrl, billedTo, activityTime, rows, invoiceForm, resubmitNote })
+    const [opened] = useState(snapshot)
 
     const isExec = EXEC_ROLES.includes(userProfile?.role)
     // Once finance has accepted the invoice it is in the supplier ledger (MAIN-118).
     const lockedByFinance = isLockedByFinance(batch?.invoice)
     const cancelled = batch?.status === 'Cancelled'
     const rejected = isRejectedInvoice(batch?.invoice)
-    if (batch && (!isExec || lockedByFinance || cancelled)) {
-        return <BatchReadOnly batch={batch} lockedByFinance={isExec && lockedByFinance && !cancelled} />
+    const canEdit = isExec && !lockedByFinance && !cancelled
+    if (batch && (!canEdit || !editing)) {
+        return (
+            <BatchReadOnly
+                batch={batch}
+                lockedByFinance={isExec && lockedByFinance && !cancelled}
+                rejected={rejected && !cancelled}
+                onEdit={canEdit ? () => setEditing(true) : null}
+            />
+        )
     }
 
     // ── What is worked out from the vehicles and the bill items ──
@@ -292,15 +319,27 @@ function BatchForm({ batch }) {
             })
             // The form reloads with the raised tickets and job cards (MAIN-223), so the
             // confirmation is a message that outlives it.
-            if (batch) toast.success(`${formatBatchNumber(batch.batch_number)} ${rejected ? 'resubmitted to finance' : 'saved'}.`)
-            else {
-                // Same pattern as a new ticket: confirm, then back to the list (MAIN-126).
+            // Either way it then opens read-only (MAIN-235).
+            if (batch) {
+                toast.success(`${formatBatchNumber(batch.batch_number)} ${rejected ? 'resubmitted to finance' : 'saved'}.`)
+                setEditing(false)
+            } else {
                 toast.success(`Multi-vehicle invoice ${formatBatchNumber(savedNumber)} submitted successfully!`)
-                navigate('/invoices', { replace: true })
+                navigate(batchPath(savedNumber), { replace: true })
             }
         } catch (e) {
             setSaveError(e.message)
         }
+    }
+
+    // Back to the read-only view, asking first if anything was changed (MAIN-235).
+    const handleDiscard = async () => {
+        if (snapshot() !== opened && !(await confirm({
+            title: 'Discard your changes?',
+            message: `What you changed on ${formatBatchNumber(batch.batch_number)} since pressing Edit will be lost. The invoice stays as it was last saved.`,
+            confirmLabel: 'Discard changes',
+        }))) return
+        setEditing(false)
     }
 
     const step = n => (
@@ -310,7 +349,7 @@ function BatchForm({ batch }) {
     return (
         <>
             <h1 className="text-xl font-bold text-gray-900">
-                {batch ? `Multi-vehicle invoice ${formatBatchNumber(batch.batch_number)}` : 'New multi-vehicle invoice'}
+                {batch ? `Editing multi-vehicle invoice ${formatBatchNumber(batch.batch_number)}` : 'New multi-vehicle invoice'}
             </h1>
             <p className="text-sm text-gray-500 -mt-2">
                 One vendor invoice covering several vehicles. Each vehicle gets a ticket and an outsourced job card, so its supervisor can rate the work.
@@ -468,14 +507,26 @@ function BatchForm({ batch }) {
             )}
 
             {saveError && <p className="text-sm text-red-600">{saveError}</p>}
-            <button
-                type="button"
-                onClick={handleSave}
-                disabled={save.isPending}
-                className="w-full py-3 rounded-xl text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed"
-            >
-                {save.isPending ? 'Saving…' : rejected ? 'Resubmit to finance' : batch ? 'Save changes' : 'Save multi-vehicle invoice'}
-            </button>
+            <div className="flex gap-3">
+                {batch && (
+                    <button
+                        type="button"
+                        onClick={handleDiscard}
+                        disabled={save.isPending}
+                        className="px-5 py-3 rounded-xl text-sm font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 disabled:opacity-50"
+                    >
+                        Discard changes
+                    </button>
+                )}
+                <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={save.isPending}
+                    className="flex-1 py-3 rounded-xl text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed"
+                >
+                    {save.isPending ? 'Saving…' : rejected ? 'Resubmit to finance' : batch ? 'Save changes' : 'Save multi-vehicle invoice'}
+                </button>
+            </div>
             {showErrors && blockers.length > 0 ? (
                 <ul className="text-sm text-red-600 -mt-2 list-disc pl-5 space-y-0.5">
                     {blockers.map(b => <li key={b}>{b}</li>)}
@@ -485,8 +536,6 @@ function BatchForm({ batch }) {
                     Saving raises a ticket and an outsourced job card for each vehicle in Quick create job cards{batch ? ' that has none yet' : ''}.
                 </p>
             )}
-
-            {batch && <CancelInvoice batch={batch} />}
         </>
     )
 }
@@ -526,14 +575,13 @@ function RaisedOnSave({ batch }) {
 }
 
 /**
- * Cancelling a multi-vehicle invoice, with a required reason (MAIN-112). Only offered
- * while finance has not accepted it — the page is read-only after that. It deletes the
+ * Cancelling a multi-vehicle invoice, with a required reason (MAIN-112). Opened from Cancel
+ * invoice on the read-only view, only while finance has not accepted it (MAIN-235). It deletes the
  * tickets and job cards the invoice raised and releases the ones the exec linked; it is
  * refused while a supervisor has rated any of that work, and can't be undone (MAIN-223).
  */
-function CancelInvoice({ batch }) {
+function CancelInvoice({ batch, onClose }) {
     const cancel = useCancelBatchService()
-    const [open, setOpen] = useState(false)
     const [reason, setReason] = useState('')
     const [error, setError] = useState(null)
 
@@ -544,20 +592,6 @@ function CancelInvoice({ batch }) {
         } catch (e) {
             setError(e.message)
         }
-    }
-
-    if (!open) {
-        return (
-            <div className="text-center">
-                <button
-                    type="button"
-                    onClick={() => setOpen(true)}
-                    className="text-sm text-red-600 hover:underline"
-                >
-                    Cancel this invoice…
-                </button>
-            </div>
-        )
     }
 
     return (
@@ -580,7 +614,7 @@ function CancelInvoice({ batch }) {
             <div className="flex gap-2 justify-end">
                 <button
                     type="button"
-                    onClick={() => { setOpen(false); setReason(''); setError(null) }}
+                    onClick={onClose}
                     className="text-sm px-3 py-1.5 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50"
                 >
                     Keep invoice
@@ -623,23 +657,52 @@ function RaisedLinks({ line, issue }) {
 }
 
 /**
- * The invoice read-only — for finance, once finance has accepted it, and once cancelled.
+ * The invoice read-only — how every saved invoice opens; exec and super admin get Edit and
+ * Cancel invoice (`onEdit`) until finance accepts it or it is cancelled (MAIN-235).
  * Since MAIN-235 it follows the page's order: vendor, invoice details, each vehicle with
  * its Category, Severity, Odometer, bill items and quantities, Amount and raised ticket
  * and job card, then the bill items with the GST summary and amounts. A line saved before
  * MAIN-235 shows its type of work.
  */
-function BatchReadOnly({ batch, lockedByFinance }) {
+function BatchReadOnly({ batch, lockedByFinance, rejected, onEdit }) {
+    const [cancelling, setCancelling] = useState(false)
     const hasBill = Array.isArray(batch.invoice?.invoice_lines)
     const vehicleLabel = key => batch.vehicles.find(x => x.id === key)?.vehicle_number ?? 'Removed'
     return (
         <>
-            <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                Multi-vehicle invoice {formatBatchNumber(batch.batch_number)}
-                {batch.status === 'Cancelled' && (
-                    <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-700">Cancelled</span>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+                    Multi-vehicle invoice {formatBatchNumber(batch.batch_number)}
+                    {batch.status === 'Cancelled' && (
+                        <span className="px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-700">Cancelled</span>
+                    )}
+                </h1>
+                {onEdit && (
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setCancelling(true)}
+                            className="text-sm px-4 py-2 rounded-lg border border-red-300 text-red-700 bg-white hover:bg-red-50"
+                        >
+                            Cancel invoice
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onEdit}
+                            className="text-sm px-5 py-2 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-700"
+                        >
+                            {rejected ? 'Edit and resubmit' : 'Edit'}
+                        </button>
+                    </div>
                 )}
-            </h1>
+            </div>
+            {cancelling && <CancelInvoice batch={batch} onClose={() => setCancelling(false)} />}
+            {rejected && (
+                <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    Rejected by finance: {batch.invoice.finance_remark || '—'}
+                    {onEdit && <span className="block text-xs text-red-700 mt-0.5">Press Edit and resubmit to correct it and send it back to finance.</span>}
+                </p>
+            )}
             {batch.status === 'Cancelled' && (
                 <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                     Cancelled{batch.cancelled_at && ` on ${fmtDate(batch.cancelled_at)}`}. Reason: {batch.cancel_reason}

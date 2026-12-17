@@ -172,7 +172,7 @@ export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIs
                                 // MAIN-226: a multi-vehicle invoice's date and time change on its own
                                 // page, which moves the work items it raised with them.
                                 dateNote={batch ? (
-                                    <Link to={batchPath(batch.batch_number)} className="text-xs text-blue-600 hover:underline mt-1 inline-block">
+                                    <Link to={`${batchPath(batch.batch_number)}?edit=1`} className="text-xs text-blue-600 hover:underline mt-1 inline-block">
                                         Change the date, time or lines on {formatBatchNumber(batch.batch_number)} and resubmit from there →
                                     </Link>
                                 ) : undefined}
@@ -212,7 +212,7 @@ export default function ResubmitInvoiceModal({ invoice, onClose, issues: givenIs
                                     refurbishment ? (
                                         <p className="text-xs mt-1">A refurbishment's lines cannot change, so the Approved Amount must match them.</p>
                                     ) : batch ? (
-                                        <Link to={batchPath(batch.batch_number)} className="text-xs text-blue-600 hover:underline mt-1 inline-block">
+                                        <Link to={`${batchPath(batch.batch_number)}?edit=1`} className="text-xs text-blue-600 hover:underline mt-1 inline-block">
                                             Change the lines on {formatBatchNumber(batch.batch_number)} and resubmit from there →
                                         </Link>
                                     ) : (
