@@ -54,7 +54,7 @@ const parseHours = (value) => {
     return h > 0 && h <= 24 ? h : null
 }
 
-export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMechanic, parts, technicians = [], userProfile, jobCardType, blocked = false, billedLines = null, raisedFromBatch = null }) {
+export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMechanic, parts, technicians = [], userProfile, jobCardType, blocked = false, billedLines = null, raisedFromBatch = null, raisedItems = null }) {
     const toast = useToast()
     const confirm = useConfirm()
     const updateIssue = useUpdateIssue()
@@ -386,6 +386,21 @@ export default function IssueWorkCard({ issue, jobCardId, jobCardStatus, isMecha
                     </div>
 
                     {/* MAIN-223: a card raised from a multi-vehicle invoice has no invoice lines of its own. */}
+                    {/* MAIN-235: what this vehicle was billed on the invoice, its share after the agreed discount. */}
+                    {isOutsource && raisedFromBatch && (raisedItems ?? []).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mb-2">
+                            {raisedItems.map(item => (
+                                <span key={item.key} className="inline-flex items-center gap-1.5 text-sm text-gray-700 bg-gray-50 border border-gray-300 rounded-lg px-2 py-1">
+                                    <span className="text-[11px] font-semibold text-gray-600 bg-gray-200 rounded px-1.5 py-0.5">{item.type === 'round_off' ? 'Round off' : lineTypeLabel(item.type)}</span>
+                                    {item.type !== 'round_off' && item.label}
+                                    {item.quantity && <> &times; {item.quantity} {item.unit}</>}
+                                    {showCosts && (
+                                        <span className="text-xs text-gray-500 tabular-nums" title="This vehicle's share of the line, incl. GST, after the discount agreed with the vendor">· {item.paise < 0 ? `−${rupees(-item.paise / 100)}` : rupees(item.paise / 100)}</span>
+                                    )}
+                                </span>
+                            ))}
+                        </div>
+                    )}
                     {isOutsource && raisedFromBatch && (
                         <p className="text-xs text-gray-600 mb-2">Billed on multi-vehicle invoice MVI-{raisedFromBatch}.</p>
                     )}

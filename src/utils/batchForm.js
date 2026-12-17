@@ -197,3 +197,59 @@ export function vehicleWorkText(invoiceLines, rowId) {
         })
         .join(' · ')
 }
+
+const savedPaise = v => toPaise(Number(v ?? 0).toFixed(2))
+
+/**
+ * What one vehicle was billed on a saved multi-vehicle invoice, item by item, for its
+ * raised job card and the vehicle page (MAIN-235): [{ key, type, label, quantity, unit,
+ * paise }], each item's paise this vehicle's share after the agreed discount (the same
+ * rule as batch_vehicle_shares). `vehicles` are the invoice's vehicle lines ({ id,
+ * vehicle_number, amount }) and `rowIds` the ones on this job card. The items add up to
+ * their stored Amounts: a Round off on the bill is its own item, and a paisa of rounding
+ * goes to the largest item when the bill has no Round off. Null for an invoice without bill lines.
+ */
+export function vehicleBillItems({ invoiceLines, roundOff = 0, vehicles, rowIds }) {
+    if (!Array.isArray(invoiceLines) || invoiceLines.length === 0) return null
+    const keys = registrationOrder((vehicles ?? []).map(v => ({ key: v.id, vehicle_number: v.vehicle_number })))
+    const mine = new Set(rowIds)
+    const items = []
+    invoiceLines.forEach((s, i) => {
+        const named = s.all_vehicles === true ? keys : keys.filter(k => (s.vehicles ?? []).includes(k))
+        const here = named.filter(k => mine.has(k))
+        if (here.length === 0) return
+        // Before MAIN-235 a line was shared evenly: every vehicle counts as one.
+        const hasQty = s.vehicle_qty && typeof s.vehicle_qty === 'object'
+        const qty = Object.fromEntries(named.map(k => [k, hasQty ? (qtyThousandths(String(s.vehicle_qty[k] ?? '0')) ?? 0) : 1000]))
+        const amounts = Object.fromEntries(Object.entries(s.vehicle_amount ?? {}).filter(([k]) => named.includes(k)).map(([k, a]) => [k, savedPaise(a)]))
+        const shares = vehicleShares([{
+            total: savedPaise(s.total),
+            printed: savedPaise(s.before_gst) + savedPaise(s.agreed),
+            vehicles: named,
+            qty,
+            amounts,
+        }], 0, named)
+        const paise = here.reduce((t, k) => t + (shares.get(k) ?? 0), 0)
+        const q = hasQty ? here.reduce((t, k) => t + (qty[k] ?? 0), 0) : null
+        items.push({
+            key: s.id ?? `line-${i}`,
+            type: s.type,
+            label: s.type === 'part' ? partLabel(s.description, s.part_code) : String(s.description ?? '').trim(),
+            quantity: q != null ? qtyText(q) : null,
+            unit: s.type === 'labour' ? 'hrs' : s.type === 'other' ? 'nos' : (s.unit || 'pcs'),
+            paise,
+        })
+    })
+    if (items.length === 0) return []
+    const stored = (vehicles ?? []).filter(v => mine.has(v.id)).reduce((t, v) => t + savedPaise(v.amount), 0)
+    const left = stored - items.reduce((t, it) => t + it.paise, 0)
+    if (left !== 0) {
+        if (savedPaise(roundOff) !== 0) {
+            items.push({ key: 'round-off', type: 'round_off', label: 'Round off', quantity: null, unit: null, paise: left })
+        } else {
+            const largest = items.reduce((a, b) => (b.paise > a.paise ? b : a))
+            largest.paise += left
+        }
+    }
+    return items
+}

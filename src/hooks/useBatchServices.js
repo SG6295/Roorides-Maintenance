@@ -140,7 +140,7 @@ export function useCancelBatchService() {
     })
 }
 
-/** Every batch line for one vehicle, for its history page. */
+/** Every batch line for one vehicle, for its history page, with its invoice's bill lines and vehicles (MAIN-235). */
 export function useVehicleBatchServices(vehicleNumber) {
     return useQuery({
         queryKey: ['vehicle_batch_services', vehicleNumber],
@@ -151,7 +151,8 @@ export function useVehicleBatchServices(vehicleNumber) {
                     batch:batch_services!batch_service_id(
                         id, batch_number, status, created_at,
                         supplier:suppliers!supplier_id(supplier_number, entity_name),
-                        invoice:outsource_invoices(invoice_no, date_of_activity)
+                        invoice:outsource_invoices(invoice_no, date_of_activity, invoice_lines, round_off),
+                        vehicles:batch_service_vehicles(id, vehicle_number, amount)
                     )`)
                 .eq('vehicle_number', vehicleNumber)
             if (error) throw error
@@ -161,7 +162,10 @@ export function useVehicleBatchServices(vehicleNumber) {
     })
 }
 
-/** The multi-vehicle invoice lines linked to one job card, for its page (MAIN-112). */
+/**
+ * The multi-vehicle invoice lines linked to one job card, for its page (MAIN-112), with
+ * their invoice's bill lines and vehicles, so a raised card shows what it was billed (MAIN-235).
+ */
 export function useJobCardBatchLines(jobCardId, { enabled = true } = {}) {
     return useQuery({
         queryKey: ['job_card_batch_lines', jobCardId],
@@ -171,7 +175,8 @@ export function useJobCardBatchLines(jobCardId, { enabled = true } = {}) {
                 .select(`id, vehicle_number, work_type, work_type_other, rate, quantity, amount,
                     batch:batch_services!batch_service_id(
                         id, batch_number, invoice_url,
-                        invoice:outsource_invoices(invoice_no, date_of_activity)
+                        invoice:outsource_invoices(invoice_no, date_of_activity, invoice_lines, round_off),
+                        vehicles:batch_service_vehicles(id, vehicle_number, amount)
                     )`)
                 .eq('job_card_id', jobCardId)
                 .order('created_at')
