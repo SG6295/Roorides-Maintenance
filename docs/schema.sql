@@ -12782,20 +12782,6 @@ BEGIN
             )::text;
         END IF;
 
-        IF v_status = 'Reject' AND NOT v_resubmit THEN
-            RAISE EXCEPTION '%', json_build_object(
-                'error_code',    'BATCH_REJECTED',
-                'error_message', 'Finance has rejected this invoice. Resubmit it to change its details.'
-            )::text;
-        END IF;
-
-        IF v_resubmit AND v_status IS DISTINCT FROM 'Reject' THEN
-            RAISE EXCEPTION '%', json_build_object(
-                'error_code',    'NOT_REJECTED',
-                'error_message', 'Only a rejected invoice can be resubmitted.'
-            )::text;
-        END IF;
-
         -- MAIN-240: refuse a save from a page opened before the invoice was last saved
         -- or cancelled, so a second Edit session can't undo the first one's save. The
         -- batch row is locked, so two saves from the same page state can't both pass.
@@ -12821,6 +12807,20 @@ BEGIN
                     'MVI-%s was edited and saved%s%s%s, after you opened it here. Refresh the page to see the saved invoice before you change it — nothing was saved.',
                     v_number, v_who, v_when,
                     CASE WHEN v_saved_by = auth.uid() THEN ', in another tab or window' ELSE '' END)
+            )::text;
+        END IF;
+
+        IF v_status = 'Reject' AND NOT v_resubmit THEN
+            RAISE EXCEPTION '%', json_build_object(
+                'error_code',    'BATCH_REJECTED',
+                'error_message', 'Finance has rejected this invoice. Resubmit it to change its details.'
+            )::text;
+        END IF;
+
+        IF v_resubmit AND v_status IS DISTINCT FROM 'Reject' THEN
+            RAISE EXCEPTION '%', json_build_object(
+                'error_code',    'NOT_REJECTED',
+                'error_message', 'Only a rejected invoice can be resubmitted.'
             )::text;
         END IF;
 
