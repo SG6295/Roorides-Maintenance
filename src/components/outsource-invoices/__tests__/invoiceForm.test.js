@@ -58,3 +58,35 @@ describe('invoice form: the Advance and the TDS on labour', () => {
         expect(validateInvoiceForm(bill('1298'), '2026-12-14', { lines: true, tds: { pan: null, rates: undefined } })).toEqual({})
     })
 })
+
+// MAIN-241 — a multi-vehicle invoice's Advance is checked the same way, on its Labour bill
+// lines after the agreed discount. MAIN-242 — against the PAN of the vendor picked on the page.
+describe('invoice form: a multi-vehicle invoice\'s Advance and the TDS', () => {
+    const line = (type, rate) => ({ key: type, id: type, type, partId: type === 'part' ? 'p1' : '', description: 'x', issueId: '', hsn: '',
+        quantity: '1', rate, discount: '', gstRate: '18', total: '', entered: 'rate', vehicles: ['v1', 'v2'] })
+    const bill = (advance, approved) => ({
+        ...EMPTY_INVOICE_FORM, dateOfActivity: '2026-12-12', invoiceNo: 'RM/241', paidBy: 'NVS 659 Manjunath',
+        maintenancePaymentStatus: 'Approved', lines: [line('part', '100'), line('labour', '1000')], roundOff: '',
+        approvedEntered: approved != null, approvedAmount: approved ?? '', advanceAmount: advance,
+    })
+    const rates = [{ letter: 'P', rate: 1 }, { letter: 'C', rate: 2 }, { letter: 'NO_PAN', rate: 20 }]
+    const rules = pan => ({ lines: true, vehicles: true, tds: { pan, rates } })
+
+    it('allows up to Approved − TDS on the labour', () => {
+        expect(validateInvoiceForm(bill('1278'), '2026-12-14', rules('AAACR5678L'))).toEqual({})
+        expect(validateInvoiceForm(bill('1279'), '2026-12-14', rules('AAACR5678L')).advanceTds)
+            .toBe('Advance can be at most ₹1,278.00: ₹20.00 TDS on the labour (2% of ₹1,000, PAN letter C) must be kept back from the supplier.')
+    })
+    it('works the TDS out on the labour after the agreed discount', () => {
+        // Bill ₹1,298 agreed at ₹1,180: ₹100 off ₹1,100 before GST (9.09%), so labour ₹909.09
+        // and ₹182 TDS with no PAN.
+        expect(validateInvoiceForm(bill('998', '1180'), '2026-12-14', rules(null))).toEqual({})
+        expect(validateInvoiceForm(bill('999', '1180'), '2026-12-14', rules(null)).advanceTds)
+            .toBe('Advance can be at most ₹998.00: ₹182.00 TDS on the labour (20% of ₹909.09, no PAN recorded) must be kept back from the supplier.')
+    })
+    it('follows the vendor picked: the same Advance is fine for one vendor and not another', () => {
+        expect(validateInvoiceForm(bill('1288'), '2026-12-14', rules('ABCPR1234K'))).toEqual({})
+        expect(validateInvoiceForm(bill('1288'), '2026-12-14', rules(null)).advanceTds)
+            .toBe('Advance can be at most ₹1,098.00: ₹200.00 TDS on the labour (20% of ₹1,000, no PAN recorded) must be kept back from the supplier.')
+    })
+})

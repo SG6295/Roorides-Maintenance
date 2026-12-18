@@ -153,7 +153,11 @@ export default function JobCardDetail() {
 
     // A Part line must name its work item when the card has several (MAIN-216).
     // MAIN-222: the Advance must leave room for the TDS on the bill's labour, at the supplier's PAN rate.
-    const invoiceRules = { lines: true, issueCount: jobCard.issues?.length ?? 0, tds: { pan: jobCard.supplier?.pan_number, rates: tdsRates } }
+    // MAIN-242: while the vendor box is open, the Advance is checked against the vendor picked
+    // in it, not the one saved before.
+    const pickedSupplier = editingSupplier && selectedSupplierId ? approvedSuppliers.find(s => s.id === selectedSupplierId) : null
+    const tdsPan = pickedSupplier ? pickedSupplier.pan_number : jobCard.supplier?.pan_number
+    const invoiceRules = { lines: true, issueCount: jobCard.issues?.length ?? 0, tds: { pan: tdsPan, rates: tdsRates } }
 
 
     const handleSaveJobLocation = async () => {

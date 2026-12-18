@@ -56,6 +56,7 @@ import {
     filledInNote, CLEAR_FORM_CONFIRM, savedElsewhereMessage,
 } from '../utils/mviDraft'
 import { staleMessage } from '../utils/batchFreshness'
+import { useTdsRates } from '../hooks/useTds'
 
 const EXEC_ROLES = ['maintenance_exec', 'super_admin']
 const SECTION = 'bg-white rounded-xl shadow-sm border border-gray-200 p-4'
@@ -137,6 +138,7 @@ function BatchForm({ batch, editing, setEditing, refetchBatch, onReset }) {
     const { userProfile } = useAuth()
     const save = useSaveBatchService()
     const { data: suppliers = [] } = useApprovedSuppliers()
+    const { data: tdsRates } = useTdsRates()
     const { data: sites = [] } = useActiveSites()
     const { data: vehicles = [] } = useVehicles({ active: 'active' })
     const { data: parts = [] } = useParts()
@@ -253,7 +255,11 @@ function BatchForm({ batch, editing, setEditing, refetchBatch, onReset }) {
     const work = workOut({ rows, lines: items, applied, roundOff: totals.roundOff, parts, partUnits })
     const rowName = key => rows.find(r => r.key === key)?.vehicle_number ?? 'Removed'
 
-    const invoiceErrs = validateInvoiceForm(invoiceForm, todayStr, { lines: true, vehicles: true })
+    // MAIN-241: the Advance leaves room for the TDS on the Labour lines, at the PAN rate of the
+    // vendor picked on the page (MAIN-242) — as the database checks it when the invoice is saved.
+    const pickedSupplier = suppliers.find(s => s.id === supplierId)
+    const tdsRule = pickedSupplier && tdsRates ? { pan: pickedSupplier.pan_number, rates: tdsRates } : undefined
+    const invoiceErrs = validateInvoiceForm(invoiceForm, todayStr, { lines: true, vehicles: true, tds: tdsRule })
     const activityTimeErr = activityTimeError(invoiceForm.dateOfActivity, activityTime)
     const errors = {
         ...(supplierId ? {} : { supplier: 'Required' }),
@@ -301,7 +307,9 @@ function BatchForm({ batch, editing, setEditing, refetchBatch, onReset }) {
     const blockers = [
         errors.supplier && 'Pick the vendor.',
         errors.billedTo && 'Choose Billed to.',
-        (Object.keys(invoiceErrs).some(k => !['lines', 'linesMessage', 'roundOff', 'approvedAmount'].includes(k)) || activityTimeErr) && 'Fill in every invoice detail.',
+        (Object.keys(invoiceErrs).some(k => !['lines', 'linesMessage', 'roundOff', 'approvedAmount', 'advanceTds'].includes(k)
+            && !(k === 'advanceAmount' && invoiceErrs.advanceTds)) || activityTimeErr) && 'Fill in every invoice detail.',
+        invoiceErrs.advanceTds,
         rows.length === 0 && 'Add at least one vehicle.',
         wrongCompany.size > 0 && `${plural(wrongCompany.size, 'vehicle belongs', 'vehicles belong')} to the other company.`,
         rows.some(r => !r.site) && 'Pick the site of every vehicle.',

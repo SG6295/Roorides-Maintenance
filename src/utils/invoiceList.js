@@ -118,7 +118,7 @@ export function invoiceExportRows(rows) {
             'Approved':           money(inv.approved_amount),
             // MAIN-222
             'TDS applicable':     inv.tds_applicable == null ? '' : (inv.tds_applicable ? 'Yes' : 'No'),
-            'TDS':                inv.tds_value == null ? tdsCell(inv.tds, { hasLines: Array.isArray(inv.invoice_lines) }).note : Number(inv.tds_value),
+            'TDS':                inv.tds_value == null ? tdsCell(inv.tds).note : Number(inv.tds_value),
             'Advance':            money(inv.advance_amount),
             'Payable':            (toPaise(inv.approved_amount ?? 0) - toPaise(inv.advance_amount ?? 0)) / 100,
             'Maintenance Status': inv.maintenance_payment_status ?? '',

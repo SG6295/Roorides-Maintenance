@@ -69,7 +69,6 @@ describe('the Invoices TDS cell', () => {
     it('explains each kind of invoice', () => {
         expect(tdsCell({ basis: 'purchase' })).toEqual({ amount: '—', note: 'Purchase: parts only' })
         expect(tdsCell({ basis: 'mvi' })).toEqual({ amount: '—', note: 'Bill lines not recorded' })
-        expect(tdsCell({ basis: 'mvi' }, { hasLines: true })).toEqual({ amount: '—', note: 'Not yet worked out for multi-vehicle invoices' })
         expect(tdsCell({ basis: 'no_lines' })).toEqual({ amount: null, note: 'Labour not recorded' })
         expect(tdsCell({ basis: 'lines', labour: 0, applicable: true, tds: 0, rate: 1 })).toEqual({ amount: '₹0.00', note: 'No labour on this bill' })
         expect(tdsCell({ basis: 'lines', labour: 1000, applicable: false, tds: 0, rate: 1 })).toEqual({ amount: '₹0.00', note: 'TDS not applicable' })
