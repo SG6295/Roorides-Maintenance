@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate, useSearchParams, Link, Navigate } from 'react-router-dom'
 import { todayLocal } from '../utils/datetime'
 import { useAuth } from '../hooks/useAuth'
@@ -8,6 +8,7 @@ import {
     useSaveBatchService,
     useCancelBatchService,
     useBatchScrap,
+    useBatchFreshness,
 } from '../hooks/useBatchServices'
 import { useSiteWorkshops } from '../hooks/useSiteWorkshops'
 import { useWorkshopLocations } from '../hooks/useWorkshopLocations'
@@ -50,6 +51,11 @@ import BillItemsTable from '../components/multi-vehicle/BillItemsTable'
 import ScrapSection, { ScrapReadOnly } from '../components/multi-vehicle/ScrapSection'
 import { removedNotes, scrapBlocks, scrapPayload, scrapProblems } from '../utils/batchScrap'
 import { exclusionReasonLabel } from '../constants/scrapExclusion'
+import {
+    blankDraftState, readDraft, writeDraft, clearDraft, markSaved, savedKey, savedNumberFrom,
+    filledInNote, CLEAR_FORM_CONFIRM, savedElsewhereMessage,
+} from '../utils/mviDraft'
+import { staleMessage } from '../utils/batchFreshness'
 
 const EXEC_ROLES = ['maintenance_exec', 'super_admin']
 const SECTION = 'bg-white rounded-xl shadow-sm border border-gray-200 p-4'
@@ -73,9 +79,11 @@ export default function BatchServiceDetail() {
     const { number } = useParams()
     const isNew = number === 'new'
     const batchNumber = isNew ? null : parseBatchNumber(number)
-    const { data: batch, isLoading, error } = useBatchService(batchNumber)
     const [searchParams, setSearchParams] = useSearchParams()
     const editing = searchParams.get('edit') === '1'
+    const { data: batch, isLoading, error, refetch } = useBatchService(batchNumber, { editing })
+    // MAIN-239: Clear form starts the new invoice again from empty.
+    const [resetCount, setResetCount] = useState(0)
     const setEditing = on => setSearchParams(prev => {
         const next = new URLSearchParams(prev)
         if (on) next.set('edit', '1')
@@ -103,10 +111,12 @@ export default function BatchServiceDetail() {
                     // cards (MAIN-223) outside the form, so the form reloads to show them — and
                     // by Edit, so Discard changes leaves nothing behind.
                     <BatchForm
-                        key={batch ? `${batchFormKey(batch)}-${editing}` : 'new'}
+                        key={batch ? `${batchFormKey(batch)}-${editing}` : `new-${resetCount}`}
                         batch={isNew ? null : batch}
                         editing={isNew || editing}
                         setEditing={setEditing}
+                        refetchBatch={refetch}
+                        onReset={() => setResetCount(n => n + 1)}
                     />
                 )}
             </div>
@@ -120,7 +130,7 @@ function batchFormKey(batch) {
     return `${batch.id}-${batch.status}-${links}`
 }
 
-function BatchForm({ batch, editing, setEditing }) {
+function BatchForm({ batch, editing, setEditing, refetchBatch, onReset }) {
     const toast = useToast()
     const confirm = useConfirm()
     const navigate = useNavigate()
@@ -134,15 +144,21 @@ function BatchForm({ batch, editing, setEditing }) {
     const { data: siteWorkshops = [] } = useSiteWorkshops()
     const { data: workshops = [] } = useWorkshopLocations()
     const todayStr = todayLocal()
+    const me = userProfile?.id
 
-    const [supplierId, setSupplierId] = useState(batch?.supplier_id ?? '')
-    const [invoiceUrl, setInvoiceUrl] = useState(batch?.invoice_url ?? '')
+    // MAIN-239: a new invoice starts from what this person typed on this browser and
+    // didn't save, if anything. Edit and Resubmit keep nothing (owner decision).
+    const [draft] = useState(() => (batch ? null : readDraft(me)))
+    const kept = draft?.state
+    const [supplierId, setSupplierId] = useState(kept ? kept.supplierId : (batch?.supplier_id ?? ''))
+    const [invoiceUrl, setInvoiceUrl] = useState(kept ? kept.invoiceUrl : (batch?.invoice_url ?? ''))
     // Required, and empty on a new invoice (MAIN-161): every vehicle must belong to it.
-    const [billedTo, setBilledTo] = useState(batch?.billed_to ?? '')
+    const [billedTo, setBilledTo] = useState(kept ? kept.billedTo : (batch?.billed_to ?? ''))
     // MAIN-226: when the work was done; every work item the invoice raises takes it.
-    const [activityTime, setActivityTime] = useState(timeFromRow(batch?.activity_time))
+    const [activityTime, setActivityTime] = useState(kept ? kept.activityTime : timeFromRow(batch?.activity_time))
     // The vehicles, one row each, and the bill items naming them (MAIN-235).
     const [loaded] = useState(() => {
+        if (kept) return { rows: kept.rows, form: kept.invoiceForm }
         const { rows, alias } = rowsFromSaved(batch)
         const form = batch?.invoice ? invoiceFormFromRow(batch.invoice) : EMPTY_MVI_INVOICE_FORM
         return { rows, form: { ...form, lines: linesFromSaved(batch?.invoice?.invoice_lines, alias, rows.map(r => r.key)) } }
@@ -151,19 +167,65 @@ function BatchForm({ batch, editing, setEditing }) {
     // MAIN-232: a new invoice's Approved Amount follows the bill, its Advance starts at ₹0.00
     // and maintenance's status at Approved.
     const [invoiceForm, setInvoiceForm] = useState(loaded.form)
-    const [copy, setCopyState] = useState({ category: false, severity: false })
+    const [copy, setCopyState] = useState(kept?.copy ?? { category: false, severity: false })
     const [showErrors, setShowErrors] = useState(false)
     const [saveError, setSaveError] = useState(null)
     // A rejected invoice is saved only by resubmitting it (MAIN-120), with an optional
     // note to finance.
     const [resubmitNote, setResubmitNote] = useState('')
     // MAIN-237: what was chosen in Scrap, per Part bill item, and the part defaults ticked.
-    const [scrapChoices, setScrapChoices] = useState({})
-    const [partDefaults, setPartDefaults] = useState({})
+    const [scrapChoices, setScrapChoices] = useState(kept?.scrapChoices ?? {})
+    const [partDefaults, setPartDefaults] = useState(kept?.partDefaults ?? {})
     const { data: savedScrap = [], isLoading: scrapLoading } = useBatchScrap(batch?.id)
     // What the form opened with, to ask before discarding changes.
     const snapshot = () => JSON.stringify({ supplierId, invoiceUrl, billedTo, activityTime, rows, invoiceForm, resubmitNote, scrapChoices, partDefaults })
     const [opened] = useState(snapshot)
+
+    // ── MAIN-239: keep a new invoice as it is typed ──
+    const [blankJson] = useState(() => JSON.stringify(blankDraftState(EMPTY_MVI_INVOICE_FORM)))
+    const draftJson = batch ? null : JSON.stringify({ supplierId, invoiceUrl, billedTo, activityTime, rows, invoiceForm, copy, scrapChoices, partDefaults })
+    const typedAnything = !batch && draftJson !== blankJson
+    // Once saved (here or in another tab) or cleared, nothing more is kept.
+    const done = useRef(false)
+    const lastKept = useRef(kept ? JSON.stringify(kept) : blankJson)
+    const [savedElsewhere, setSavedElsewhere] = useState(null)
+    useEffect(() => {
+        if (batch || !me || savedElsewhere || done.current || draftJson === lastKept.current) return undefined
+        const timer = setTimeout(() => {
+            if (done.current) return
+            if (draftJson === blankJson) clearDraft(me)
+            else writeDraft(me, JSON.parse(draftJson))
+            lastKept.current = draftJson
+        }, 1000)
+        return () => clearTimeout(timer)
+    }, [batch, me, savedElsewhere, draftJson, blankJson])
+    // Another tab saved this same kept invoice: stop, so the bill isn't saved twice.
+    useEffect(() => {
+        if (batch || !me) return undefined
+        const onStorage = e => {
+            if (e.key !== savedKey(me)) return
+            const n = savedNumberFrom(e.newValue)
+            if (n) { done.current = true; setSavedElsewhere(n) }
+        }
+        window.addEventListener('storage', onStorage)
+        return () => window.removeEventListener('storage', onStorage)
+    }, [batch, me])
+    const startAgain = () => {
+        done.current = true
+        clearDraft(me)
+        onReset()
+    }
+    const handleClear = async () => {
+        if (!(await confirm(CLEAR_FORM_CONFIRM))) return
+        startAgain()
+    }
+
+    // ── MAIN-240: stop when the invoice was saved, accepted or cancelled since Edit opened ──
+    const [base] = useState(batch?.updated_at ?? null)
+    const { data: fresh, refetch: refetchFresh } = useBatchFreshness(batch?.id, base, !!batch && editing)
+    const [refusedAsChanged, setRefusedAsChanged] = useState(false)
+    const staleText = batch && editing ? staleMessage({ label: formatBatchNumber(batch.batch_number), base, fresh, me }) : null
+    const frozen = !!staleText || refusedAsChanged || !!savedElsewhere
 
     const isExec = EXEC_ROLES.includes(userProfile?.role)
     // Once finance has accepted the invoice it is in the supplier ledger (MAIN-118).
@@ -177,7 +239,8 @@ function BatchForm({ batch, editing, setEditing }) {
                 batch={batch}
                 lockedByFinance={isExec && lockedByFinance && !cancelled}
                 rejected={rejected && !cancelled}
-                onEdit={canEdit ? () => setEditing(true) : null}
+                // MAIN-240: Edit opens on the invoice as it is now, never an older copy.
+                onEdit={canEdit ? async () => { await refetchBatch(); setEditing(true) } : null}
             />
         )
     }
@@ -325,7 +388,11 @@ function BatchForm({ batch, editing, setEditing }) {
         try {
             const savedNumber = await save.mutateAsync({
                 batchId: batch?.id,
-                batch: { supplier_id: supplierId, invoice_url: invoiceUrl, billed_to: billedTo, activity_time: activityTime },
+                batch: {
+                    supplier_id: supplierId, invoice_url: invoiceUrl, billed_to: billedTo, activity_time: activityTime,
+                    // MAIN-240: the invoice as this page opened it; the save refuses if it has changed.
+                    ...(batch ? { base_updated_at: base } : {}),
+                },
                 invoice: {
                     ...invoiceFormToRow(invoiceForm, { lines: true, vehicles: true }),
                     invoice_lines: linesForSave(applyAgreed(resolved).lines, work),
@@ -351,11 +418,18 @@ function BatchForm({ batch, editing, setEditing }) {
                 toast.success(`${formatBatchNumber(batch.batch_number)} ${rejected ? 'resubmitted to finance' : 'saved'}.`)
                 setEditing(false)
             } else {
+                // MAIN-239: nothing more to keep; other tabs holding it are told.
+                done.current = true
+                markSaved(me, savedNumber)
                 toast.success(`Multi-vehicle invoice ${formatBatchNumber(savedNumber)} submitted successfully!`)
                 navigate(batchPath(savedNumber), { replace: true })
             }
         } catch (e) {
             setSaveError(e.message)
+            if (e.code === 'BATCH_CHANGED') {
+                setRefusedAsChanged(true)
+                refetchFresh()
+            }
         }
     }
 
@@ -375,12 +449,49 @@ function BatchForm({ batch, editing, setEditing }) {
 
     return (
         <>
-            <h1 className="text-xl font-bold text-gray-900">
-                {batch ? `Editing multi-vehicle invoice ${formatBatchNumber(batch.batch_number)}` : 'New multi-vehicle invoice'}
-            </h1>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-xl font-bold text-gray-900">
+                    {batch ? `Editing multi-vehicle invoice ${formatBatchNumber(batch.batch_number)}` : 'New multi-vehicle invoice'}
+                </h1>
+                {/* MAIN-239: start again from empty, whenever anything is typed. */}
+                {typedAnything && !savedElsewhere && (
+                    <button
+                        type="button"
+                        onClick={handleClear}
+                        disabled={save.isPending}
+                        className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 disabled:opacity-50"
+                    >
+                        Clear form
+                    </button>
+                )}
+            </div>
             <p className="text-sm text-gray-500 -mt-2">
                 One vendor invoice covering several vehicles. Each vehicle gets a ticket and an outsourced job card, so its supervisor can rate the work.
             </p>
+            {draft && !savedElsewhere && <p className="text-xs text-gray-500 -mt-2">{filledInNote(draft.savedAt)}</p>}
+            {savedElsewhere && (
+                <div className="text-sm text-blue-900 bg-blue-50 border border-blue-200 rounded-lg px-3 py-3 space-y-2">
+                    <p className="font-semibold">{savedElsewhereMessage(formatBatchNumber(savedElsewhere))}</p>
+                    <div className="flex flex-wrap gap-2">
+                        <Link to={batchPath(savedElsewhere)} className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700">
+                            Open {formatBatchNumber(savedElsewhere)}
+                        </Link>
+                        <button type="button" onClick={startAgain} className="px-4 py-2 rounded-lg text-sm font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50">
+                            Start a new invoice
+                        </button>
+                    </div>
+                </div>
+            )}
+            {(staleText || refusedAsChanged) && (
+                <div className="text-sm text-red-900 bg-red-50 border border-red-200 rounded-lg px-3 py-3 space-y-2">
+                    <p className="font-semibold">{staleText ?? saveError}</p>
+                    <button type="button" onClick={() => window.location.reload()} className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-red-600 hover:bg-red-700">
+                        Refresh the page
+                    </button>
+                </div>
+            )}
+            {/* MAIN-239 / MAIN-240: nothing below can be changed or saved once this copy is out of date. */}
+            <fieldset disabled={frozen} className={`contents ${frozen ? '[&_section]:opacity-60' : ''}`}>
             {rejected && (
                 <p className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                     Rejected by finance: {batch.invoice.finance_remark || '—'}
@@ -573,7 +684,7 @@ function BatchForm({ batch, editing, setEditing }) {
                 <button
                     type="button"
                     onClick={handleSave}
-                    disabled={save.isPending}
+                    disabled={save.isPending || frozen}
                     className="flex-1 py-3 rounded-xl text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed"
                 >
                     {save.isPending ? 'Saving…' : rejected ? 'Resubmit to finance' : batch ? 'Save changes' : 'Save multi-vehicle invoice'}
@@ -588,6 +699,7 @@ function BatchForm({ batch, editing, setEditing }) {
                     Saving raises a ticket and an outsourced job card for each vehicle in Quick create job cards{batch ? ' that has none yet' : ''}, and records the scrap decisions above on each vehicle&apos;s job card.
                 </p>
             )}
+            </fieldset>
         </>
     )
 }
