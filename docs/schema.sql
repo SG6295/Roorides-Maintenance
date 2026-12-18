@@ -3144,6 +3144,48 @@ COMMENT ON FUNCTION public.change_part_picture(p_picture_id uuid, p_change jsonb
 
 
 --
+-- Name: check_invoice_advance_tds(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.check_invoice_advance_tds() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_inv     public.outsource_invoices;
+    v_problem text;
+BEGIN
+    IF auth.uid() IS NULL THEN
+        RETURN NULL;   -- service-role writes (the prod→staging seed) pass
+    END IF;
+
+    IF TG_TABLE_NAME = 'job_cards' THEN
+        -- On an Open card the vendor may change and the Advance be lowered afterwards; the
+        -- check comes when the card leaves Open, or when the vendor changes on a card that isn't.
+        IF NOT ((OLD.status = 'Open' AND NEW.status <> 'Open')
+                OR (NEW.status <> 'Open' AND OLD.supplier_id IS DISTINCT FROM NEW.supplier_id)) THEN
+            RETURN NULL;
+        END IF;
+        SELECT * INTO v_inv FROM public.outsource_invoices WHERE job_card_id = NEW.id;
+    ELSE
+        SELECT * INTO v_inv FROM public.outsource_invoices WHERE batch_service_id = NEW.id;
+    END IF;
+
+    IF v_inv.id IS NULL OR v_inv.invoice_lines IS NULL THEN
+        RETURN NULL;
+    END IF;
+    v_problem := public.invoice_advance_tds_problem(v_inv);
+    IF v_problem IS NOT NULL THEN
+        RAISE EXCEPTION '%', v_problem USING HINT = 'ADVANCE_OVER_TDS';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+
+ALTER FUNCTION public.check_invoice_advance_tds() OWNER TO postgres;
+
+--
 -- Name: check_pan_exists(text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -7636,8 +7678,11 @@ BEGIN
     IF v->>'basis' <> 'lines' OR v_tds = 0 OR v_tds <= v_max THEN
         RETURN NULL;
     END IF;
-    RETURN format('Can''t accept %s: its %s TDS is more than Approved − Advance (%s), because the TDS rate or PAN changed after the advance was entered. Ask maintenance to reopen the job card and lower the Advance.',
-                  public.tds_invoice_ref(p_invoice), public.ledger_rupees(v_tds), public.ledger_rupees(v_max));
+    RETURN format('Can''t accept %s: its %s TDS is more than Approved − Advance (%s), because the TDS rate or PAN changed after the advance was entered. %s',
+                  public.tds_invoice_ref(p_invoice), public.ledger_rupees(v_tds), public.ledger_rupees(v_max),
+                  CASE WHEN p_invoice.batch_service_id IS NOT NULL
+                       THEN 'Ask maintenance to lower the Advance on ' || public.tds_invoice_ref(p_invoice) || '.'
+                       ELSE 'Ask maintenance to reopen the job card and lower the Advance.' END);
 END;
 $$;
 
@@ -8048,11 +8093,11 @@ BEGIN
     WHERE  s.id = coalesce((SELECT supplier_id FROM public.job_cards      WHERE id = p_invoice.job_card_id),
                            (SELECT supplier_id FROM public.batch_services WHERE id = p_invoice.batch_service_id));
 
-    IF p_invoice.batch_service_id IS NOT NULL THEN
-        RETURN jsonb_build_object('basis', 'mvi', 'applicable', p_invoice.tds_applicable, 'supplier_default', v_sup.tds_default);
-    END IF;
+    -- MAIN-241: a multi-vehicle invoice with bill lines is worked out like a job card invoice;
+    -- one from before its bill lines (MAIN-234) has no labour to work from.
     IF p_invoice.invoice_lines IS NULL THEN
-        RETURN jsonb_build_object('basis', 'no_lines', 'applicable', p_invoice.tds_applicable, 'supplier_default', v_sup.tds_default);
+        RETURN jsonb_build_object('basis', CASE WHEN p_invoice.batch_service_id IS NOT NULL THEN 'mvi' ELSE 'no_lines' END,
+                                  'applicable', p_invoice.tds_applicable, 'supplier_default', v_sup.tds_default);
     END IF;
 
     IF NOT p_live AND p_invoice.tds_amount IS NOT NULL THEN
@@ -25129,6 +25174,13 @@ CREATE TRIGGER batch_services_audit AFTER INSERT OR UPDATE ON public.batch_servi
 
 
 --
+-- Name: batch_services batch_services_check_advance_tds; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE CONSTRAINT TRIGGER batch_services_check_advance_tds AFTER UPDATE OF supplier_id ON public.batch_services DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.supplier_id IS DISTINCT FROM new.supplier_id)) EXECUTE FUNCTION public.check_invoice_advance_tds();
+
+
+--
 -- Name: batch_services batch_services_set_updated_at; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
@@ -25182,6 +25234,13 @@ CREATE TRIGGER issue_labour_audit AFTER INSERT OR DELETE OR UPDATE ON public.iss
 --
 
 CREATE TRIGGER issue_labour_set_updated_at BEFORE UPDATE ON public.issue_labour FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+
+--
+-- Name: job_cards job_cards_check_advance_tds; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE CONSTRAINT TRIGGER job_cards_check_advance_tds AFTER UPDATE OF status, supplier_id ON public.job_cards DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (((old.status IS DISTINCT FROM new.status) OR (old.supplier_id IS DISTINCT FROM new.supplier_id))) EXECUTE FUNCTION public.check_invoice_advance_tds();
 
 
 --
@@ -29686,6 +29745,14 @@ GRANT ALL ON FUNCTION public.cancel_tds_payment(p_payment_id uuid, p_reason text
 REVOKE ALL ON FUNCTION public.change_part_picture(p_picture_id uuid, p_change jsonb) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.change_part_picture(p_picture_id uuid, p_change jsonb) TO authenticated;
 GRANT ALL ON FUNCTION public.change_part_picture(p_picture_id uuid, p_change jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION check_invoice_advance_tds(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.check_invoice_advance_tds() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.check_invoice_advance_tds() TO service_role;
 
 
 --
