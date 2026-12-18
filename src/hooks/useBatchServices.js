@@ -13,7 +13,10 @@ import { supabase } from '../lib/supabase'
 function readableError(error) {
     let parsed = null
     try { parsed = JSON.parse(error.message) } catch { /* not one of ours */ }
-    return parsed?.error_message ? new Error(parsed.error_message) : error
+    if (!parsed?.error_message) return error
+    const readable = new Error(parsed.error_message)
+    readable.code = parsed.error_code
+    return readable
 }
 
 // Everything that shows a batch, its lines or its invoice.
@@ -38,8 +41,12 @@ const LINE_COLUMNS = `id, vehicle_number, site, work_type, work_type_other, rate
  * One batch, by its running number (MVI-12 → 12), with its supplier, vehicle lines and
  * invoice.
  */
-export function useBatchService(batchNumber) {
+export function useBatchService(batchNumber, { editing = false } = {}) {
     return useQuery({
+        // MAIN-240: while Edit is open the invoice is not re-read behind the exec's back —
+        // a newer version would quietly replace what they typed. useBatchFreshness says
+        // when it has changed instead.
+        refetchOnWindowFocus: !editing,
         queryKey: ['batch_service', batchNumber],
         queryFn: async () => {
             const { data, error } = await supabase
@@ -65,6 +72,45 @@ export function useBatchService(batchNumber) {
             return { ...data, raisedByLine }
         },
         enabled: !!batchNumber,
+    })
+}
+
+/**
+ * Has the invoice changed since its Edit page opened (MAIN-240)? Its updated_at, who last
+ * saved it (saved_by, with the name), whether it is cancelled, and finance's status —
+ * read every 30 s and when the exec comes back to the tab, while `enabled`. Keyed by the
+ * updated_at the page opened with, so a new Edit never reads an older Edit's answer.
+ */
+export function useBatchFreshness(batchId, base, enabled) {
+    return useQuery({
+        queryKey: ['batch_freshness', batchId, base],
+        queryFn: async () => {
+            const { data, error } = await supabase
+                .from('batch_services')
+                .select('updated_at, saved_by, status, cancelled_at, invoice:outsource_invoices(finance_payment_status, accepted_at)')
+                .eq('id', batchId)
+                .single()
+            if (error) throw error
+            const invoice = Array.isArray(data.invoice) ? data.invoice[0] : data.invoice
+            let savedByName = null
+            if (data.saved_by && data.updated_at !== base) {
+                const { data: who } = await supabase.from('users').select('name').eq('id', data.saved_by).maybeSingle()
+                savedByName = who?.name ?? null
+            }
+            return {
+                updated_at: data.updated_at,
+                saved_by: data.saved_by,
+                saved_by_name: savedByName,
+                status: data.status,
+                cancelled_at: data.cancelled_at,
+                finance_payment_status: invoice?.finance_payment_status ?? null,
+                accepted_at: invoice?.accepted_at ?? null,
+            }
+        },
+        enabled: !!batchId && !!base && enabled,
+        refetchInterval: 30_000,
+        refetchOnWindowFocus: 'always',
+        staleTime: 0,
     })
 }
 
