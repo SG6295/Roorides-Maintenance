@@ -123,11 +123,12 @@ export function advanceTdsProblem({ approved, advance, tds }) {
  * { amount, note }: amount is the figure ('—' when TDS doesn't apply to the kind of invoice,
  * null when it can't be worked out); note says where it comes from.
  */
-export function tdsCell(tds, { hasLines = false } = {}) {
+export function tdsCell(tds) {
     if (!tds) return { amount: '—', note: '' }
     if (tds.basis === 'purchase') return { amount: '—', note: 'Purchase: parts only' }
-    // A multi-vehicle invoice with bill lines (MAIN-234) gets its TDS in a later change.
-    if (tds.basis === 'mvi') return { amount: '—', note: hasLines ? 'Not yet worked out for multi-vehicle invoices' : 'Bill lines not recorded' }
+    // A multi-vehicle invoice with bill lines is worked out like a job card invoice (MAIN-241);
+    // only one from before its bill lines (MAIN-234) comes back as 'mvi'.
+    if (tds.basis === 'mvi') return { amount: '—', note: 'Bill lines not recorded' }
     if (tds.basis === 'no_lines') return { amount: null, note: 'Labour not recorded' }
     const labour = Math.round(Number(tds.labour) * 100)
     if (labour === 0) return { amount: '₹0.00', note: 'No labour on this bill' }
