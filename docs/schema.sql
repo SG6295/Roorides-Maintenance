@@ -2466,6 +2466,24 @@ $$;
 ALTER FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) OWNER TO postgres;
 
 --
+-- Name: batch_services_stamp_saved_by(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.batch_services_stamp_saved_by() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+    -- Service-role writes (the prod→staging seed) keep what they supply.
+    NEW.saved_by := coalesce(auth.uid(), NEW.saved_by);
+    RETURN NEW;
+END;
+$$;
+
+
+ALTER FUNCTION public.batch_services_stamp_saved_by() OWNER TO postgres;
+
+--
 -- Name: batch_vehicle_shares(jsonb, numeric, text[]); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -12451,6 +12469,13 @@ CREATE FUNCTION public.save_batch_service_invoice(p_batch_id uuid, p_batch jsonb
     AS $_$
 DECLARE
     v_batch_id   uuid := p_batch_id;
+    -- MAIN-240: the batch as the page opened it, and who saved it since.
+    v_base       timestamptz := nullif(p_batch->>'base_updated_at', '')::timestamptz;
+    v_saved_at   timestamptz;
+    v_saved_by   uuid;
+    v_number     integer;
+    v_who        text;
+    v_when       text;
     v_invoice_id uuid;
     v_status     text;
     v_approved   numeric;
@@ -12768,6 +12793,34 @@ BEGIN
             RAISE EXCEPTION '%', json_build_object(
                 'error_code',    'NOT_REJECTED',
                 'error_message', 'Only a rejected invoice can be resubmitted.'
+            )::text;
+        END IF;
+
+        -- MAIN-240: refuse a save from a page opened before the invoice was last saved
+        -- or cancelled, so a second Edit session can't undo the first one's save. The
+        -- batch row is locked, so two saves from the same page state can't both pass.
+        SELECT updated_at, saved_by, batch_number INTO v_saved_at, v_saved_by, v_number
+        FROM   public.batch_services
+        WHERE  id = v_batch_id
+        FOR UPDATE;
+
+        IF v_base IS NULL OR v_base IS DISTINCT FROM v_saved_at THEN
+            v_when := CASE
+                WHEN (v_saved_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date
+                THEN ''
+                ELSE ' on ' || to_char(v_saved_at AT TIME ZONE 'Asia/Kolkata', 'FMDD Mon')
+            END || ' at ' || to_char(v_saved_at AT TIME ZONE 'Asia/Kolkata', 'FMHH12:MI')
+              || ' ' || lower(to_char(v_saved_at AT TIME ZONE 'Asia/Kolkata', 'AM'));
+            v_who := CASE
+                WHEN v_saved_by = auth.uid() THEN ' by you'
+                ELSE coalesce(' by ' || (SELECT u.name FROM public.users u WHERE u.id = v_saved_by), '')
+            END;
+            RAISE EXCEPTION '%', json_build_object(
+                'error_code',    'BATCH_CHANGED',
+                'error_message', format(
+                    'MVI-%s was edited and saved%s%s%s, after you opened it here. Refresh the page to see the saved invoice before you change it — nothing was saved.',
+                    v_number, v_who, v_when,
+                    CASE WHEN v_saved_by = auth.uid() THEN ', in another tab or window' ELSE '' END)
             )::text;
         END IF;
 
@@ -20317,6 +20370,7 @@ CREATE TABLE public.batch_services (
     cancelled_by uuid,
     billed_to text DEFAULT 'nvs_travels'::text NOT NULL,
     activity_time time without time zone,
+    saved_by uuid,
     CONSTRAINT batch_services_billed_to_check CHECK ((billed_to = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
     CONSTRAINT batch_services_cancel_reason_check CHECK (((status <> 'Cancelled'::text) OR (btrim(cancel_reason) <> ''::text))),
     CONSTRAINT batch_services_status_check CHECK ((status = ANY (ARRAY['Active'::text, 'Cancelled'::text])))
@@ -20337,6 +20391,13 @@ COMMENT ON COLUMN public.batch_services.billed_to IS 'The company this multi-veh
 --
 
 COMMENT ON COLUMN public.batch_services.activity_time IS 'MAIN-226: Time of Activity (Indian time) — with the invoice''s Date of Activity, when the work was done. NULL on invoices saved before MAIN-226.';
+
+
+--
+-- Name: COLUMN batch_services.saved_by; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.batch_services.saved_by IS 'Who last saved, resubmitted or cancelled the invoice (MAIN-240). Stamped by batch_services_stamp_saved_by; not a foreign key, like cancelled_by.';
 
 
 --
@@ -25075,6 +25136,13 @@ CREATE TRIGGER batch_services_set_updated_at BEFORE UPDATE ON public.batch_servi
 
 
 --
+-- Name: batch_services batch_services_stamp_saved_by; Type: TRIGGER; Schema: public; Owner: postgres
+--
+
+CREATE TRIGGER batch_services_stamp_saved_by BEFORE INSERT OR UPDATE ON public.batch_services FOR EACH ROW EXECUTE FUNCTION public.batch_services_stamp_saved_by();
+
+
+--
 -- Name: batch_services batch_services_sync_invoice_company; Type: TRIGGER; Schema: public; Owner: postgres
 --
 
@@ -29503,6 +29571,15 @@ GRANT ALL ON FUNCTION public.batch_row_category(p_row public.batch_service_vehic
 GRANT ALL ON FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) TO anon;
 GRANT ALL ON FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) TO authenticated;
 GRANT ALL ON FUNCTION public.batch_row_issue_text(p_row public.batch_service_vehicles, p_bill jsonb, p_number integer) TO service_role;
+
+
+--
+-- Name: FUNCTION batch_services_stamp_saved_by(); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.batch_services_stamp_saved_by() TO anon;
+GRANT ALL ON FUNCTION public.batch_services_stamp_saved_by() TO authenticated;
+GRANT ALL ON FUNCTION public.batch_services_stamp_saved_by() TO service_role;
 
 
 --
