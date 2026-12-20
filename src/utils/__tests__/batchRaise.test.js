@@ -8,6 +8,7 @@ import {
     raisedStatusText,
     odometerError,
     sourceTag,
+    ticketCreatedLine,
 } from '../batchRaise'
 
 const BATCH = 'batch-1'
@@ -93,5 +94,24 @@ describe('texts', () => {
     it('tags raised records', () => {
         expect(sourceTag(12)).toBe('From MVI-12')
         expect(sourceTag(null)).toBeNull()
+    })
+})
+
+describe('ticketCreatedLine (MAIN-231)', () => {
+    it('says the app raised a ticket from an invoice, naming whose save raised it', () => {
+        const t = { created_at: '2026-12-17 09:45:48', supervisor_name: 'sg', source_batch_number: 20 }
+        expect(ticketCreatedLine(t)).toBe('Auto-created Dec 17, 2026 when sg saved MVI-20')
+    })
+    it('leaves a ticket raised by hand as it was', () => {
+        const t = { created_at: '2026-12-16 08:00:00', supervisor_name: 'Sharan', source_batch_number: null }
+        expect(ticketCreatedLine(t)).toBe('Created Dec 16, 2026 by Sharan')
+    })
+    it('uses the Indian day: 00:30 IST is the previous day in UTC', () => {
+        const t = { created_at: '2026-12-16 19:00:00', supervisor_name: 'Devdas' }
+        expect(ticketCreatedLine(t)).toBe('Created Dec 17, 2026 by Devdas')
+        expect(ticketCreatedLine({ ...t, source_batch_number: 9 })).toBe('Auto-created Dec 17, 2026 when Devdas saved MVI-9')
+    })
+    it('reads a timestamptz value the same way', () => {
+        expect(ticketCreatedLine({ created_at: '2026-12-16T19:00:00+00:00', supervisor_name: 'sg' })).toBe('Created Dec 17, 2026 by sg')
     })
 })

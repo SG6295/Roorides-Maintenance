@@ -1,3 +1,5 @@
+import { toDate } from './datetime'
+
 // MAIN-223: a multi-vehicle invoice raises a ticket and an outsourced job card for every
 // bus (and site) whose line the exec leaves unlinked, with one Done issue per line.
 // These mirror raise_batch_work and save_batch_service_invoice, so the form can say what
@@ -83,6 +85,24 @@ export function odometerError(value) {
 /** "From MVI-12" — the tag on anything raised from a multi-vehicle invoice. */
 export function sourceTag(batchNumber) {
     return batchNumber ? `From MVI-${batchNumber}` : null
+}
+
+// "Dec 17, 2026" — the Indian day, whatever the browser's zone (MAIN-231).
+const IST_TICKET_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', month: 'short', day: 'numeric', year: 'numeric' })
+
+/**
+ * The line under a ticket's title. A ticket the app raised from a multi-vehicle invoice
+ * names the exec whose save raised it, so nobody reads it as a fault they reported
+ * (MAIN-231): "Auto-created Dec 17, 2026 when sg saved MVI-20". By hand:
+ * "Created Dec 16, 2026 by Sharan". created_at is zone-less UTC, read through toDate.
+ */
+export function ticketCreatedLine(ticket) {
+    const at = toDate(ticket?.created_at)
+    const day = at ? IST_TICKET_DAY.format(at) : ''
+    const name = ticket?.supervisor_name ?? ''
+    return ticket?.source_batch_number
+        ? `Auto-created ${day} when ${name} saved MVI-${ticket.source_batch_number}`
+        : `Created ${day} by ${name}`
 }
 
 /** A ticket's or job card's Source, as the lists show and filter it. */
