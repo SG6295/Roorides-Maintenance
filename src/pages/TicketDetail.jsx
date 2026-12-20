@@ -51,6 +51,7 @@ import { useVehicleCompany } from '../hooks/useVehicleCompany'
 import { isUnassignedVehicle } from '../constants/vehicleCompanies'
 import UnassignedVehicleBanner from '../components/vehicles/UnassignedVehicleBanner'
 import SourceBadge from '../components/shared/SourceBadge'
+import { ticketCreatedLine } from '../utils/batchRaise'
 
 // The address carries the ticket number (MAIN-143); the page below works by id.
 export default function TicketDetail() {
@@ -141,7 +142,7 @@ function TicketDetailById({ id }) {
                   <SourceBadge batchNumber={ticket.source_batch_number} canOpen={isExec || userProfile?.role === 'finance'} />
                 </div>
                 <p className="text-sm text-gray-600 mt-1">
-                  Created {format(toDate(ticket.created_at), 'MMM d, yyyy')} by {ticket.supervisor_name}
+                  {ticketCreatedLine(ticket)}
                 </p>
               </div>
             </div>
