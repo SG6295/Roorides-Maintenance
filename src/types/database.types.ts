@@ -2533,6 +2533,7 @@ export type Database = {
           company: string
           counted_qty: number | null
           final_qty: number | null
+          found_unit_cost: number | null
           id: string
           moved_during_audit: number | null
           part_id: string
@@ -2546,14 +2547,16 @@ export type Database = {
           variance: number | null
           variance_value: number | null
           was_found_row: boolean
+          stock_audit_item_last_price: Json | null
         }
-        ComputedFields: never
+        ComputedFields: "stock_audit_item_last_price"
         Insert: {
           applied_delta?: number | null
           audit_id: string
           company?: string
           counted_qty?: number | null
           final_qty?: number | null
+          found_unit_cost?: number | null
           id?: string
           moved_during_audit?: number | null
           part_id: string
@@ -2574,6 +2577,7 @@ export type Database = {
           company?: string
           counted_qty?: number | null
           final_qty?: number | null
+          found_unit_cost?: number | null
           id?: string
           moved_during_audit?: number | null
           part_id?: string
@@ -5021,6 +5025,15 @@ export type Database = {
       start_stock_audit: {
         Args: { p_location_id: string; p_notes?: string }
         Returns: string
+      }
+      stock_audit_item_last_price: {
+        Args: {
+          i: Omit<
+            Database["public"]["Tables"]["stock_audit_items"]["Row"],
+            Database["public"]["Tables"]["stock_audit_items"]["ComputedFields"]
+          >
+        }
+        Returns: Json
       }
       stock_audit_movements: {
         Args: { p_audit_id: string }

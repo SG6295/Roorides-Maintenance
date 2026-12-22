@@ -4116,6 +4116,8 @@ DECLARE
     v_net_value   numeric := 0;
     v_unvalued    integer := 0;
     v_unexplained integer;
+    v_no_cost     integer;
+    v_no_cost_names text;
 BEGIN
     SELECT role, name INTO v_role, v_name FROM public.users WHERE id = auth.uid();
     IF v_role IS NULL OR v_role NOT IN ('finance', 'super_admin') THEN
@@ -4144,6 +4146,20 @@ BEGIN
         RAISE EXCEPTION '% mismatch(es) still need reasons that add up to the difference before the audit can be completed.', v_unexplained;
     END IF;
 
+    -- MAIN-245: stock found is added at the cost per unit finance entered, never at ₹0.
+    SELECT count(*), string_agg(public.part_label(i.part_id, i.part_name_snapshot), ', ' ORDER BY i.part_name_snapshot)
+    INTO   v_no_cost, v_no_cost_names
+    FROM   public.stock_audit_items i
+    WHERE  i.audit_id = p_audit_id
+      AND  i.variance > 0
+      AND  i.found_unit_cost IS NULL;
+
+    IF v_no_cost > 0 THEN
+        RAISE EXCEPTION 'Enter the cost per unit (incl. GST) for % found part% before completing: %.',
+            v_no_cost, CASE WHEN v_no_cost = 1 THEN '' ELSE 's' END, v_no_cost_names
+            USING HINT = 'FOUND_COST_REQUIRED';
+    END IF;
+
     FOR r IN
         SELECT * FROM public.stock_audit_items
         WHERE  audit_id = p_audit_id
@@ -4163,6 +4179,12 @@ BEGIN
         WHERE  pii.part_id = r.part_id
         ORDER  BY pi.invoice_date DESC, pi.created_at DESC
         LIMIT  1;
+
+        -- Stock found is valued at the cost entered, incl. GST (MAIN-245, decision B1).
+        -- Shortfalls keep the latest purchase price before GST.
+        IF COALESCE(r.variance, 0) > 0 THEN
+            v_unit_value := r.found_unit_cost;
+        END IF;
 
         IF COALESCE(r.variance, 0) <> 0 THEN
             -- apply_part_stock_delta guards this too, but it cannot know the count is
@@ -5747,7 +5769,7 @@ BEGIN
                           WHERE d.audit_item_id = it.id AND d.unit_cost IS NOT NULL)
                     ELSE coalesce((SELECT max(d.unit_cost) FROM public.stock_cost_draws d
                                    WHERE d.found_audit_item_id = it.id),
-                                  public.part_latest_unit_cost(v_part_id)) END,
+                                  it.found_unit_cost) END,
                jsonb_strip_nulls(jsonb_build_object(
                    'company',      it.company,
                    'workshop',     wl.name,
@@ -9695,16 +9717,13 @@ CREATE FUNCTION public.part_cost_lots(p_part_id uuid, p_company text) RETURNS TA
     LANGUAGE plpgsql STABLE
     SET search_path TO 'public'
     AS $$
-DECLARE
-    v_found_cost numeric;
 BEGIN
     -- Times here are timestamp WITHOUT time zone holding UTC, like purchase_invoices and
     -- stock_audits. opening_stock_lots.created_at is timestamptz, so it is turned into
     -- UTC explicitly rather than by the session time zone (MAIN-171).
-    -- Stock found in an audit takes the part's latest cost (MAIN-187 moved the rule into
-    -- part_latest_unit_cost, which a scrap transfer's limit shares).
-    v_found_cost := public.part_latest_unit_cost(p_part_id);
-
+    -- Stock found in an audit takes the cost per unit finance entered (MAIN-245), fixed at
+    -- completion. A found line without one (none existed when this shipped) has no price, so
+    -- what is drawn from it reads as a price missing rather than ₹0.
     RETURN QUERY
     SELECT 'opening'::text, o.id, o.quantity::numeric, o.unit_cost::numeric, 0,
            o.created_at AT TIME ZONE 'UTC', o.created_at AT TIME ZONE 'UTC'
@@ -9719,7 +9738,7 @@ BEGIN
     WHERE  pii.part_id = p_part_id AND pi.billed_to = p_company
       AND  NOT public.is_workshop_move_invoice(pi.purchase_number)
     UNION ALL
-    SELECT 'found', i.id, i.applied_delta::numeric, coalesce(v_found_cost, 0), 1, a.completed_at, a.completed_at
+    SELECT 'found', i.id, i.applied_delta::numeric, i.found_unit_cost::numeric, 1, a.completed_at, a.completed_at
     FROM   public.stock_audit_items i
     JOIN   public.stock_audits a ON a.id = i.audit_id
     WHERE  a.status = 'completed' AND i.part_id = p_part_id AND i.company = p_company
@@ -9806,7 +9825,7 @@ ALTER FUNCTION public.part_latest_unit_cost(p_part_id uuid) OWNER TO postgres;
 -- Name: FUNCTION part_latest_unit_cost(p_part_id uuid); Type: COMMENT; Schema: public; Owner: postgres
 --
 
-COMMENT ON FUNCTION public.part_latest_unit_cost(p_part_id uuid) IS 'MAIN-187: a part''s latest cost per unit incl. GST — latest purchase, else latest opening price. Used for stock found in an audit (part_cost_lots) and the limit of a scrap transfer.';
+COMMENT ON FUNCTION public.part_latest_unit_cost(p_part_id uuid) IS 'MAIN-187: a part''s latest cost per unit incl. GST — latest purchase, else latest opening price. The limit of a scrap transfer; mirrored by stock_audit_item_last_price for the audit prefill (MAIN-245). A cost entered in a stock audit does not count.';
 
 
 --
@@ -13670,6 +13689,7 @@ DECLARE
     v_part_name text;
     v_total     numeric;
     v_sort      integer;
+    v_cost      numeric;
 BEGIN
     SELECT role INTO v_role FROM public.users WHERE id = auth.uid();
     IF v_role IS NULL OR v_role NOT IN ('finance', 'super_admin') THEN
@@ -13687,7 +13707,10 @@ BEGIN
     FOR r IN
         SELECT (elem->>'part_id')::uuid AS part_id,
                COALESCE(NULLIF(elem->>'company', ''), 'nvs_travels') AS company,
-               COALESCE(elem->'lines', '[]'::jsonb) AS lines
+               elem ? 'lines' AS has_lines,
+               COALESCE(elem->'lines', '[]'::jsonb) AS lines,
+               elem ? 'unit_cost' AS has_cost,
+               elem->'unit_cost' AS unit_cost
         FROM   jsonb_array_elements(p_items) AS elem
     LOOP
         v_item_id := NULL;
@@ -13698,6 +13721,30 @@ BEGIN
         IF v_item_id IS NULL THEN
             RAISE EXCEPTION 'One of those parts is not part of this audit.';
         END IF;
+
+        -- MAIN-245: the cost per unit of stock found. A JSON null clears it.
+        IF r.has_cost THEN
+            v_cost := CASE WHEN jsonb_typeof(r.unit_cost) = 'null' THEN NULL
+                           ELSE (r.unit_cost #>> '{}')::numeric END;
+            IF v_cost IS NOT NULL THEN
+                IF COALESCE(v_variance, 0) <= 0 THEN
+                    RAISE EXCEPTION 'A cost per unit only applies to stock found (%).', v_part_name
+                        USING HINT = 'FOUND_COST_NOT_FOUND_LINE';
+                END IF;
+                IF v_cost <= 0 THEN
+                    RAISE EXCEPTION 'Enter an amount above ₹0 (%).', v_part_name
+                        USING HINT = 'FOUND_COST_NOT_POSITIVE';
+                END IF;
+                IF v_cost <> round(v_cost, 2) THEN
+                    RAISE EXCEPTION 'Up to 2 decimal places (%).', v_part_name
+                        USING HINT = 'FOUND_COST_DECIMALS';
+                END IF;
+            END IF;
+            UPDATE public.stock_audit_items SET found_unit_cost = v_cost WHERE id = v_item_id;
+        END IF;
+
+        -- A line sent with only a cost keeps its saved reasons (MAIN-245).
+        CONTINUE WHEN NOT r.has_lines;
 
         DELETE FROM public.stock_audit_item_reasons WHERE audit_item_id = v_item_id;
 
@@ -14727,6 +14774,143 @@ $$;
 ALTER FUNCTION public.start_stock_audit(p_location_id uuid, p_notes text) OWNER TO postgres;
 
 --
+-- Name: stock_audit_items; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.stock_audit_items (
+    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
+    audit_id uuid NOT NULL,
+    part_id uuid NOT NULL,
+    part_name_snapshot text DEFAULT ''::text NOT NULL,
+    part_number_snapshot text,
+    unit_snapshot text DEFAULT 'pcs'::text NOT NULL,
+    system_qty numeric(10,2) DEFAULT 0 NOT NULL,
+    counted_qty numeric(10,2),
+    variance numeric(10,2) GENERATED ALWAYS AS ((counted_qty - system_qty)) STORED,
+    was_found_row boolean DEFAULT false NOT NULL,
+    reason text,
+    reason_notes text,
+    moved_during_audit numeric(10,2),
+    applied_delta numeric(10,2),
+    final_qty numeric(10,2),
+    unit_value_snapshot numeric(12,2),
+    variance_value numeric(14,2),
+    company text DEFAULT 'nvs_travels'::text NOT NULL,
+    found_unit_cost numeric(12,2),
+    CONSTRAINT stock_audit_items_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
+    CONSTRAINT stock_audit_items_counted_nonneg CHECK (((counted_qty IS NULL) OR (counted_qty >= (0)::numeric))),
+    CONSTRAINT stock_audit_items_found_unit_cost_check CHECK (((found_unit_cost IS NULL) OR (found_unit_cost > (0)::numeric))),
+    CONSTRAINT stock_audit_items_reason_check CHECK (((reason IS NULL) OR (reason = ANY (ARRAY['missing'::text, 'stolen'::text, 'damaged'::text, 'found'::text, 'other'::text]))))
+);
+
+
+ALTER TABLE public.stock_audit_items OWNER TO postgres;
+
+--
+-- Name: TABLE stock_audit_items; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.stock_audit_items IS 'One counted part per audit. system_qty is frozen when the count sheet is generated; variance is measured against it, not against live stock, so parts consumed mid-audit are not silently reversed.';
+
+
+--
+-- Name: COLUMN stock_audit_items.system_qty; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.system_qty IS 'What the app believed was here when the count sheet was generated. Never updated.';
+
+
+--
+-- Name: COLUMN stock_audit_items.was_found_row; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.was_found_row IS 'The part was written onto a blank row on the sheet rather than printed on it — stock the app did not know was here.';
+
+
+--
+-- Name: COLUMN stock_audit_items.reason; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.reason IS 'Superseded by stock_audit_item_reasons (MAIN-123). No longer written or read.';
+
+
+--
+-- Name: COLUMN stock_audit_items.reason_notes; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.reason_notes IS 'Superseded by stock_audit_item_reasons (MAIN-123). No longer written or read.';
+
+
+--
+-- Name: COLUMN stock_audit_items.moved_during_audit; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.moved_during_audit IS 'Live stock minus system_qty at the moment of completion — legitimate consumption, purchases and transfers that happened while the audit was open. Recorded for explanation only; the variance is applied on top of it.';
+
+
+--
+-- Name: COLUMN stock_audit_items.unit_value_snapshot; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.unit_value_snapshot IS 'Value per unit frozen at completion: for stock found, the cost per unit entered incl. GST (MAIN-245); for a shortfall, the latest purchase price net of discount and before GST, NULL when the part has never been purchased.';
+
+
+--
+-- Name: COLUMN stock_audit_items.company; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.company IS 'Whose stock this line counts — the count sheet''s Belongs to column (MAIN-157). Each company''s stock at the workshop is confirmed separately.';
+
+
+--
+-- Name: COLUMN stock_audit_items.found_unit_cost; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.found_unit_cost IS 'MAIN-245: cost per unit incl. GST of stock found (variance above 0), entered on the review screen. The found lot''s cost in part_cost_lots, and the line''s value at completion. Required to complete; cleared when a corrected sheet changes the count.';
+
+
+--
+-- Name: stock_audit_item_last_price(public.stock_audit_items); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) RETURNS jsonb
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+               'unit_cost',       round(x.cost, 2),
+               'source',          x.source,
+               'purchase_number', x.purchase_number,
+               'invoice_date',    x.invoice_date))
+    FROM (
+        SELECT ((pii.quantity * pii.unit_price - pii.discount_amount) * (1 + pii.gst_rate / 100.0)) / pii.quantity AS cost,
+               'purchase'::text AS source, pi.purchase_number, pi.invoice_date,
+               1 AS r, pi.invoice_date::timestamp AS t, pi.created_at AS t2
+        FROM   public.purchase_invoice_items pii
+        JOIN   public.purchase_invoices pi ON pi.id = pii.invoice_id
+        WHERE  pii.part_id = i.part_id AND NOT public.is_workshop_move_invoice(pi.purchase_number)
+        UNION ALL
+        SELECT o.unit_cost, 'opening', NULL, NULL,
+               0, o.created_at AT TIME ZONE 'UTC', o.created_at AT TIME ZONE 'UTC'
+        FROM   public.opening_stock_lots o
+        WHERE  o.part_id = i.part_id
+    ) x
+    WHERE x.cost IS NOT NULL
+    ORDER BY x.r DESC, x.t DESC, x.t2 DESC
+    LIMIT 1;
+$$;
+
+
+ALTER FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) OWNER TO postgres;
+
+--
+-- Name: FUNCTION stock_audit_item_last_price(i public.stock_audit_items); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) IS 'MAIN-245: the part''s last price per unit incl. GST (latest purchase, else latest opening price) with its source, to prefill Cost per unit on the stock audit review screen. NULL when the part has no price.';
+
+
+--
 -- Name: stock_audit_movements(uuid); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -15145,8 +15329,11 @@ BEGIN
           AND  i.company = r.company
           AND  i.counted_qty IS DISTINCT FROM r.counted_qty;
 
+        -- ...and so does a cost per unit typed for the old found quantity (MAIN-245).
         UPDATE public.stock_audit_items
-        SET counted_qty = r.counted_qty
+        SET counted_qty     = r.counted_qty,
+            found_unit_cost = CASE WHEN counted_qty IS DISTINCT FROM r.counted_qty
+                                   THEN NULL ELSE found_unit_cost END
         WHERE audit_id = p_audit_id AND part_id = r.part_id AND company = r.company;
 
         IF NOT FOUND THEN
@@ -21435,93 +21622,6 @@ ALTER TABLE public.stock_audit_item_reasons OWNER TO postgres;
 --
 
 COMMENT ON TABLE public.stock_audit_item_reasons IS 'Why a counted part differed from the system. The lines of a part must add up to the absolute variance before the audit can complete.';
-
-
---
--- Name: stock_audit_items; Type: TABLE; Schema: public; Owner: postgres
---
-
-CREATE TABLE public.stock_audit_items (
-    id uuid DEFAULT extensions.uuid_generate_v4() NOT NULL,
-    audit_id uuid NOT NULL,
-    part_id uuid NOT NULL,
-    part_name_snapshot text DEFAULT ''::text NOT NULL,
-    part_number_snapshot text,
-    unit_snapshot text DEFAULT 'pcs'::text NOT NULL,
-    system_qty numeric(10,2) DEFAULT 0 NOT NULL,
-    counted_qty numeric(10,2),
-    variance numeric(10,2) GENERATED ALWAYS AS ((counted_qty - system_qty)) STORED,
-    was_found_row boolean DEFAULT false NOT NULL,
-    reason text,
-    reason_notes text,
-    moved_during_audit numeric(10,2),
-    applied_delta numeric(10,2),
-    final_qty numeric(10,2),
-    unit_value_snapshot numeric(12,2),
-    variance_value numeric(14,2),
-    company text DEFAULT 'nvs_travels'::text NOT NULL,
-    CONSTRAINT stock_audit_items_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
-    CONSTRAINT stock_audit_items_counted_nonneg CHECK (((counted_qty IS NULL) OR (counted_qty >= (0)::numeric))),
-    CONSTRAINT stock_audit_items_reason_check CHECK (((reason IS NULL) OR (reason = ANY (ARRAY['missing'::text, 'stolen'::text, 'damaged'::text, 'found'::text, 'other'::text]))))
-);
-
-
-ALTER TABLE public.stock_audit_items OWNER TO postgres;
-
---
--- Name: TABLE stock_audit_items; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON TABLE public.stock_audit_items IS 'One counted part per audit. system_qty is frozen when the count sheet is generated; variance is measured against it, not against live stock, so parts consumed mid-audit are not silently reversed.';
-
-
---
--- Name: COLUMN stock_audit_items.system_qty; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.stock_audit_items.system_qty IS 'What the app believed was here when the count sheet was generated. Never updated.';
-
-
---
--- Name: COLUMN stock_audit_items.was_found_row; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.stock_audit_items.was_found_row IS 'The part was written onto a blank row on the sheet rather than printed on it — stock the app did not know was here.';
-
-
---
--- Name: COLUMN stock_audit_items.reason; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.stock_audit_items.reason IS 'Superseded by stock_audit_item_reasons (MAIN-123). No longer written or read.';
-
-
---
--- Name: COLUMN stock_audit_items.reason_notes; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.stock_audit_items.reason_notes IS 'Superseded by stock_audit_item_reasons (MAIN-123). No longer written or read.';
-
-
---
--- Name: COLUMN stock_audit_items.moved_during_audit; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.stock_audit_items.moved_during_audit IS 'Live stock minus system_qty at the moment of completion — legitimate consumption, purchases and transfers that happened while the audit was open. Recorded for explanation only; the variance is applied on top of it.';
-
-
---
--- Name: COLUMN stock_audit_items.unit_value_snapshot; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.stock_audit_items.unit_value_snapshot IS 'Latest purchase price per unit, net of discount and before GST, frozen at completion. NULL when the part has never been purchased.';
-
-
---
--- Name: COLUMN stock_audit_items.company; Type: COMMENT; Schema: public; Owner: postgres
---
-
-COMMENT ON COLUMN public.stock_audit_items.company IS 'Whose stock this line counts — the count sheet''s Belongs to column (MAIN-157). Each company''s stock at the workshop is confirmed separately.';
 
 
 --
@@ -31677,6 +31777,24 @@ GRANT ALL ON FUNCTION public.start_stock_audit(p_location_id uuid, p_notes text)
 
 
 --
+-- Name: TABLE stock_audit_items; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON TABLE public.stock_audit_items TO anon;
+GRANT ALL ON TABLE public.stock_audit_items TO authenticated;
+GRANT ALL ON TABLE public.stock_audit_items TO service_role;
+
+
+--
+-- Name: FUNCTION stock_audit_item_last_price(i public.stock_audit_items); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) TO authenticated;
+GRANT ALL ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) TO service_role;
+
+
+--
 -- Name: FUNCTION stock_audit_movements(p_audit_id uuid); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -32830,15 +32948,6 @@ GRANT ALL ON TABLE public.spare_transfers TO service_role;
 GRANT ALL ON TABLE public.stock_audit_item_reasons TO anon;
 GRANT ALL ON TABLE public.stock_audit_item_reasons TO authenticated;
 GRANT ALL ON TABLE public.stock_audit_item_reasons TO service_role;
-
-
---
--- Name: TABLE stock_audit_items; Type: ACL; Schema: public; Owner: postgres
---
-
-GRANT ALL ON TABLE public.stock_audit_items TO anon;
-GRANT ALL ON TABLE public.stock_audit_items TO authenticated;
-GRANT ALL ON TABLE public.stock_audit_items TO service_role;
 
 
 --
