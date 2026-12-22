@@ -1,12 +1,14 @@
 import { formatDate } from '../../../utils/datetime'
 import * as XLSX from 'xlsx'
 import { ArrowDownTrayIcon } from '@heroicons/react/24/outline'
-import { AUDIT_REASON_LABELS, auditRef, useStockAuditItems } from '../../../hooks/useStockAudits'
+import { AUDIT_REASON_LABELS, auditRef, useAuditLateRecord, useStockAuditItems } from '../../../hooks/useStockAudits'
 import { TicketListSkeleton } from '../../shared/LoadingSkeleton'
 import { companyLabel, companyShortLabel } from '../../../constants/vehicleCompanies'
 import { PartName } from '../../shared/CodeName'
 import { formatPartCode } from '../../../utils/codeLabels'
 import { valueBasis } from '../../../utils/auditFoundCost'
+import { expectedNote, expectedOf, recordRows, recordSheetRows, signedQty } from '../../../utils/auditLateEntries'
+import { istWhen } from '../../../utils/istClock'
 
 const rupees = n =>
     `₹${Math.abs(Number(n ?? 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -49,6 +51,7 @@ function Stat({ label, value, hint, tone = 'text-gray-900' }) {
  */
 export default function AuditSummary({ audit }) {
     const { data: items = [], isLoading } = useStockAuditItems(audit.id)
+    const { data: lateUpdates = [] } = useAuditLateRecord(audit.id)
 
     const variances = items.filter(i => Number(i.variance) !== 0)
     const shortfalls = variances.filter(i => Number(i.variance) < 0)
@@ -62,10 +65,10 @@ export default function AuditSummary({ audit }) {
             'Part Number': i.part_number_snapshot ?? '',
             'Unit': i.unit_snapshot ?? '',
             'Belongs To': companyLabel(i.company),
-            'On Sheet': Number(i.system_qty),
+            'Expected': expectedOf(i),
             'Counted': Number(i.counted_qty ?? 0),
             'Difference': Number(i.variance ?? 0),
-            'Moved During Audit': Number(i.moved_during_audit ?? 0),
+            'Not Taken In': Number(i.moved_during_audit ?? 0),
             'Stock After': Number(i.final_qty ?? 0),
             'Reasons': reasonsText(i),
             'Unit Value': i.unit_value_snapshot === null ? '' : Number(i.unit_value_snapshot),
@@ -76,6 +79,12 @@ export default function AuditSummary({ audit }) {
         const ws = XLSX.utils.json_to_sheet(rows)
         const wb = XLSX.utils.book_new()
         XLSX.utils.book_append_sheet(wb, ws, 'Stock Audit')
+        // MAIN-248: every late entry taken in or out, per update.
+        const record = recordSheetRows(lateUpdates)
+        const recordWs = record.length > 0
+            ? XLSX.utils.json_to_sheet(record)
+            : XLSX.utils.aoa_to_sheet([['No late entries were taken in.']])
+        XLSX.utils.book_append_sheet(wb, recordWs, 'Late entries taken in')
         const slug = (audit.location?.name || 'workshop').toLowerCase().replace(/[^a-z0-9]+/g, '_')
         const date = audit.completed_at ? audit.completed_at.slice(0, 10) : audit.started_at.slice(0, 10)
         XLSX.writeFile(wb, `${auditRef(audit)}_stock_audit_${slug}_${date}.xlsx`)
@@ -141,10 +150,10 @@ export default function AuditSummary({ audit }) {
                                 <tr>
                                     <th className="px-4 py-3 text-left">Part</th>
                                     <th className="px-4 py-3 text-left">Belongs to</th>
-                                    <th className="px-4 py-3 text-right">On sheet</th>
+                                    <th className="px-4 py-3 text-right">Expected</th>
                                     <th className="px-4 py-3 text-right">Counted</th>
                                     <th className="px-4 py-3 text-right">Difference</th>
-                                    <th className="px-4 py-3 text-right">Moved</th>
+                                    <th className="px-4 py-3 text-right" title="Changes at the workshop after the audit started that weren't taken in — they stay as they are">Not taken in</th>
                                     <th className="px-4 py-3 text-right">Stock after</th>
                                     <th className="px-4 py-3 text-right">Value</th>
                                     <th className="px-4 py-3 text-left">Reason</th>
@@ -161,10 +170,14 @@ export default function AuditSummary({ audit }) {
                                                 )}
                                                 {i.unit_snapshot}
                                                 {i.was_found_row && <span className="ml-1 text-blue-600">found on shelf</span>}
+                                                {i.added_from_late_entry && <span className="ml-1 text-blue-600">added from late entry</span>}
                                             </div>
                                         </td>
                                         <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{companyShortLabel(i.company)}</td>
-                                        <td className="px-4 py-3 text-right text-gray-500">{fmt(i.system_qty)}</td>
+                                        <td className="px-4 py-3 text-right text-gray-500">
+                                            {fmt(expectedOf(i))}
+                                            {expectedNote(i) && <div className="text-xs text-gray-400 whitespace-nowrap">{expectedNote(i)}</div>}
+                                        </td>
                                         <td className="px-4 py-3 text-right text-gray-900">{fmt(i.counted_qty)}</td>
                                         <td className={`px-4 py-3 text-right font-semibold ${
                                             i.variance < 0 ? 'text-red-600' : 'text-green-700'
@@ -213,6 +226,41 @@ export default function AuditSummary({ audit }) {
                     </div>
                 </div>
             )}
+
+            <LateEntriesRecord updates={lateUpdates} />
+        </div>
+    )
+}
+
+/** "Late entries taken in" (MAIN-248): each Update expected qty, with what it took in and out. */
+function LateEntriesRecord({ updates }) {
+    const rows = recordRows(updates)
+    return (
+        <div className="bg-white rounded-lg shadow-sm p-4 space-y-3">
+            <div className="flex items-baseline gap-2">
+                <h3 className="text-sm font-semibold text-gray-900">Late entries taken in</h3>
+                <span className="text-xs text-gray-500">Expected = the sheet + these</span>
+            </div>
+            {updates.length === 0 ? (
+                <p className="text-sm text-gray-500">No late entries were taken in.</p>
+            ) : updates.map(u => (
+                <div key={u.id} className="text-sm space-y-1">
+                    <div className="text-gray-900">
+                        <span className="font-medium">{istWhen(u.created_at, { on: true }).replace(/^at /, 'today at ')} · {u.performed_by_name || '—'}</span>
+                        {u.note && <span className="text-gray-600"> — “{u.note}”</span>}
+                    </div>
+                    <ul className="pl-4 space-y-0.5">
+                        {rows.filter(r => r.updateId === u.id).map((r, idx) => (
+                            <li key={idx} className="text-gray-700">
+                                <span className={r.action === 'Taken in' ? 'text-green-800' : 'text-gray-500'}>{r.action}:</span>{' '}
+                                {r.entry} · {r.partCode} {r.part} ({companyShortLabel(r.company)}){' '}
+                                <span className="font-medium">{signedQty(r.quantity)}</span>
+                                <span className="text-gray-500"> · {r.happened}</span>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            ))}
         </div>
     )
 }

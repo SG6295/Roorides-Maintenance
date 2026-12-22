@@ -182,9 +182,10 @@ export function validateCountSheet(rows, { audit, items, parts, replacing = fals
     }
 
     // Lines found on the shelf in an earlier upload are not printed lines: a corrected
-    // sheet may leave them out.
-    const printedItems = items.filter(i => !i.was_found_row)
-    const earlierFound = new Map(items.filter(i => i.was_found_row).map(i => [auditLineKey(i.part_id, i.company), i]))
+    // sheet may leave them out. Nor are lines added for a late entry taken in (MAIN-248).
+    const notPrinted = i => i.was_found_row || i.added_from_late_entry
+    const printedItems = items.filter(i => !notPrinted(i))
+    const earlierFound = new Map(items.filter(notPrinted).map(i => [auditLineKey(i.part_id, i.company), i]))
     const itemsByKey = new Map(printedItems.map(i => [auditLineKey(i.part_id, i.company), i]))
     const printedPartIds = new Set(printedItems.map(i => i.part_id))
     const byNumber = new Map(
@@ -297,7 +298,8 @@ export function validateCountSheet(rows, { audit, items, parts, replacing = fals
 
         const lineKey = resolved && company ? auditLineKey(resolved.id, company) : null
         const before = lineKey ? (item ?? earlierFound.get(lineKey) ?? null) : null
-        const systemQty = before ? Number(before.system_qty) : 0
+        // Expected: the sheet's figure plus late entries taken in (MAIN-248).
+        const systemQty = before ? Number(before.system_qty) + Number(before.late_qty ?? 0) : 0
 
         return {
             ...rec,
