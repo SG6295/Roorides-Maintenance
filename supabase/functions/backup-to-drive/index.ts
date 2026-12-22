@@ -40,6 +40,8 @@ const TABLES = [
   'spare_transfers', 'scrap_transfers',
   // Spares removed from a job card (MAIN-197)
   'spare_removals',
+  // Every change to stock, with its cause (MAIN-247)
+  'stock_movements',
 ]
 
 // Batches are ordered by primary key, so each table not keyed on `id` must be listed here.
