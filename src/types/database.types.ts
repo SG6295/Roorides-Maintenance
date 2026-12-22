@@ -5234,18 +5234,6 @@ export type Database = {
         }
         Returns: Json
       }
-      stock_audit_movements: {
-        Args: { p_audit_id: string }
-        Returns: {
-          company: string
-          occurred_at: string
-          part_id: string
-          quantity: number
-          reference: string
-          source: string
-          vehicle_number: string
-        }[]
-      }
       stock_company_label: { Args: { p_company: string }; Returns: string }
       stock_movement_gaps: {
         Args: Record<PropertyKey, never>

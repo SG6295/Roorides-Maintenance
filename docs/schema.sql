@@ -2104,10 +2104,11 @@ CREATE FUNCTION public.audit_late_changed_message(p_audit_id uuid) RETURNS text
                CASE WHEN count(*) = 1 THEN '1 entry' ELSE count(*) || ' entries' END,
                CASE WHEN count(*) = 1 THEN 'has changed' ELSE 'have changed' END,
                CASE WHEN count(*) = 1 THEN 'it' ELSE 'them' END,
-               string_agg(format('%s · PRT-%s was %s, now %s',
+               string_agg(format('%s · PRT-%s was %s, %s',
                                  e->>'reference', e->>'part_code',
                                  public.audit_signed_qty((e->>'quantity_taken')::numeric),
-                                 public.audit_signed_qty((e->>'quantity_now')::numeric)), '; '))
+                                 CASE WHEN (e->>'quantity_now')::numeric = 0 THEN 'now removed'
+                                      ELSE 'now ' || public.audit_signed_qty((e->>'quantity_now')::numeric) END), '; '))
     END
     FROM c
 $$;
@@ -2243,7 +2244,7 @@ ALTER FUNCTION public.audit_late_entry_rows(p_audit_id uuid) OWNER TO postgres;
 
 CREATE FUNCTION public.audit_signed_qty(p numeric) RETURNS text
     LANGUAGE sql IMMUTABLE
-    AS $$ SELECT CASE WHEN p > 0 THEN '+' ELSE '' END || trim_scale(p)::text $$;
+    AS $$ SELECT CASE WHEN p > 0 THEN '+' WHEN p < 0 THEN '−' ELSE '' END || trim_scale(abs(p))::text $$;
 
 
 ALTER FUNCTION public.audit_signed_qty(p numeric) OWNER TO postgres;
@@ -15229,90 +15230,6 @@ ALTER FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) OW
 
 COMMENT ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) IS 'MAIN-245: the part''s last price per unit incl. GST (latest purchase, else latest opening price) with its source, to prefill Cost per unit on the stock audit review screen. NULL when the part has no price.';
 
-
---
--- Name: stock_audit_movements(uuid); Type: FUNCTION; Schema: public; Owner: postgres
---
-
-CREATE FUNCTION public.stock_audit_movements(p_audit_id uuid) RETURNS TABLE(part_id uuid, company text, source text, quantity numeric, reference text, vehicle_number text, occurred_at timestamp without time zone)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'public'
-    AS $$
-    WITH a AS (
-        SELECT sa.id, sa.location_id, sa.started_at
-        FROM   public.stock_audits sa
-        WHERE  sa.id = p_audit_id
-          -- Mirrors the SELECT policy on stock_audits.
-          AND  EXISTS (
-                   SELECT 1 FROM public.users u
-                   WHERE u.id = auth.uid()
-                     AND u.role IN ('finance', 'super_admin', 'maintenance_exec')
-               )
-    )
-    -- Consumed on a job card, per company it was drawn from. Outsource job cards never
-    -- touch stock, so they are excluded exactly as deduct_part_from_inventory() excludes
-    -- them; a line with no recorded draws is from before MAIN-157, all NVS Travels.
-    SELECT ip.part_id,
-           d.company,
-           'consumption'::text,
-           -d.quantity,
-           'JC-' || jc.job_card_number::text,
-           jc.vehicle_number,
-           ip.added_at
-    FROM   a
-    JOIN   public.job_cards   jc ON jc.location_id = a.location_id AND jc.type <> 'Outsource'
-    JOIN   public.issues      i  ON i.job_card_id = jc.id
-    JOIN   public.issue_parts ip ON ip.issue_id = i.id
-    CROSS  JOIN LATERAL (
-               SELECT e.key AS company, e.value::numeric AS quantity
-               FROM   jsonb_each_text(ip.stock_draws) e
-               UNION ALL
-               SELECT 'nvs_travels', ip.quantity_used
-               WHERE  ip.stock_draws = '{}'::jsonb
-           ) d
-    WHERE  ip.added_at > a.started_at
-
-    UNION ALL
-
-    -- Inwarded on a purchase invoice, to the company it is billed to.
-    SELECT pii.part_id,
-           pi.billed_to,
-           'purchase'::text,
-           pii.quantity,
-           pi.invoice_number,
-           NULL::text,
-           pi.created_at
-    FROM   a
-    JOIN   public.purchase_invoices      pi  ON pi.location_id = a.location_id
-    JOIN   public.purchase_invoice_items pii ON pii.invoice_id = pi.id
-    WHERE  pi.created_at > a.started_at
-
-    UNION ALL
-
-    -- Moved to or from another workshop.
-    SELECT sti.part_id,
-           sti.company,
-           CASE WHEN st.to_location_id = a.location_id
-                THEN 'transfer_in' ELSE 'transfer_out' END,
-           CASE WHEN st.to_location_id = a.location_id
-                THEN sti.quantity ELSE -sti.quantity END,
-           wl.name,
-           NULL::text,
-           st.transferred_at
-    FROM   a
-    JOIN   public.stock_transfers st
-           ON (st.from_location_id = a.location_id OR st.to_location_id = a.location_id)
-    JOIN   public.stock_transfer_items sti ON sti.transfer_id = st.id
-    JOIN   public.workshop_locations wl
-           ON wl.id = CASE WHEN st.to_location_id = a.location_id
-                           THEN st.from_location_id ELSE st.to_location_id END
-    WHERE  st.transferred_at > a.started_at
-
-    ORDER BY 7 DESC;
-$$;
-
-
-ALTER FUNCTION public.stock_audit_movements(p_audit_id uuid) OWNER TO postgres;
 
 --
 -- Name: stock_company_label(text); Type: FUNCTION; Schema: public; Owner: postgres
@@ -32605,15 +32522,6 @@ GRANT ALL ON TABLE public.stock_audit_items TO service_role;
 REVOKE ALL ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) TO authenticated;
 GRANT ALL ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_items) TO service_role;
-
-
---
--- Name: FUNCTION stock_audit_movements(p_audit_id uuid); Type: ACL; Schema: public; Owner: postgres
---
-
-REVOKE ALL ON FUNCTION public.stock_audit_movements(p_audit_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.stock_audit_movements(p_audit_id uuid) TO authenticated;
-GRANT ALL ON FUNCTION public.stock_audit_movements(p_audit_id uuid) TO service_role;
 
 
 --
