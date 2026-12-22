@@ -1206,7 +1206,8 @@ BEGIN
     FROM   public.purchase_invoices pi
     WHERE  pi.id = NEW.invoice_id;
 
-    PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_company, NEW.quantity);
+    PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_company, NEW.quantity,
+        public.purchase_stock_source('purchase_added', NEW.id, NEW.invoice_id));
     RETURN NEW;
 END;
 $$;
@@ -1376,10 +1377,16 @@ BEGIN
     WHERE  pi.id = NEW.invoice_id;
 
     IF NEW.part_id = OLD.part_id THEN
-        PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_company, NEW.quantity - OLD.quantity);
+        PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_company, NEW.quantity - OLD.quantity,
+            public.purchase_stock_source('purchase_changed', NEW.id, NEW.invoice_id,
+                jsonb_build_object('old_quantity', OLD.quantity, 'new_quantity', NEW.quantity)));
     ELSE
-        PERFORM public.apply_part_stock_delta(OLD.part_id, v_location_id, v_company, -OLD.quantity);
-        PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_company, NEW.quantity);
+        PERFORM public.apply_part_stock_delta(OLD.part_id, v_location_id, v_company, -OLD.quantity,
+            public.purchase_stock_source('purchase_changed', NEW.id, NEW.invoice_id,
+                jsonb_build_object('old_quantity', OLD.quantity, 'new_quantity', 0, 'part_changed_to', NEW.part_id)));
+        PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_company, NEW.quantity,
+            public.purchase_stock_source('purchase_changed', NEW.id, NEW.invoice_id,
+                jsonb_build_object('old_quantity', 0, 'new_quantity', NEW.quantity, 'part_changed_from', OLD.part_id)));
     END IF;
 
     RETURN NEW;
@@ -1815,10 +1822,10 @@ COMMENT ON FUNCTION public.analytics_ticket_rows(p_filters jsonb) IS 'MAIN-171/1
 
 
 --
--- Name: apply_part_stock_delta(uuid, uuid, text, numeric); Type: FUNCTION; Schema: public; Owner: postgres
+-- Name: apply_part_stock_delta(uuid, uuid, text, numeric, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
-CREATE FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric) RETURNS void
+CREATE FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric, p_source jsonb) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
@@ -1826,12 +1833,16 @@ DECLARE
     v_available numeric;
     v_part      text;
     v_location  text;
+    v_kind      text := p_source->>'kind';
 BEGIN
     IF p_location_id IS NULL THEN
         RAISE EXCEPTION 'Cannot change stock without a workshop location.';
     END IF;
     IF p_company IS NULL OR p_company NOT IN ('nvs_travels', 'nvs_travel_solutions') THEN
         RAISE EXCEPTION 'Cannot change stock without saying which company owns it.';
+    END IF;
+    IF v_kind IS NULL THEN
+        RAISE EXCEPTION 'Cannot change stock without saying what changed it.';
     END IF;
 
     INSERT INTO public.part_stock (part_id, location_id, company, quantity)
@@ -1855,11 +1866,34 @@ BEGIN
     SET    quantity   = quantity + p_delta,
            updated_at = now()
     WHERE  part_id = p_part_id AND location_id = p_location_id AND company = p_company;
+
+    -- A change of nothing (a purchase line whose price alone was edited) is not a movement.
+    IF p_delta <> 0 THEN
+        INSERT INTO public.stock_movements (
+            part_id, location_id, company, quantity, stock_after, kind,
+            source_id, parent_id, reference, detail, performed_by, performed_by_name
+        )
+        VALUES (
+            p_part_id, p_location_id, p_company, p_delta, v_available + p_delta, v_kind,
+            NULLIF(p_source->>'source_id', '')::uuid, NULLIF(p_source->>'parent_id', '')::uuid,
+            p_source->>'reference', COALESCE(p_source->'detail', '{}'::jsonb),
+            auth.uid(),
+            COALESCE((SELECT u.name FROM public.users u WHERE u.id = auth.uid()),
+                     CASE WHEN auth.uid() IS NULL THEN 'System' ELSE '' END)
+        );
+    END IF;
 END;
 $$;
 
 
-ALTER FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric) OWNER TO postgres;
+ALTER FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric, p_source jsonb) OWNER TO postgres;
+
+--
+-- Name: FUNCTION apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric, p_source jsonb); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric, p_source jsonb) IS 'The only writer of part_stock (MAIN-157). p_source = {kind, source_id, parent_id, reference, detail}; every non-zero change is recorded in stock_movements (MAIN-247).';
+
 
 --
 -- Name: apply_sla_change(jsonb); Type: FUNCTION; Schema: public; Owner: postgres
@@ -4118,13 +4152,14 @@ DECLARE
     v_unexplained integer;
     v_no_cost     integer;
     v_no_cost_names text;
+    v_audit_ref   text;
 BEGIN
     SELECT role, name INTO v_role, v_name FROM public.users WHERE id = auth.uid();
     IF v_role IS NULL OR v_role NOT IN ('finance', 'super_admin') THEN
         RAISE EXCEPTION 'Only finance or a super admin can complete a stock audit.';
     END IF;
 
-    SELECT status, location_id INTO v_status, v_location
+    SELECT status, location_id, 'AUD-' || audit_number INTO v_status, v_location, v_audit_ref
     FROM   public.stock_audits WHERE id = p_audit_id FOR UPDATE;
 
     IF v_status IS NULL THEN
@@ -4194,7 +4229,10 @@ BEGIN
                     abs(r.variance), public.part_label(r.part_id, r.part_name_snapshot), public.stock_company_label(r.company), v_live;
             END IF;
 
-            PERFORM public.apply_part_stock_delta(r.part_id, v_location, r.company, r.variance);
+            PERFORM public.apply_part_stock_delta(r.part_id, v_location, r.company, r.variance,
+                jsonb_build_object('kind', 'audit_difference', 'source_id', r.id, 'parent_id', p_audit_id,
+                                   'reference', v_audit_ref,
+                                   'detail', jsonb_build_object('system_qty', r.system_qty, 'counted_qty', r.counted_qty)));
 
             v_var_parts := v_var_parts + 1;
             v_net_units := v_net_units + r.variance;
@@ -4632,11 +4670,14 @@ BEGIN
     NEW.stock_draws := '{}'::jsonb;
 
     IF v_take_first > 0 THEN
-        PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_first, -v_take_first);
+        PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_first, -v_take_first,
+            public.spare_stock_source('spare_drawn', NEW.id, NEW.issue_id));
         NEW.stock_draws := NEW.stock_draws || jsonb_build_object(v_first, v_take_first);
     END IF;
     IF NEW.quantity_used - v_take_first > 0 THEN
-        PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_second, -(NEW.quantity_used - v_take_first));
+        PERFORM public.apply_part_stock_delta(NEW.part_id, v_location_id, v_second, -(NEW.quantity_used - v_take_first),
+            public.spare_stock_source('spare_drawn', NEW.id, NEW.issue_id,
+                jsonb_build_object('transferred_to', v_first)));
         NEW.stock_draws := NEW.stock_draws || jsonb_build_object(v_second, NEW.quantity_used - v_take_first);
     END IF;
 
@@ -9367,16 +9408,25 @@ CREATE FUNCTION public.move_invoice_stock_on_location_change() RETURNS trigger
     AS $$
 DECLARE
     r RECORD;
+    v_move jsonb;
 BEGIN
     IF (NEW.location_id, NEW.billed_to) IS NOT DISTINCT FROM (OLD.location_id, OLD.billed_to) THEN
         RETURN NEW;
     END IF;
 
+    v_move := jsonb_build_object(
+        'from_location_id', OLD.location_id, 'to_location_id', NEW.location_id,
+        'from_location', (SELECT name FROM public.workshop_locations WHERE id = OLD.location_id),
+        'to_location',   (SELECT name FROM public.workshop_locations WHERE id = NEW.location_id),
+        'from_company', OLD.billed_to, 'to_company', NEW.billed_to);
+
     FOR r IN
-        SELECT part_id, quantity FROM public.purchase_invoice_items WHERE invoice_id = NEW.id
+        SELECT id, part_id, quantity FROM public.purchase_invoice_items WHERE invoice_id = NEW.id
     LOOP
-        PERFORM public.apply_part_stock_delta(r.part_id, OLD.location_id, OLD.billed_to, -r.quantity);
-        PERFORM public.apply_part_stock_delta(r.part_id, NEW.location_id, NEW.billed_to,  r.quantity);
+        PERFORM public.apply_part_stock_delta(r.part_id, OLD.location_id, OLD.billed_to, -r.quantity,
+            public.purchase_stock_source('purchase_moved', r.id, NEW.id, v_move));
+        PERFORM public.apply_part_stock_delta(r.part_id, NEW.location_id, NEW.billed_to,  r.quantity,
+            public.purchase_stock_source('purchase_moved', r.id, NEW.id, v_move));
     END LOOP;
 
     RETURN NEW;
@@ -10014,6 +10064,30 @@ $$;
 
 
 ALTER FUNCTION public.purchase_invoice_file_missing(p_purchase_invoice_id uuid) OWNER TO postgres;
+
+--
+-- Name: purchase_stock_source(text, uuid, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.purchase_stock_source(p_kind text, p_item_id uuid, p_invoice_id uuid, p_detail jsonb DEFAULT '{}'::jsonb) RETURNS jsonb
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT jsonb_build_object(
+               'kind',      p_kind,
+               'source_id', p_item_id,
+               'parent_id', p_invoice_id,
+               'reference', 'PI-' || pi.purchase_number,
+               'detail',    jsonb_strip_nulls(jsonb_build_object(
+                                'invoice_number', pi.invoice_number,
+                                'invoice_date',   pi.invoice_date,
+                                'purchase_kind',  pi.kind)) || COALESCE(p_detail, '{}'::jsonb))
+    FROM   (SELECT 1) one
+    LEFT   JOIN public.purchase_invoices pi ON pi.id = p_invoice_id
+$$;
+
+
+ALTER FUNCTION public.purchase_stock_source(p_kind text, p_item_id uuid, p_invoice_id uuid, p_detail jsonb) OWNER TO postgres;
 
 --
 -- Name: raise_batch_work(uuid); Type: FUNCTION; Schema: public; Owner: postgres
@@ -12068,7 +12142,8 @@ BEGIN
     IF OLD.stock_draws <> '{}'::jsonb THEN
         FOR d IN SELECT key AS company, value::numeric AS quantity FROM jsonb_each_text(OLD.stock_draws)
         LOOP
-            PERFORM public.apply_part_stock_delta(OLD.part_id, v_location_id, d.company, d.quantity);
+            PERFORM public.apply_part_stock_delta(OLD.part_id, v_location_id, d.company, d.quantity,
+                public.spare_stock_source('spare_returned', OLD.id, OLD.issue_id));
         END LOOP;
         RETURN OLD;
     END IF;
@@ -12079,7 +12154,8 @@ BEGIN
         RETURN OLD;
     END IF;
 
-    PERFORM public.apply_part_stock_delta(OLD.part_id, v_location_id, 'nvs_travels', OLD.quantity_used);
+    PERFORM public.apply_part_stock_delta(OLD.part_id, v_location_id, 'nvs_travels', OLD.quantity_used,
+        public.spare_stock_source('spare_returned', OLD.id, OLD.issue_id));
     RETURN OLD;
 END;
 $$;
@@ -12413,7 +12489,9 @@ BEGIN
         RETURN OLD;
     END IF;
 
-    PERFORM public.apply_part_stock_delta(OLD.part_id, v_location_id, v_company, -OLD.quantity);
+    PERFORM public.apply_part_stock_delta(OLD.part_id, v_location_id, v_company, -OLD.quantity,
+        public.purchase_stock_source('purchase_removed', OLD.id, OLD.invoice_id,
+            jsonb_build_object('old_quantity', OLD.quantity)));
     RETURN OLD;
 END;
 $$;
@@ -14483,6 +14561,30 @@ COMMENT ON FUNCTION public.spare_draw_quote(p_issue_part_id uuid, p_from text) I
 
 
 --
+-- Name: spare_stock_source(text, uuid, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.spare_stock_source(p_kind text, p_issue_part_id uuid, p_issue_id uuid, p_detail jsonb DEFAULT '{}'::jsonb) RETURNS jsonb
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT jsonb_build_object(
+               'kind',      p_kind,
+               'source_id', p_issue_part_id,
+               'parent_id', jc.id,
+               'reference', 'JC-' || jc.job_card_number,
+               'detail',    jsonb_strip_nulls(jsonb_build_object(
+                                'vehicle_number', jc.vehicle_number,
+                                'issue_id',       p_issue_id)) || COALESCE(p_detail, '{}'::jsonb))
+    FROM   (SELECT 1) one
+    LEFT   JOIN public.issues    i  ON i.id  = p_issue_id
+    LEFT   JOIN public.job_cards jc ON jc.id = i.job_card_id
+$$;
+
+
+ALTER FUNCTION public.spare_stock_source(p_kind text, p_issue_part_id uuid, p_issue_id uuid, p_detail jsonb) OWNER TO postgres;
+
+--
 -- Name: spare_transfer(public.issue_parts); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -15201,6 +15303,34 @@ $$;
 
 
 ALTER FUNCTION public.stock_cost_on_purchase_line_change() OWNER TO postgres;
+
+--
+-- Name: stock_movement_gaps(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.stock_movement_gaps() RETURNS TABLE(part_id uuid, location_id uuid, company text, stock numeric, recorded numeric)
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT coalesce(ps.part_id, m.part_id), coalesce(ps.location_id, m.location_id), coalesce(ps.company, m.company),
+           coalesce(ps.quantity, 0), coalesce(m.total, 0)
+    FROM   public.part_stock ps
+    FULL   JOIN (SELECT sm.part_id, sm.location_id, sm.company, sum(sm.quantity) AS total
+                 FROM   public.stock_movements sm
+                 GROUP  BY 1, 2, 3) m
+           ON m.part_id = ps.part_id AND m.location_id = ps.location_id AND m.company = ps.company
+    WHERE  coalesce(ps.quantity, 0) <> coalesce(m.total, 0)
+$$;
+
+
+ALTER FUNCTION public.stock_movement_gaps() OWNER TO postgres;
+
+--
+-- Name: FUNCTION stock_movement_gaps(); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.stock_movement_gaps() IS 'MAIN-247: every part / workshop / company whose stock_movements do not add up to part_stock. Must return no rows.';
+
 
 --
 -- Name: submit_invoice_on_insert(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -16100,6 +16230,9 @@ DECLARE
     v_role        text;
     r             RECORD;
     v_count       integer := 0;
+    v_item_id     uuid;
+    v_from_name   text;
+    v_to_name     text;
 BEGIN
     SELECT role INTO v_role FROM public.users WHERE id = auth.uid();
     IF v_role IS NULL OR v_role NOT IN ('maintenance_exec', 'super_admin') THEN
@@ -16118,6 +16251,9 @@ BEGIN
         RAISE EXCEPTION 'The destination workshop is not an active location.';
     END IF;
 
+    SELECT name INTO v_from_name FROM public.workshop_locations WHERE id = p_from;
+    SELECT name INTO v_to_name   FROM public.workshop_locations WHERE id = p_to;
+
     INSERT INTO public.stock_transfers (from_location_id, to_location_id, notes, transferred_by)
     VALUES (p_from, p_to, NULLIF(btrim(COALESCE(p_notes, '')), ''), auth.uid())
     RETURNING id INTO v_transfer_id;
@@ -16135,11 +16271,17 @@ BEGIN
             RAISE EXCEPTION 'Say whose stock is moving: NVS Travels or NVS Travel Solutions Pvt Ltd.';
         END IF;
 
-        PERFORM public.apply_part_stock_delta(r.part_id, p_from, r.company, -r.quantity);
-        PERFORM public.apply_part_stock_delta(r.part_id, p_to,   r.company,  r.quantity);
-
+        -- The line first, so each stock record can name it (MAIN-247).
         INSERT INTO public.stock_transfer_items (transfer_id, part_id, quantity, company)
-        VALUES (v_transfer_id, r.part_id, r.quantity, r.company);
+        VALUES (v_transfer_id, r.part_id, r.quantity, r.company)
+        RETURNING id INTO v_item_id;
+
+        PERFORM public.apply_part_stock_delta(r.part_id, p_from, r.company, -r.quantity,
+            jsonb_build_object('kind', 'transfer_out', 'source_id', v_item_id, 'parent_id', v_transfer_id,
+                               'reference', v_to_name, 'detail', jsonb_build_object('to_location_id', p_to)));
+        PERFORM public.apply_part_stock_delta(r.part_id, p_to,   r.company,  r.quantity,
+            jsonb_build_object('kind', 'transfer_in', 'source_id', v_item_id, 'parent_id', v_transfer_id,
+                               'reference', v_from_name, 'detail', jsonb_build_object('from_location_id', p_from)));
 
         v_count := v_count + 1;
     END LOOP;
@@ -21736,6 +21878,40 @@ COMMENT ON TABLE public.stock_cost_draws IS 'MAIN-158: first-in-first-out alloca
 
 
 --
+-- Name: stock_movements; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.stock_movements (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    part_id uuid NOT NULL,
+    location_id uuid NOT NULL,
+    company text NOT NULL,
+    quantity numeric(10,2) NOT NULL,
+    stock_after numeric(10,2) NOT NULL,
+    kind text NOT NULL,
+    source_id uuid,
+    parent_id uuid,
+    reference text,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    performed_by uuid,
+    performed_by_name text DEFAULT ''::text NOT NULL,
+    recorded_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT stock_movements_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
+    CONSTRAINT stock_movements_kind_check CHECK ((kind = ANY (ARRAY['opening'::text, 'purchase_added'::text, 'purchase_changed'::text, 'purchase_removed'::text, 'purchase_moved'::text, 'spare_drawn'::text, 'spare_returned'::text, 'transfer_out'::text, 'transfer_in'::text, 'audit_difference'::text]))),
+    CONSTRAINT stock_movements_quantity_check CHECK ((quantity <> (0)::numeric))
+);
+
+
+ALTER TABLE public.stock_movements OWNER TO postgres;
+
+--
+-- Name: TABLE stock_movements; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.stock_movements IS 'MAIN-247: one row per change to part_stock, written only by apply_part_stock_delta, plus one opening row per stock line when this began. For every part, workshop and company, the rows add up to part_stock (stock_movement_gaps()). source_id is the row that caused it (purchase_invoice_items / issue_parts / stock_transfer_items / stock_audit_items), parent_id its invoice / job card / transfer / audit; neither is a foreign key, and reference snapshots the readable number, so a record survives its source being deleted.';
+
+
+--
 -- Name: stock_transfer_items; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -23479,6 +23655,14 @@ ALTER TABLE ONLY public.stock_cost_draws
 
 
 --
+-- Name: stock_movements stock_movements_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stock_movements
+    ADD CONSTRAINT stock_movements_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: stock_transfer_items stock_transfer_items_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -24976,6 +25160,27 @@ CREATE INDEX stock_cost_draws_issue_part_idx ON public.stock_cost_draws USING bt
 --
 
 CREATE INDEX stock_cost_draws_part_idx ON public.stock_cost_draws USING btree (part_id, company);
+
+
+--
+-- Name: stock_movements_location_time_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX stock_movements_location_time_idx ON public.stock_movements USING btree (location_id, recorded_at);
+
+
+--
+-- Name: stock_movements_source_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX stock_movements_source_idx ON public.stock_movements USING btree (source_id);
+
+
+--
+-- Name: stock_movements_stock_line_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX stock_movements_stock_line_idx ON public.stock_movements USING btree (part_id, location_id, company);
 
 
 --
@@ -27588,6 +27793,13 @@ CREATE POLICY "Exec and finance view stock cost draws" ON public.stock_cost_draw
 
 
 --
+-- Name: stock_movements Exec and finance view stock movements; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY "Exec and finance view stock movements" ON public.stock_movements FOR SELECT TO authenticated USING ((public.is_maintenance_exec() OR public.is_finance()));
+
+
+--
 -- Name: stock_audit_item_reasons Exec and finance view stock_audit_item_reasons; Type: POLICY; Schema: public; Owner: postgres
 --
 
@@ -28516,6 +28728,12 @@ ALTER TABLE public.stock_audits ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE public.stock_cost_draws ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: stock_movements; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: stock_transfer_items; Type: ROW SECURITY; Schema: public; Owner: postgres
@@ -29568,11 +29786,11 @@ GRANT ALL ON FUNCTION public.analytics_ticket_rows(p_filters jsonb) TO service_r
 
 
 --
--- Name: FUNCTION apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric); Type: ACL; Schema: public; Owner: postgres
+-- Name: FUNCTION apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric, p_source jsonb); Type: ACL; Schema: public; Owner: postgres
 --
 
-REVOKE ALL ON FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric) FROM PUBLIC;
-GRANT ALL ON FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric) TO service_role;
+REVOKE ALL ON FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric, p_source jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.apply_part_stock_delta(p_part_id uuid, p_location_id uuid, p_company text, p_delta numeric, p_source jsonb) TO service_role;
 
 
 --
@@ -31180,6 +31398,14 @@ GRANT ALL ON FUNCTION public.purchase_invoice_file_missing(p_purchase_invoice_id
 
 
 --
+-- Name: FUNCTION purchase_stock_source(p_kind text, p_item_id uuid, p_invoice_id uuid, p_detail jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.purchase_stock_source(p_kind text, p_item_id uuid, p_invoice_id uuid, p_detail jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.purchase_stock_source(p_kind text, p_item_id uuid, p_invoice_id uuid, p_detail jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION raise_batch_work(p_batch_id uuid); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -31721,6 +31947,14 @@ GRANT ALL ON FUNCTION public.spare_draw_quote(p_issue_part_id uuid, p_from text)
 
 
 --
+-- Name: FUNCTION spare_stock_source(p_kind text, p_issue_part_id uuid, p_issue_id uuid, p_detail jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.spare_stock_source(p_kind text, p_issue_part_id uuid, p_issue_id uuid, p_detail jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.spare_stock_source(p_kind text, p_issue_part_id uuid, p_issue_id uuid, p_detail jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION spare_transfer(ip public.issue_parts); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -31864,6 +32098,14 @@ GRANT ALL ON FUNCTION public.stock_cost_on_purchase_header_change() TO service_r
 GRANT ALL ON FUNCTION public.stock_cost_on_purchase_line_change() TO anon;
 GRANT ALL ON FUNCTION public.stock_cost_on_purchase_line_change() TO authenticated;
 GRANT ALL ON FUNCTION public.stock_cost_on_purchase_line_change() TO service_role;
+
+
+--
+-- Name: FUNCTION stock_movement_gaps(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.stock_movement_gaps() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.stock_movement_gaps() TO service_role;
 
 
 --
@@ -32984,6 +33226,15 @@ GRANT ALL ON SEQUENCE public.stock_audits_audit_number_seq TO service_role;
 GRANT ALL ON TABLE public.stock_cost_draws TO anon;
 GRANT ALL ON TABLE public.stock_cost_draws TO authenticated;
 GRANT ALL ON TABLE public.stock_cost_draws TO service_role;
+
+
+--
+-- Name: TABLE stock_movements; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT SELECT,REFERENCES,TRIGGER,MAINTAIN ON TABLE public.stock_movements TO anon;
+GRANT SELECT,REFERENCES,TRIGGER,MAINTAIN ON TABLE public.stock_movements TO authenticated;
+GRANT ALL ON TABLE public.stock_movements TO service_role;
 
 
 --

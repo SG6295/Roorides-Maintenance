@@ -2810,6 +2810,58 @@ export type Database = {
           },
         ]
       }
+      stock_movements: {
+        Row: {
+          company: string
+          detail: NonNullable<Json>
+          id: string
+          kind: string
+          location_id: string
+          parent_id: string | null
+          part_id: string
+          performed_by: string | null
+          performed_by_name: string
+          quantity: number
+          recorded_at: string
+          reference: string | null
+          source_id: string | null
+          stock_after: number
+        }
+        ComputedFields: never
+        Insert: {
+          company: string
+          detail?: NonNullable<Json>
+          id?: string
+          kind: string
+          location_id: string
+          parent_id?: string | null
+          part_id: string
+          performed_by?: string | null
+          performed_by_name?: string
+          quantity: number
+          recorded_at?: string
+          reference?: string | null
+          source_id?: string | null
+          stock_after: number
+        }
+        Update: {
+          company?: string
+          detail?: NonNullable<Json>
+          id?: string
+          kind?: string
+          location_id?: string
+          parent_id?: string | null
+          part_id?: string
+          performed_by?: string | null
+          performed_by_name?: string
+          quantity?: number
+          recorded_at?: string
+          reference?: string | null
+          source_id?: string | null
+          stock_after?: number
+        }
+        Relationships: []
+      }
       stock_transfer_items: {
         Row: {
           company: string
@@ -4096,6 +4148,7 @@ export type Database = {
           p_delta: number
           p_location_id: string
           p_part_id: string
+          p_source: Json
         }
         Returns: undefined
       }
@@ -4776,6 +4829,15 @@ export type Database = {
         Args: { p_purchase_invoice_id: string }
         Returns: boolean
       }
+      purchase_stock_source: {
+        Args: {
+          p_detail?: Json
+          p_invoice_id: string
+          p_item_id: string
+          p_kind: string
+        }
+        Returns: Json
+      }
       raise_batch_work: { Args: { p_batch_id: string }; Returns: undefined }
       rebuild_part_cost: {
         Args: { p_company: string; p_part_id: string }
@@ -5008,6 +5070,15 @@ export type Database = {
         Args: { p_from: string; p_issue_part_id: string }
         Returns: Json
       }
+      spare_stock_source: {
+        Args: {
+          p_detail?: Json
+          p_issue_id: string
+          p_issue_part_id: string
+          p_kind: string
+        }
+        Returns: Json
+      }
       spare_transfer: {
         Args: {
           ip: Omit<
@@ -5048,6 +5119,16 @@ export type Database = {
         }[]
       }
       stock_company_label: { Args: { p_company: string }; Returns: string }
+      stock_movement_gaps: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          company: string
+          location_id: string
+          part_id: string
+          recorded: number
+          stock: number
+        }[]
+      }
       submit_outsource_invoice_to_finance: {
         Args: { p_invoice_id: string }
         Returns: undefined
