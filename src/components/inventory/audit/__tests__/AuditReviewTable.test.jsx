@@ -8,6 +8,14 @@ import userEvent from '@testing-library/user-event'
 
 const saveReasons = vi.fn().mockResolvedValue(null)
 const cancelAudit = vi.fn().mockResolvedValue(null)
+const completeAudit = vi.fn().mockResolvedValue(null)
+let lateData = { checkedAt: '2026-12-22T11:10:00Z', entries: [] }
+let freshLate = null
+const refetchLate = vi.fn()
+
+vi.mock('@tanstack/react-query', () => ({
+    useQueryClient: () => ({ setQueryData: vi.fn() }),
+}))
 
 vi.mock('../../../../hooks/useStockAudits', () => ({
     AUDIT_REASONS: [
@@ -17,11 +25,15 @@ vi.mock('../../../../hooks/useStockAudits', () => ({
         { value: 'found', label: 'Found / excess' },
         { value: 'other', label: 'Other' },
     ],
-    useStockAuditMovements: () => ({ data: {} }),
+    useAuditLateEntries: () => ({ data: lateData, isLoading: false, isFetching: false, error: null, refetch: refetchLate }),
+    fetchAuditLateEntries: async () => freshLate ?? lateData,
     useSetStockAuditReasons: () => ({ mutateAsync: saveReasons, isPending: false }),
-    useCompleteStockAudit: () => ({ mutateAsync: vi.fn(), isPending: false }),
+    useCompleteStockAudit: () => ({ mutateAsync: completeAudit, isPending: false }),
     useCancelStockAudit: () => ({ mutateAsync: cancelAudit, isPending: false }),
 }))
+
+// The late entries popup (MAIN-248) has its own data; here only whether it opens matters.
+vi.mock('../LateEntriesModal', () => ({ default: () => <div>Late entries popup</div> }))
 
 // The corrected-sheet popup (MAIN-133) reaches the database; here only whether it opens matters.
 vi.mock('../UploadCountSheetModal', () => ({
@@ -194,5 +206,71 @@ describe('AuditReviewTable corrected sheet (MAIN-133)', () => {
     it('has no corrected sheet button without the header (the exec view has none)', () => {
         renderTable([item()])
         expect(screen.queryByRole('button', { name: /Upload a corrected sheet/ })).not.toBeInTheDocument()
+    })
+})
+
+describe('AuditReviewTable late entries (MAIN-248)', () => {
+    const spare = {
+        source_id: 's1', part_id: 'part-1', company: 'nvs_travels', family: 'spare', kinds: ['spare_drawn'],
+        reference: 'JC-3362', part_code: 17, part_name: 'Alternator', quantity_now: -2, taken: true, quantity_taken: -2,
+    }
+    const bill = {
+        source_id: 's2', part_id: 'part-1', company: 'nvs_travels', family: 'purchase', kinds: ['purchase_added'],
+        reference: 'PI-285', part_code: 17, part_name: 'Alternator', quantity_now: 3, taken: true, quantity_taken: 2, changed: true,
+    }
+    beforeEach(() => {
+        lateData = { checkedAt: '2026-12-22T11:10:00Z', entries: [] }
+        freshLate = null
+        completeAudit.mockClear()
+    })
+
+    it('shows Expected = the sheet + entries taken in, and Late entries in place of During audit', () => {
+        lateData = { checkedAt: '2026-12-22T11:10:00Z', entries: [spare, bill] }
+        renderTable([item({ late_qty: -2, variance: -8 })])
+        expect(screen.getByRole('columnheader', { name: 'Expected' })).toBeInTheDocument()
+        expect(screen.getByRole('columnheader', { name: 'Late entries' })).toBeInTheDocument()
+        expect(screen.queryByRole('columnheader', { name: 'On sheet' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('columnheader', { name: 'During audit' })).not.toBeInTheDocument()
+        expect(screen.getByText('18')).toBeInTheDocument()
+        expect(screen.getByText('20 on sheet − 2')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: '−2 taken in · JC-3362' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'PI-285 changed since taken in (was +2, now +3)' })).toBeInTheDocument()
+        expect(screen.getByText(/2 recorded since the audit started/)).toBeInTheDocument()
+        expect(screen.getByText(/1 changed since taken in — update expected qty again before completing/)).toBeInTheDocument()
+    })
+
+    it('opens the popup from Review late entries and from a chip', async () => {
+        const user = userEvent.setup()
+        lateData = { checkedAt: '2026-12-22T11:10:00Z', entries: [spare] }
+        renderTable([item({ late_qty: -2, variance: -8 })])
+        await user.click(screen.getByRole('button', { name: 'Review late entries…' }))
+        expect(screen.getByText('Late entries popup')).toBeInTheDocument()
+    })
+
+    it('asks about entries recorded since the last check before completing', async () => {
+        const user = userEvent.setup()
+        freshLate = { checkedAt: '2026-12-22T11:30:00Z', entries: [{ ...spare, taken: false, quantity_taken: null }] }
+        renderTable([item({ reason_lines: [savedLine(10, 'missing')] })])
+        await user.click(completeButton())
+        expect(await screen.findByText("1 late entry you haven't reviewed")).toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: 'Review late entries' }))
+        expect(screen.getByText('Late entries popup')).toBeInTheDocument()
+        expect(completeAudit).not.toHaveBeenCalled()
+    })
+
+    it('completes anyway when finance says so', async () => {
+        const user = userEvent.setup()
+        freshLate = { checkedAt: '2026-12-22T11:30:00Z', entries: [{ ...spare, taken: false, quantity_taken: null }] }
+        renderTable([item({ reason_lines: [savedLine(10, 'missing')] })])
+        await user.click(completeButton())
+        await user.click(await screen.findByRole('button', { name: 'Complete anyway' }))
+        expect(completeAudit).toHaveBeenCalledWith({ auditId: 'audit-1' })
+    })
+
+    it('asks only "Complete audit?" when nothing new was recorded', async () => {
+        const user = userEvent.setup()
+        renderTable([item({ reason_lines: [savedLine(10, 'missing')] })])
+        await user.click(completeButton())
+        expect(await screen.findByText('Complete audit?')).toBeInTheDocument()
     })
 })

@@ -1,6 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
-import { auditLineKey } from '../utils/auditSheet'
 
 /**
  * Physical stock counts (MAIN-30).
@@ -158,6 +157,7 @@ export function useStockAuditItems(auditId) {
             return (data || []).map(row => ({
                 ...row,
                 system_qty: Number(row.system_qty ?? 0),
+                late_qty: Number(row.late_qty ?? 0),
                 counted_qty: row.counted_qty === null ? null : Number(row.counted_qty),
                 variance: row.variance === null ? null : Number(row.variance),
                 found_unit_cost: row.found_unit_cost === null ? null : Number(row.found_unit_cost),
@@ -167,27 +167,52 @@ export function useStockAuditItems(auditId) {
 }
 
 /**
- * What legitimately moved at this workshop since the count sheet was generated, grouped
- * by part and company (auditLineKey) — each company's line is explained by its own
- * stock's movements (MAIN-157). Without this a final figure that differs from the counted figure reads as a
- * bug rather than as a job card doing its job.
+ * Late entries (MAIN-248): every stock change at the workshop recorded after the audit
+ * started, with its figure now and whether it is taken in. Read when the screen opens, when
+ * the popup opens and on "Check for new entries" — never by itself, so a row can't appear
+ * between two ticks (decision 13).
  */
-export function useStockAuditMovements(auditId) {
+export async function fetchAuditLateEntries(auditId) {
+    const { data, error } = await supabase.rpc('get_audit_late_entries', { p_audit_id: auditId })
+    if (error) throw new Error(auditError(error))
+    const n = v => (v === null || v === undefined ? v : Number(v))
+    return {
+        checkedAt: data?.checked_at ?? null,
+        entries: (data?.entries ?? []).map(e => ({
+            ...e,
+            quantity_now: n(e.quantity_now),
+            quantity_taken: n(e.quantity_taken),
+        })),
+    }
+}
+
+export function useAuditLateEntries(auditId) {
     return useQuery({
-        queryKey: ['stock_audit_movements', auditId],
+        queryKey: ['stock_audit_late_entries', auditId],
+        enabled: !!auditId,
+        staleTime: Infinity,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+        queryFn: () => fetchAuditLateEntries(auditId),
+    })
+}
+
+/** A completed (or open) audit's record of late entries taken in and out, oldest first. */
+export function useAuditLateRecord(auditId) {
+    return useQuery({
+        queryKey: ['stock_audit_late_record', auditId],
         enabled: !!auditId,
         queryFn: async () => {
-            const { data, error } = await supabase.rpc('stock_audit_movements', {
-                p_audit_id: auditId,
-            })
+            const cols = 'id, part_id, company, quantity, entry, taken_out_reason'
+            const { data, error } = await supabase
+                .from('stock_audit_late_updates')
+                .select(`id, note, performed_by_name, created_at,
+                    taken_in:stock_audit_late_entries!taken_in_update_id(${cols}),
+                    taken_out:stock_audit_late_entries!taken_out_update_id(${cols})`)
+                .eq('audit_id', auditId)
+                .order('created_at')
             if (error) throw error
-
-            return (data || []).reduce((acc, row) => {
-                const key = auditLineKey(row.part_id, row.company)
-                const list = acc[key] || (acc[key] = [])
-                list.push({ ...row, quantity: Number(row.quantity ?? 0) })
-                return acc
-            }, {})
+            return data || []
         },
     })
 }
@@ -201,7 +226,8 @@ export function useStockAuditMovements(auditId) {
 function invalidateAudit(queryClient) {
     queryClient.invalidateQueries({ queryKey: ['stock_audits'] })
     queryClient.invalidateQueries({ queryKey: ['stock_audit_items'] })
-    queryClient.invalidateQueries({ queryKey: ['stock_audit_movements'] })
+    queryClient.invalidateQueries({ queryKey: ['stock_audit_late_entries'] })
+    queryClient.invalidateQueries({ queryKey: ['stock_audit_late_record'] })
     queryClient.invalidateQueries({ queryKey: ['part_stock'] })
     queryClient.invalidateQueries({ queryKey: ['parts'] })
     queryClient.invalidateQueries({ queryKey: ['consumption_list'] })
@@ -255,6 +281,29 @@ export function useCompleteStockAudit() {
     return useMutation({
         mutationFn: ({ auditId }) =>
             callAuditRpc('complete_stock_audit', { p_audit_id: auditId }),
+        onSuccess: () => invalidateAudit(queryClient),
+    })
+}
+
+/**
+ * Update expected qty (MAIN-248): take entries in at their figure now, take entries out.
+ * A refusal keeps its HINT so the popup can word it.
+ */
+export function useUpdateAuditLateEntries() {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async ({ auditId, takeIn, takeOut, note }) => {
+            const { data, error } = await supabase.rpc('update_audit_late_entries', {
+                p_audit_id: auditId,
+                p_change: { take_in: takeIn, take_out: takeOut, note: note || null },
+            })
+            if (error) {
+                const e = new Error(auditError(error))
+                e.hint = error.hint
+                throw e
+            }
+            return data
+        },
         onSuccess: () => invalidateAudit(queryClient),
     })
 }

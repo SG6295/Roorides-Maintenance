@@ -1,17 +1,18 @@
 import { Fragment, useState, useMemo } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { formatDate } from '../../../utils/datetime'
 import {
     ArrowUpTrayIcon,
+    ArrowPathIcon,
     ExclamationTriangleIcon,
-    ChevronDownIcon,
-    ChevronUpIcon,
     PlusIcon,
     TrashIcon,
 } from '@heroicons/react/24/outline'
 import CustomSelect from '../../shared/CustomSelect'
 import {
     AUDIT_REASONS,
-    useStockAuditMovements,
+    fetchAuditLateEntries,
+    useAuditLateEntries,
     useSetStockAuditReasons,
     useCompleteStockAudit,
 } from '../../../hooks/useStockAudits'
@@ -38,16 +39,21 @@ import { companyShortLabel } from '../../../constants/vehicleCompanies'
 import { PartName } from '../../shared/CodeName'
 import CancelAuditButton from './CancelAuditButton'
 import UploadCountSheetModal from './UploadCountSheetModal'
+import LateEntriesModal from './LateEntriesModal'
+import {
+    entriesByLine,
+    expectedNote,
+    expectedOf,
+    lastCheckedText,
+    lineChips,
+    summaryText,
+    unreviewed,
+    unreviewedMessage,
+    unreviewedTitle,
+} from '../../../utils/auditLateEntries'
 
 // One line of the audit is one part's stock for one company (MAIN-157).
 const lineKey = item => auditLineKey(item.part_id, item.company)
-
-const SOURCE_LABELS = {
-    consumption: 'Used on job card',
-    purchase: 'Purchase inwarded',
-    transfer_in: 'Transferred in from',
-    transfer_out: 'Transferred out to',
-}
 
 // A shortfall and a surplus are not explained by the same words.
 function reasonsFor(variance) {
@@ -68,19 +74,22 @@ function signed(n) {
 /**
  * The mismatches an uploaded count produced, and what to do about them.
  *
- * The "moved during audit" column is the point of this screen. A part whose final figure
- * will not equal the counted figure is not a bug — a job card consumed some while the
- * count was underway — but it looks exactly like one unless the movement is shown next
- * to it.
+ * Expected = the sheet's figure + the late entries finance took in (MAIN-248): job cards and
+ * bills recorded after the audit started that happened before the count. Each line's
+ * "Late entries" chips say which were taken in, which weren't, and which changed since.
  */
 export default function AuditReviewTable({ audit, items, parts = [], header = null }) {
     const confirm = useConfirm()
-    const { data: movements = {} } = useStockAuditMovements(audit.id)
+    const queryClient = useQueryClient()
+    const late = useAuditLateEntries(audit.id)
+    const lateEntries = useMemo(() => late.data?.entries ?? [], [late.data])
+    const lateByLine = useMemo(() => entriesByLine(lateEntries), [lateEntries])
+    const [lateOpen, setLateOpen] = useState(false)
+    const [lateFocus, setLateFocus] = useState(null)
     const saveReasons = useSetStockAuditReasons()
     const completeAudit = useCompleteStockAudit()
 
     const [showAll, setShowAll] = useState(false)
-    const [expanded, setExpanded] = useState(null)
     const [edits, setEdits] = useState({})
     // Cost per unit of stock found (MAIN-245), as typed; a line not typed into shows initialCost.
     const [costs, setCosts] = useState({})
@@ -88,7 +97,8 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
     const [replacing, setReplacing] = useState(false)
 
     const mismatches = useMemo(() => items.filter(i => i.variance !== 0), [items])
-    const rows = showAll ? items : mismatches
+    // Lines with late entries stay in view even once they match, so what was taken in shows.
+    const rows = showAll ? items : items.filter(i => i.variance !== 0 || lateByLine.has(lineKey(i)))
 
     // What the row shows: local edits if there are any, otherwise what is saved.
     const linesFor = item => edits[lineKey(item)] ?? initialAuditLines(item)
@@ -186,8 +196,46 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
         }
     }
 
+    function openLate(focus = null) {
+        setLateFocus(focus)
+        setLateOpen(true)
+        late.refetch()
+    }
+
     async function handleComplete() {
         setError(null)
+        // Decision 7: entries recorded since the last check are asked about first.
+        let fresh
+        try {
+            fresh = await fetchAuditLateEntries(audit.id)
+        } catch (err) {
+            setError(err.message)
+            return
+        }
+        const unseen = unreviewed(lateEntries, fresh.entries)
+        const checkedBefore = late.data?.checkedAt
+        queryClient.setQueryData(['stock_audit_late_entries', audit.id], fresh)
+        if (unseen.length > 0) {
+            const anyway = await confirm({
+                title: unreviewedTitle(unseen.length),
+                message: unreviewedMessage(unseen, checkedBefore),
+                confirmLabel: 'Complete anyway',
+                cancelLabel: 'Review late entries',
+                tone: 'primary',
+            })
+            if (!anyway) {
+                setLateFocus(null)
+                setLateOpen(true)
+                return
+            }
+            try {
+                await persistReasons()
+                await completeAudit.mutateAsync({ auditId: audit.id })
+            } catch (err) {
+                setError(err.message)
+            }
+            return
+        }
         if (!(await confirm({
             title: 'Complete audit?',
             message: 'Completing this audit corrects stock at this workshop and cannot be undone.',
@@ -220,6 +268,17 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                     </button>
                 </div>
             )}
+
+
+            <LateEntriesBox
+                entries={lateEntries}
+                checkedAt={late.data?.checkedAt}
+                loading={late.isLoading}
+                checking={late.isFetching}
+                error={late.error}
+                onReview={() => openLate(null)}
+                onCheck={() => late.refetch()}
+            />
 
             <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-3 text-sm">
@@ -263,19 +322,17 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                                 <tr>
                                     <th className="px-4 py-3 text-left">Part</th>
                                     <th className="px-4 py-3 text-left">Belongs to</th>
-                                    <th className="px-4 py-3 text-right">On sheet</th>
+                                    <th className="px-4 py-3 text-right">Expected</th>
                                     <th className="px-4 py-3 text-right">Counted</th>
                                     <th className="px-4 py-3 text-right">Difference</th>
-                                    <th className="px-4 py-3 text-left">During audit</th>
+                                    <th className="px-4 py-3 text-left">Late entries</th>
                                     <th colSpan={2} className="px-4 py-3 text-left min-w-[28rem]">Qty, reason and comment</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-50">
                                 {rows.map(item => {
                                     const key = lineKey(item)
-                                    const moved = movements[key] || []
-                                    const netMoved = moved.reduce((s, m) => s + m.quantity, 0)
-                                    const isOpen = expanded === key
+                                    const chips = lineChips(lateByLine.get(key) ?? [])
                                     const lines = linesFor(item)
                                     const left = unallocatedQty(item.variance, lines)
 
@@ -297,10 +354,18 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                                                         {item.was_found_row && (
                                                             <span className="ml-1 text-blue-600">found on shelf</span>
                                                         )}
+                                                        {item.added_from_late_entry && (
+                                                            <span className="ml-1 text-blue-600">added from late entry</span>
+                                                        )}
                                                     </div>
                                                 </td>
                                                 <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{companyShortLabel(item.company)}</td>
-                                                <td className="px-4 py-3 text-right text-gray-500">{fmt(item.system_qty)}</td>
+                                                <td className="px-4 py-3 text-right text-gray-700">
+                                                    {fmt(expectedOf(item))}
+                                                    {expectedNote(item) && (
+                                                        <div className="text-xs text-gray-500 whitespace-nowrap">{expectedNote(item)}</div>
+                                                    )}
+                                                </td>
                                                 <td className="px-4 py-3 text-right text-gray-900">{fmt(item.counted_qty)}</td>
                                                 <td className={`px-4 py-3 text-right font-semibold ${
                                                     item.variance < 0 ? 'text-red-600'
@@ -309,17 +374,21 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                                                     {signed(item.variance)}
                                                 </td>
                                                 <td className="px-4 py-3">
-                                                    {moved.length === 0 ? (
+                                                    {chips.length === 0 ? (
                                                         <span className="text-xs text-gray-400">—</span>
                                                     ) : (
-                                                        <button
-                                                            onClick={() => setExpanded(isOpen ? null : key)}
-                                                            className="flex items-center gap-1 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-1 hover:bg-amber-100"
-                                                        >
-                                                            <ExclamationTriangleIcon className="w-3 h-3" />
-                                                            {signed(netMoved)} moved
-                                                            {isOpen ? <ChevronUpIcon className="w-3 h-3" /> : <ChevronDownIcon className="w-3 h-3" />}
-                                                        </button>
+                                                        <div className="flex flex-col items-start gap-1">
+                                                            {chips.map(c => (
+                                                                <button
+                                                                    key={c.key}
+                                                                    type="button"
+                                                                    onClick={() => openLate(key)}
+                                                                    className={`text-left text-xs rounded-full px-2 py-1 border ${CHIP_TONES[c.tone]}`}
+                                                                >
+                                                                    {c.text}
+                                                                </button>
+                                                            ))}
+                                                        </div>
                                                     )}
                                                 </td>
                                                 <td colSpan={2} className="px-4 py-3">
@@ -406,42 +475,6 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                                                 </td>
                                             </tr>
 
-                                            {isOpen && (
-                                                <tr className="bg-amber-50/40">
-                                                    <td colSpan={8} className="px-4 py-3">
-                                                        <p className="text-xs text-gray-600 mb-2">
-                                                            Moved at this workshop after the count sheet was generated. The audit
-                                                            applies its own difference of <strong>{signed(item.variance)}</strong> on
-                                                            top of this, so these stay as they are.
-                                                        </p>
-                                                        <table className="text-xs w-full max-w-2xl">
-                                                            <tbody className="divide-y divide-amber-100">
-                                                                {moved.map((m, i) => (
-                                                                    <tr key={i}>
-                                                                        <td className="py-1 pr-4 text-gray-500 whitespace-nowrap">
-                                                                            {m.occurred_at ? formatDate(m.occurred_at) : ''}
-                                                                        </td>
-                                                                        <td className="py-1 pr-4 text-gray-700">
-                                                                            {SOURCE_LABELS[m.source] || m.source}
-                                                                        </td>
-                                                                        <td className="py-1 pr-4 text-gray-900 font-medium">
-                                                                            {m.reference}
-                                                                            {m.vehicle_number && (
-                                                                                <span className="text-gray-500 font-normal"> · {m.vehicle_number}</span>
-                                                                            )}
-                                                                        </td>
-                                                                        <td className={`py-1 text-right font-medium ${
-                                                                            m.quantity < 0 ? 'text-red-600' : 'text-green-700'
-                                                                        }`}>
-                                                                            {signed(m.quantity)}
-                                                                        </td>
-                                                                    </tr>
-                                                                ))}
-                                                            </tbody>
-                                                        </table>
-                                                    </td>
-                                                </tr>
-                                            )}
                                         </Fragment>
                                     )
                                 })}
@@ -485,6 +518,17 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                 <p className="text-xs text-red-600 text-right -mt-2">{missingCostHint(needCost.length)}</p>
             )}
 
+            {lateOpen && (
+                <LateEntriesModal
+                    audit={audit}
+                    data={late.data}
+                    onCheck={() => late.refetch()}
+                    checking={late.isFetching}
+                    focusLine={lateFocus}
+                    onClose={() => setLateOpen(false)}
+                />
+            )}
+
             {replacing && (
                 <UploadCountSheetModal
                     audit={audit}
@@ -522,6 +566,48 @@ function FoundCost({ id, item, text, onChange }) {
                 <span className="text-xs text-gray-500">{costSourceText(item, text)}</span>
             </div>
             {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
+        </div>
+    )
+}
+
+const CHIP_TONES = {
+    taken: 'bg-green-50 text-green-800 border-green-200 hover:bg-green-100',
+    changed: 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100',
+    not_taken: 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100',
+}
+
+/** The review screen's late entries box (MAIN-248). Nothing in it updates by itself. */
+function LateEntriesBox({ entries, checkedAt, loading, checking, error, onReview, onCheck }) {
+    const s = summaryText(entries)
+    return (
+        <div className="bg-blue-50 border border-blue-200 rounded-lg px-4 py-3 flex items-center gap-3 flex-wrap text-sm">
+            <span className="text-gray-800">
+                <span className="font-semibold">Late entries:</span>{' '}
+                {loading ? 'reading…' : error ? <span className="text-red-600">{error.message}</span> : (
+                    <>
+                        {s.recorded} · <span className="font-semibold">{s.taken}</span>
+                        {s.changed && (
+                            <span className="text-orange-700"> · {s.changed} — update expected qty again before completing</span>
+                        )}
+                    </>
+                )}
+            </span>
+            <button
+                type="button"
+                onClick={onReview}
+                className="ml-auto px-3 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+            >
+                Review late entries…
+            </button>
+            <button
+                type="button"
+                onClick={onCheck}
+                disabled={checking}
+                className="flex items-center gap-2 px-3 py-2 text-sm border border-blue-300 text-blue-700 rounded-lg bg-white hover:bg-blue-50 disabled:opacity-50"
+            >
+                <ArrowPathIcon className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
+                Check for new entries · {checking ? 'checking…' : lastCheckedText(checkedAt)}
+            </button>
         </div>
     )
 }
