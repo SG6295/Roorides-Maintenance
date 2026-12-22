@@ -14448,30 +14448,39 @@ CREATE FUNCTION public.spare_draw_quote(p_issue_part_id uuid, p_from text) RETUR
     AS $$
     WITH d AS (
         SELECT d.quantity, d.amount,
-               coalesce(pii.gst_rate, o.gst_rate,
-                        CASE WHEN d.found_audit_item_id IS NOT NULL THEN public.part_latest_cost_gst_rate(d.part_id) END,
-                        0)::numeric AS rate
+               (d.found_audit_item_id IS NOT NULL) AS no_bill,
+               CASE WHEN d.found_audit_item_id IS NOT NULL THEN 0
+                    ELSE coalesce(pii.gst_rate, o.gst_rate, 0) END::numeric AS rate
         FROM   public.stock_cost_draws d
         LEFT JOIN public.purchase_invoice_items pii ON pii.id = d.purchase_item_id
         LEFT JOIN public.opening_stock_lots     o   ON o.id   = d.opening_lot_id
         WHERE  d.issue_part_id = p_issue_part_id AND d.company = p_from
     ), r AS (
-        SELECT rate, sum(amount) AS incl,
+        SELECT rate, no_bill, sum(amount) AS incl,
                round(sum(amount) * 100 / (100 + rate), 2) AS before
-        FROM   d WHERE amount IS NOT NULL GROUP BY rate
+        FROM   d WHERE amount IS NOT NULL GROUP BY rate, no_bill
     )
     SELECT jsonb_build_object(
         'quantity',      (SELECT coalesce(sum(quantity), 0) FROM d),
         'amount',        coalesce((SELECT sum(incl) FROM r), 0),
         'gst',           coalesce((SELECT sum(incl - before) FROM r), 0),
-        'gst_breakdown', coalesce((SELECT jsonb_agg(jsonb_build_object('rate', rate, 'before_gst', before,
-                                                                      'gst', incl - before, 'incl_gst', incl)
-                                                    ORDER BY rate) FROM r), '[]'::jsonb),
+        'gst_breakdown', coalesce((SELECT jsonb_agg(
+                                       jsonb_build_object('rate', rate, 'before_gst', before,
+                                                          'gst', incl - before, 'incl_gst', incl)
+                                       || CASE WHEN no_bill THEN jsonb_build_object('no_bill', true) ELSE '{}'::jsonb END
+                                       ORDER BY no_bill, rate) FROM r), '[]'::jsonb),
         'priced',        NOT EXISTS (SELECT 1 FROM d WHERE amount IS NULL))
 $$;
 
 
 ALTER FUNCTION public.spare_draw_quote(p_issue_part_id uuid, p_from text) OWNER TO postgres;
+
+--
+-- Name: FUNCTION spare_draw_quote(p_issue_part_id uuid, p_from text); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.spare_draw_quote(p_issue_part_id uuid, p_from text) IS 'MAIN-159: the amount, GST and GST breakdown of a spare''s draws on one company''s stock, at first-in-first-out cost incl. GST. MAIN-246: stock found in a stock audit has no bill, so its draws carry no GST and form their own breakdown row (no_bill: true).';
+
 
 --
 -- Name: spare_transfer(public.issue_parts); Type: FUNCTION; Schema: public; Owner: postgres
