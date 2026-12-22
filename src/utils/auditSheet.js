@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx'
 import { STOCK_COMPANIES, companyLabel } from '../constants/vehicleCompanies'
 import { formatPartCode, parsePartCode, partLabel } from './codeLabels'
+import { partNameKey } from './partName'
 
 /**
  * The stock-audit count sheet (MAIN-30).
@@ -21,6 +22,16 @@ import { formatPartCode, parsePartCode, partLabel } from './codeLabels'
  * is matched on the code when one is written — then part number, then name. A code that
  * points at a different part than the row's part_id, name or number is refused rather
  * than guessed at.
+ *
+ * Part catalogue (MAIN-133): the file carries a second, read-only tab listing every part
+ * with the same first columns, so a found row is filled by copying one across. The upload
+ * reads only the Count Sheet tab. A found row naming a part the catalogue doesn't have
+ * comes back with `_newPart` (name, part number, unit) so the upload can offer to add it.
+ *
+ * A corrected sheet (MAIN-133): while the audit is under review the count can be replaced.
+ * The lines found on the shelf in the earlier upload are then not printed lines — the new
+ * sheet may leave them out, and they are listed as dropped — and each line says what the
+ * replacement does to it.
  */
 
 export const SHEET_COLUMNS = [
@@ -37,6 +48,18 @@ export const SHEET_COLUMNS = [
 
 const COLUMN_WIDTHS = [38, 38, 10, 34, 18, 8, 28, 12, 12]
 
+export const COUNT_SHEET_NAME = 'Count Sheet'
+export const CATALOGUE_SHEET_NAME = 'Part catalogue'
+export const CATALOGUE_COLUMNS = ['part_code', 'part_name', 'part_number', 'unit']
+const CATALOGUE_WIDTHS = [10, 34, 18, 8]
+
+/** Every part, A→Z by name, as the Part catalogue tab lists it. */
+export function catalogueRows(parts) {
+    return [...parts]
+        .sort((a, b) => String(a.name).localeCompare(String(b.name), 'en', { sensitivity: 'base' }) || (a.part_code ?? 0) - (b.part_code ?? 0))
+        .map(p => [formatPartCode(p.part_code) ?? '', p.name, p.part_number || '', p.unit || ''])
+}
+
 /** The same line of an audit: one part, one company. */
 export const auditLineKey = (partId, company) => `${partId}|${company}`
 
@@ -51,7 +74,8 @@ export const FOUND_ROW_COUNT = 20
 
 // ─── Build ────────────────────────────────────────────────────────────────────
 
-export function buildCountSheet({ audit, items, locationName }) {
+/** The count sheet workbook: the Count Sheet tab, then the Part catalogue tab (MAIN-133). */
+export function countSheetWorkbook({ audit, items, parts = [] }) {
     const header = [...SHEET_COLUMNS]
 
     const printed = items.map(item => [
@@ -75,7 +99,16 @@ export function buildCountSheet({ audit, items, locationName }) {
     ws['!cols'] = COLUMN_WIDTHS.map(wch => ({ wch }))
 
     const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, ws, 'Count Sheet')
+    XLSX.utils.book_append_sheet(wb, ws, COUNT_SHEET_NAME)
+
+    const cat = XLSX.utils.aoa_to_sheet([CATALOGUE_COLUMNS, ...catalogueRows(parts)])
+    cat['!cols'] = CATALOGUE_WIDTHS.map(wch => ({ wch }))
+    XLSX.utils.book_append_sheet(wb, cat, CATALOGUE_SHEET_NAME)
+    return wb
+}
+
+export function buildCountSheet({ audit, items, parts = [], locationName }) {
+    const wb = countSheetWorkbook({ audit, items, parts })
 
     const ref = audit.audit_number ? `AUD-${audit.audit_number}_` : ''
     const slug = (locationName || 'workshop').toLowerCase().replace(/[^a-z0-9]+/g, '_')
@@ -85,15 +118,18 @@ export function buildCountSheet({ audit, items, locationName }) {
 
 // ─── Parse ────────────────────────────────────────────────────────────────────
 
+/** The Count Sheet tab's rows — by name, so moving the Part catalogue tab first is harmless. */
+export function countSheetRows(wb) {
+    const ws = wb.Sheets[COUNT_SHEET_NAME] ?? wb.Sheets[wb.SheetNames[0]]
+    return XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' })
+}
+
 export function parseCountSheet(file) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = e => {
             try {
-                const wb = XLSX.read(e.target.result, { type: 'array' })
-                const ws = wb.Sheets[wb.SheetNames[0]]
-                const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' })
-                resolve(rows)
+                resolve(countSheetRows(XLSX.read(e.target.result, { type: 'array' })))
             } catch {
                 reject(new Error('Could not read that file. Upload the .xlsx count sheet that was downloaded for this audit.'))
             }
@@ -135,21 +171,27 @@ function toNumber(v) {
  * @param {object} ctx.audit  the open audit
  * @param {Array}  ctx.items  its stock_audit_items
  * @param {Array}  ctx.parts  the parts catalogue, for resolving found rows
+ * @param {boolean} [ctx.replacing]  a corrected sheet for an audit under review
  */
-export function validateCountSheet(rows, { audit, items, parts }) {
+export function validateCountSheet(rows, { audit, items, parts, replacing = false }) {
     const records = rowsToRecords(rows)
     const fatal = []
 
     if (records.length === 0) {
-        return { records: [], counts: [], fatal: ['That sheet has no rows below the header.'], missing: [] }
+        return { records: [], counts: [], fatal: ['That sheet has no rows below the header.'], missing: [], dropped: [] }
     }
 
-    const itemsByKey = new Map(items.map(i => [auditLineKey(i.part_id, i.company), i]))
-    const printedPartIds = new Set(items.map(i => i.part_id))
+    // Lines found on the shelf in an earlier upload are not printed lines: a corrected
+    // sheet may leave them out.
+    const printedItems = items.filter(i => !i.was_found_row)
+    const earlierFound = new Map(items.filter(i => i.was_found_row).map(i => [auditLineKey(i.part_id, i.company), i]))
+    const itemsByKey = new Map(printedItems.map(i => [auditLineKey(i.part_id, i.company), i]))
+    const printedPartIds = new Set(printedItems.map(i => i.part_id))
     const byNumber = new Map(
         parts.filter(p => p.part_number).map(p => [str(p.part_number).toLowerCase(), p])
     )
-    const byName = new Map(parts.map(p => [str(p.name).toLowerCase(), p]))
+    // Capitals and extra spaces ignored, as the catalogue's own duplicate check does (MAIN-148).
+    const byName = new Map(parts.map(p => [partNameKey(p.name), p]))
     const byCode = new Map(parts.filter(p => p.part_code != null).map(p => [Number(p.part_code), p]))
     const partsById = new Map(parts.map(p => [p.id, p]))
     const label = p => partLabel(p.name, p.part_code)
@@ -196,12 +238,13 @@ export function validateCountSheet(rows, { audit, items, parts }) {
         // code when one is written (MAIN-196), else on part number, then name.
         let resolved = null
         let item = null
+        let newPart = null
         if (isPrinted) {
             item = company ? itemsByKey.get(auditLineKey(partId, company)) ?? null : null
             if (company && !item) {
                 errors.push(`This line was printed for another company — write ${companyLabel(company)} stock on a blank row instead`)
             }
-            const printedItem = items.find(i => i.part_id === partId)
+            const printedItem = printedItems.find(i => i.part_id === partId)
             resolved = { id: partId, name: printedItem.part_name_snapshot, part_code: printedItem.part?.part_code ?? partsById.get(partId)?.part_code }
             if (rawCode && code !== Number(resolved.part_code)) {
                 errors.push(`Code "${rawCode}" is not this row's part (${label(resolved)}) — leave the printed code as it is`)
@@ -211,13 +254,13 @@ export function validateCountSheet(rows, { audit, items, parts }) {
         } else {
             const byCodeMatch = code !== null ? byCode.get(code) ?? null : null
             const byNumberMatch = partNumber ? byNumber.get(partNumber.toLowerCase()) ?? null : null
-            const byNameMatch = partName ? byName.get(partName.toLowerCase()) ?? null : null
+            const byNameMatch = partName ? byName.get(partNameKey(partName)) ?? null : null
             const match = rawCode ? byCodeMatch : (byNumberMatch || byNameMatch)
             const other = rawCode && byCodeMatch
                 ? [byNumberMatch, byNameMatch].find(p => p && p.id !== byCodeMatch.id)
                 : null
             if (rawCode && !byCodeMatch) {
-                errors.push(`Code "${rawCode}" is not in the parts catalogue — check the code, or add the part under Parts Catalog first`)
+                errors.push(`Code “${rawCode}” is not in the parts catalogue — check the code against the sheet's Part catalogue tab`)
             } else if (other) {
                 errors.push(`Code ${formatPartCode(byCodeMatch.part_code)} is ${label(byCodeMatch)}, but the name or part number on this row is ${label(other)} — correct one of them`)
             } else if (match) {
@@ -227,9 +270,10 @@ export function validateCountSheet(rows, { audit, items, parts }) {
                     resolved = null
                 }
             } else {
-                errors.push(
-                    `"${partNumber || partName}" is not in the parts catalogue. Add it under Parts Catalog first, then upload again`
-                )
+                // Codes are given by the app, so only a row without one can become a new part.
+                newPart = { name: partName, part_number: partNumber, unit: str(rec.unit) }
+                const named = partName && partNumber ? `“${partName}” (${partNumber})` : `“${partName || partNumber}”`
+                errors.push(`${named} is not in the parts catalogue.`)
             }
         }
 
@@ -251,7 +295,9 @@ export function validateCountSheet(rows, { audit, items, parts }) {
             }
         }
 
-        const systemQty = item ? Number(item.system_qty) : 0
+        const lineKey = resolved && company ? auditLineKey(resolved.id, company) : null
+        const before = lineKey ? (item ?? earlierFound.get(lineKey) ?? null) : null
+        const systemQty = before ? Number(before.system_qty) : 0
 
         return {
             ...rec,
@@ -265,13 +311,15 @@ export function validateCountSheet(rows, { audit, items, parts }) {
             _systemQty: systemQty,
             _countedQty: Number.isFinite(qty) ? qty : null,
             _variance: Number.isFinite(qty) ? qty - systemQty : null,
+            _newPart: newPart,
+            _change: replacing && errors.length === 0 ? lineChange(before, qty) : null,
         }
     })
 
     const usable = validated.filter(r => !r._skip)
 
     // Every printed row has to come back. Anything absent was never counted.
-    const missing = items
+    const missing = printedItems
         .filter(i => !seen.has(auditLineKey(i.part_id, i.company)))
         .map(i => `${partLabel(i.part_name_snapshot, i.part?.part_code)} (${companyLabel(i.company)})`)
 
@@ -288,5 +336,24 @@ export function validateCountSheet(rows, { audit, items, parts }) {
         .filter(r => r._errors.length === 0 && r._partId)
         .map(r => ({ part_id: r._partId, company: r._company, counted_qty: r._countedQty }))
 
-    return { records: usable, counts, fatal, missing }
+    // A corrected sheet drops the earlier upload's found rows it no longer has.
+    const dropped = replacing
+        ? [...earlierFound.entries()]
+            .filter(([key]) => !seen.has(key))
+            .map(([, i]) => `${partLabel(i.part_name_snapshot, i.part?.part_code)} (${companyLabel(i.company)})`)
+        : []
+
+    return { records: usable, counts, fatal, missing, dropped }
+}
+
+/**
+ * What a corrected sheet does to one line, or null when nothing changes. A changed count
+ * clears the line's reasons (submit_stock_audit_counts), so the note says so when it has any.
+ */
+export function lineChange(before, counted) {
+    if (!before) return 'found row added'
+    const was = before.counted_qty === null || before.counted_qty === undefined ? null : Number(before.counted_qty)
+    if (was === counted) return null
+    const hasReasons = (before.reason_lines?.length ?? 0) > 0
+    return `count changed ${was ?? '—'} → ${counted}${hasReasons ? ' — its reasons are cleared' : ''}`
 }

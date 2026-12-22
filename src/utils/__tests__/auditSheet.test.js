@@ -3,7 +3,11 @@
  * the two company names are accepted.
  */
 import { describe, it, expect } from 'vitest'
-import { validateCountSheet, parseBelongsTo, SHEET_COLUMNS } from '../auditSheet'
+import * as XLSX from 'xlsx'
+import {
+    validateCountSheet, parseBelongsTo, SHEET_COLUMNS, CATALOGUE_COLUMNS, catalogueRows,
+    countSheetRows, COUNT_SHEET_NAME, CATALOGUE_SHEET_NAME, countSheetWorkbook,
+} from '../auditSheet'
 
 const audit = { id: 'audit-1' }
 const items = [
@@ -113,7 +117,7 @@ describe('validateCountSheet with part codes (MAIN-196)', () => {
     it('refuses a code that is not in the catalogue', () => {
         const found = row({ code: 'PRT-99', belongsTo: 'NVS Travels', counted: 3 })
         const { records } = validateCountSheet(sheet(...both, found), { audit, items, parts })
-        expect(records.at(-1)._errors[0]).toMatch(/Code "PRT-99" is not in the parts catalogue/)
+        expect(records.at(-1)._errors[0]).toMatch(/Code “PRT-99” is not in the parts catalogue/)
     })
 
     it('still matches a found row on its name when no code is written', () => {
@@ -126,5 +130,111 @@ describe('validateCountSheet with part codes (MAIN-196)', () => {
         const changed = row({ partId: 'p1', code: 'PRT-2', name: 'Alternator', belongsTo: 'NVS Travels', counted: 5 })
         const { records } = validateCountSheet(sheet(changed, printed('NVS Travel Solutions Pvt Ltd', 1)), { audit, items, parts })
         expect(records[0]._errors[0]).toMatch(/Code "PRT-2" is not this row's part \(PRT-1 · Alternator\)/)
+    })
+})
+
+describe('Part catalogue tab and parts not in the catalogue (MAIN-133)', () => {
+    it('lists every part A→Z by name with the Count Sheet\'s first columns', () => {
+        expect(CATALOGUE_COLUMNS).toEqual(SHEET_COLUMNS.slice(2, 6))
+        const rows = catalogueRows([
+            { part_code: 9, name: 'wiper', part_number: null, unit: 'pcs' },
+            { part_code: 3, name: 'Alternator', part_number: 'ALT-1', unit: 'No\'s' },
+        ])
+        expect(rows).toEqual([['PRT-3', 'Alternator', 'ALT-1', 'No\'s'], ['PRT-9', 'wiper', '', 'pcs']])
+    })
+
+    it('reads the Count Sheet tab by name, whatever order the tabs are in', () => {
+        const wb = XLSX.utils.book_new()
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([CATALOGUE_COLUMNS]), CATALOGUE_SHEET_NAME)
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([SHEET_COLUMNS, both[0]]), COUNT_SHEET_NAME)
+        expect(countSheetRows(wb)[0]).toEqual(SHEET_COLUMNS)
+    })
+
+    it('matches a found row\'s name ignoring capitals and extra spaces', () => {
+        const found = row({ name: '  BRAKE   pad ', belongsTo: 'NVS Travels', counted: 2 })
+        const { counts } = validateCountSheet(sheet(...both, found), { audit, items, parts })
+        expect(counts).toContainEqual({ part_id: 'p2', company: 'nvs_travels', counted_qty: 2 })
+    })
+
+    it('offers a part the catalogue does not have as a new part, filled from the row', () => {
+        const found = ['audit-1', '', '', 'Wiper Motor 24V', 'WM-2401', 'No\'s', 'NVS Travels', '', 2]
+        const { records } = validateCountSheet(sheet(...both, found), { audit, items, parts })
+        expect(records.at(-1)._errors).toEqual(['“Wiper Motor 24V” (WM-2401) is not in the parts catalogue.'])
+        expect(records.at(-1)._newPart).toEqual({ name: 'Wiper Motor 24V', part_number: 'WM-2401', unit: 'No\'s' })
+    })
+
+    it('never offers a code that is not in the catalogue as a new part', () => {
+        const found = row({ code: 'PRT-99', name: 'Wiper', belongsTo: 'NVS Travels', counted: 1 })
+        const { records } = validateCountSheet(sheet(...both, found), { audit, items, parts })
+        expect(records.at(-1)._newPart).toBeNull()
+        expect(records.at(-1)._errors[0]).toBe('Code “PRT-99” is not in the parts catalogue — check the code against the sheet\'s Part catalogue tab')
+    })
+
+    it('says nothing about adding under Parts Catalog', () => {
+        const found = row({ name: 'Nope', belongsTo: 'NVS Travels', counted: 1 })
+        const coded = row({ code: 'PRT-99', belongsTo: 'NVS Travels', counted: 1 })
+        const { records } = validateCountSheet(sheet(...both, found, coded), { audit, items, parts })
+        expect(records.flatMap(r => r._errors).join(' ')).not.toMatch(/Parts Catalog/)
+    })
+})
+
+describe('a corrected sheet (MAIN-133)', () => {
+    const uploaded = [
+        { ...items[0], counted_qty: 5, reason_lines: [] },
+        { ...items[1], counted_qty: 1, reason_lines: [{ id: 'r1' }] },
+        { part_id: 'p2', company: 'nvs_travels', part_name_snapshot: 'Brake Pad', part: { part_code: 2 }, system_qty: 0, counted_qty: 3, was_found_row: true, reason_lines: [] },
+    ]
+
+    it('does not require the earlier found rows, and lists them as dropped', () => {
+        const result = validateCountSheet(sheet(...both), { audit, items: uploaded, parts, replacing: true })
+        expect(result.fatal).toEqual([])
+        expect(result.dropped).toEqual(['PRT-2 · Brake Pad (NVS Travels)'])
+    })
+
+    it('says what changes on each line', () => {
+        const again = row({ name: 'Brake Pad', belongsTo: 'NVS Travels', counted: 3 })
+        const { records } = validateCountSheet(
+            sheet(printed('NVS Travels', 5), printed('NVS Travel Solutions Pvt Ltd', 2), again),
+            { audit, items: uploaded, parts, replacing: true },
+        )
+        expect(records.map(r => r._change)).toEqual([null, 'count changed 1 → 2 — its reasons are cleared', null])
+        expect(records[2]._systemQty).toBe(0)
+    })
+
+    it('marks a found row that is new on the corrected sheet', () => {
+        const fresh = row({ name: 'Brake Pad', belongsTo: 'NVS Travel Solutions Pvt Ltd', counted: 1 })
+        const { records } = validateCountSheet(sheet(...both, fresh), { audit, items: uploaded, parts, replacing: true })
+        expect(records.at(-1)._change).toBe('found row added')
+    })
+
+    it('treats an earlier found row written again as found, not as listed higher up', () => {
+        const again = row({ name: 'Brake Pad', belongsTo: 'NVS Travels', counted: 4 })
+        const { records } = validateCountSheet(sheet(...both, again), { audit, items: uploaded, parts, replacing: true })
+        expect(records.at(-1)._errors).toEqual([])
+        expect(records.at(-1)._change).toBe('count changed 3 → 4')
+    })
+
+    it('leaves a first upload without change notes', () => {
+        const { records, dropped } = validateCountSheet(sheet(...both), { audit, items, parts })
+        expect(records.every(r => r._change === null)).toBe(true)
+        expect(dropped).toEqual([])
+    })
+})
+
+describe('the downloaded count sheet (MAIN-133)', () => {
+    it('has the Count Sheet tab first and the Part catalogue tab with every part', () => {
+        const written = countSheetWorkbook({
+            audit: { id: 'audit-1', audit_number: 3 },
+            items: [{ part_id: 'p1', part: { part_code: 1 }, part_name_snapshot: 'Alternator', company: 'nvs_travels', system_qty: 5 }],
+            parts: [...parts, { id: 'p3', part_code: 3, name: 'axle bush', part_number: null, unit: 'set' }],
+        })
+        expect(written.SheetNames).toEqual([COUNT_SHEET_NAME, CATALOGUE_SHEET_NAME])
+        const cat = XLSX.utils.sheet_to_json(written.Sheets[CATALOGUE_SHEET_NAME], { header: 1 })
+        expect(cat).toEqual([
+            CATALOGUE_COLUMNS,
+            ['PRT-1', 'Alternator', 'ALT-1', ''],
+            ['PRT-3', 'axle bush', '', 'set'],
+            ['PRT-2', 'Brake Pad', 'BP-9', ''],
+        ])
     })
 })

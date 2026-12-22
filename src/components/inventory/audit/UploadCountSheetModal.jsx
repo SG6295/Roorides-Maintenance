@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { Fragment, useMemo, useState, useRef } from 'react'
 import {
     XMarkIcon,
     ArrowUpTrayIcon,
@@ -6,8 +6,13 @@ import {
     CheckCircleIcon,
 } from '@heroicons/react/24/outline'
 import { parseCountSheet, validateCountSheet } from '../../../utils/auditSheet'
-import { useSubmitStockAuditCounts } from '../../../hooks/useStockAudits'
+import { auditRef, useSubmitStockAuditCounts } from '../../../hooks/useStockAudits'
+import { usePartUnits } from '../../../hooks/useInventory'
+import { useToast } from '../../../hooks/useFeedback'
 import { companyShortLabel } from '../../../constants/vehicleCompanies'
+import { formatPartCode, partRowLabel } from '../../../utils/codeLabels'
+import { partNameKey } from '../../../utils/partName'
+import NewPartInlineForm from '../NewPartInlineForm'
 
 const STEPS = { UPLOAD: 'upload', VALIDATE: 'validate' }
 
@@ -22,27 +27,81 @@ const STEPS = { UPLOAD: 'upload', VALIDATE: 'validate' }
  * @param {object} props.audit  the open audit
  * @param {Array}  props.items  its stock_audit_items
  * @param {Array}  props.parts  the parts catalogue, for resolving found rows
+ * @param {boolean} [props.replacing]  a corrected sheet for an audit under review (MAIN-133)
  * @param {Function} props.onClose
+ *
+ * A found row naming a part the catalogue doesn't have offers "+ Add as new part" (MAIN-133):
+ * the New part form opens under the row, filled from it, and once the part is added the
+ * sheet already read is checked again — every row naming that part then matches.
  */
-export default function UploadCountSheetModal({ audit, items, parts, onClose }) {
+export default function UploadCountSheetModal({ audit, items, parts, replacing = false, onClose }) {
     const submitCounts = useSubmitStockAuditCounts()
+    const { data: partUnits = [] } = usePartUnits()
+    const toast = useToast()
 
     const [step, setStep] = useState(STEPS.UPLOAD)
     const [dragging, setDragging] = useState(false)
     const [parseError, setParseError] = useState(null)
-    const [result, setResult] = useState(null)
+    const [rows, setRows] = useState(null)
     const [submitError, setSubmitError] = useState(null)
+    const [addingRow, setAddingRow] = useState(null)
+    const [addedParts, setAddedParts] = useState([])
+    // Sheet row index → the code of the part added (or picked as "use that one") from it.
+    const [chosen, setChosen] = useState({})
     const fileRef = useRef()
+
+    // Parts added here count at once, before the catalogue has been fetched again.
+    const catalogue = useMemo(() => {
+        const known = new Set(parts.map(p => p.id))
+        return [...parts, ...addedParts.filter(p => !known.has(p.id))]
+    }, [parts, addedParts])
+    const addedIds = useMemo(() => new Set(addedParts.map(p => p.id)), [addedParts])
+
+    // A row a part was added from is matched to that part by its code, even if the name was
+    // changed in the form or an existing part was picked instead.
+    const checkedRows = useMemo(() => {
+        if (!rows) return null
+        const codeCol = rows[0].map(h => String(h).trim().toLowerCase().replace(/\s+/g, '_')).indexOf('part_code')
+        if (codeCol < 0) return rows
+        return rows.map((r, i) => {
+            if (!chosen[i]) return r
+            const copy = [...r]
+            copy[codeCol] = chosen[i]
+            return copy
+        })
+    }, [rows, chosen])
+
+    const result = useMemo(
+        () => (checkedRows ? validateCountSheet(checkedRows, { audit, items, parts: catalogue, replacing }) : null),
+        [checkedRows, audit, items, catalogue, replacing],
+    )
+    const printedCount = items.filter(i => !i.was_found_row).length
 
     async function processFile(file) {
         setParseError(null)
         try {
-            const rows = await parseCountSheet(file)
-            setResult(validateCountSheet(rows, { audit, items, parts }))
+            setRows(await parseCountSheet(file))
+            setChosen({})
+            setAddingRow(null)
             setStep(STEPS.VALIDATE)
         } catch (err) {
             setParseError(err.message)
         }
+    }
+
+    // The sheet's unit, as a Part Unit when one matches it ignoring capitals; else pcs and a note.
+    function unitFor(raw) {
+        const match = raw ? partUnits.find(u => u.name.toLowerCase() === raw.trim().toLowerCase()) : null
+        return { unit: match?.name ?? 'pcs', unknown: raw && !match ? raw : null }
+    }
+
+    function partAdded(rowIndex, part) {
+        const isNew = !parts.some(p => p.id === part.id)
+        if (isNew) setAddedParts(prev => [...prev, part])
+        // _rowIndex counts from 1 past the header; rows[] counts the header as 0.
+        setChosen(prev => ({ ...prev, [rowIndex - 1]: formatPartCode(part.part_code) }))
+        setAddingRow(null)
+        if (isNew) toast.success(`${partRowLabel(part)} added to the parts catalogue`)
     }
 
     function handleDrop(e) {
@@ -54,6 +113,10 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
 
     const rowErrors = result?.records.filter(r => r._errors.length > 0) ?? []
     const foundRows = result?.records.filter(r => r._isFound && r._errors.length === 0) ?? []
+    // One part may be written on several rows (one per company): count the parts.
+    const newPartCount = new Set(
+        (result?.records ?? []).filter(r => r._newPart).map(r => partNameKey(r._newPart.name) || r._newPart.part_number.toLowerCase())
+    ).size
     const mismatches = result?.records.filter(r => r._errors.length === 0 && r._variance !== 0) ?? []
     const blocked = !result || result.fatal.length > 0 || rowErrors.length > 0
 
@@ -62,6 +125,7 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
         setSubmitError(null)
         try {
             await submitCounts.mutateAsync({ auditId: audit.id, counts: result.counts })
+            if (replacing) toast.success(`${auditRef(audit)} counts replaced`)
             onClose()
         } catch (err) {
             setSubmitError(err.message)
@@ -74,10 +138,10 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
 
                 <div className="flex items-center justify-between px-6 py-4 border-b flex-shrink-0">
                     <div>
-                        <h2 className="text-lg font-semibold text-gray-900">Upload Count Sheet</h2>
+                        <h2 className="text-lg font-semibold text-gray-900">{replacing ? 'Upload Corrected Sheet' : 'Upload Count Sheet'}</h2>
                         <p className="text-xs text-gray-500 mt-0.5">
                             {step === STEPS.UPLOAD
-                                ? `${audit.location?.name} — ${items.length} line${items.length === 1 ? '' : 's'} to count (one per part per company)`
+                                ? `${audit.location?.name} — ${printedCount} line${printedCount === 1 ? '' : 's'} to count (one per part per company)`
                                 : `${result?.records.length ?? 0} rows read`}
                         </p>
                     </div>
@@ -124,7 +188,10 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
 
                             <div className="text-xs text-gray-500 space-y-1">
                                 <p>Every printed row needs a number in <span className="font-mono">counted_qty</span> — a blank row is rejected rather than treated as zero.</p>
-                                <p>Anything found on the shelf but not listed goes on the blank rows at the foot of the sheet: write the part's code (e.g. PRT-57) or its name, Belongs to and the quantity.</p>
+                                <p>Anything found on the shelf but not listed goes on the blank rows at the foot of the sheet: write the part's code (e.g. PRT-57) or its name, Belongs to and the quantity. The sheet's Part catalogue tab lists every part with its code. A part that isn't in the catalogue at all can be added while you upload.</p>
+                                {replacing && (
+                                    <p>The counts uploaded {audit.counts_uploaded_by_name ? `by ${audit.counts_uploaded_by_name}` : 'earlier'} are replaced by this sheet. Reasons stay on lines whose count doesn't change.</p>
+                                )}
                             </div>
                         </div>
                     )}
@@ -144,6 +211,11 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
                                 {foundRows.length > 0 && (
                                     <span className="text-xs px-2 py-1 bg-blue-100 rounded-full text-blue-700">
                                         {foundRows.length} found on shelf
+                                    </span>
+                                )}
+                                {newPartCount > 0 && (
+                                    <span className="text-xs px-2 py-1 bg-purple-100 rounded-full text-purple-700">
+                                        {newPartCount} new part{newPartCount === 1 ? '' : 's'} to add
                                     </span>
                                 )}
                                 {!blocked && (
@@ -181,13 +253,18 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
                                     <tbody className="divide-y divide-gray-100">
                                         {result.records.map(rec => {
                                             const hasErr = rec._errors.length > 0
+                                            const adding = addingRow === rec._rowIndex
                                             return (
-                                                <tr key={rec._rowIndex} className={hasErr ? 'bg-red-50' : rec._isFound ? 'bg-blue-50' : ''}>
+                                                <Fragment key={rec._rowIndex}>
+                                                <tr className={hasErr ? 'bg-red-50' : rec._isFound ? 'bg-blue-50' : ''}>
                                                     <td className="px-3 py-1.5 text-gray-400">{rec._rowIndex}</td>
                                                     <td className="px-3 py-1.5 text-gray-900">
                                                         {rec._partLabel}
                                                         {rec._isFound && !hasErr && (
                                                             <span className="ml-2 text-blue-600">found on shelf</span>
+                                                        )}
+                                                        {rec._partId && addedIds.has(rec._partId) && (
+                                                            <span className="ml-1 text-purple-700">· new part</span>
                                                         )}
                                                     </td>
                                                     <td className="px-3 py-1.5 text-gray-700 whitespace-nowrap">
@@ -217,19 +294,52 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
                                                                         {e}
                                                                     </div>
                                                                 ))}
+                                                                {rec._newPart && !adding && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setAddingRow(rec._rowIndex)}
+                                                                        disabled={addingRow !== null}
+                                                                        className="mt-1 px-2 py-1 text-xs bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
+                                                                    >
+                                                                        + Add as new part
+                                                                    </button>
+                                                                )}
                                                             </div>
                                                         ) : (
-                                                            <span className="text-green-600 flex items-center gap-1">
-                                                                <CheckCircleIcon className="w-3 h-3" /> OK
-                                                            </span>
+                                                            <div>
+                                                                <span className="text-green-600 flex items-center gap-1">
+                                                                    <CheckCircleIcon className="w-3 h-3" /> OK
+                                                                </span>
+                                                                {rec._change && <div className="text-amber-700">{rec._change}</div>}
+                                                            </div>
                                                         )}
                                                     </td>
                                                 </tr>
+                                                {adding && (
+                                                    <tr className="bg-red-50">
+                                                        <td colSpan={7} className="pl-12 pr-3 pb-3">
+                                                            <NewPartRowForm
+                                                                rec={rec}
+                                                                parts={catalogue}
+                                                                unit={unitFor(rec._newPart.unit)}
+                                                                onCreated={part => partAdded(rec._rowIndex, part)}
+                                                                onCancel={() => setAddingRow(null)}
+                                                            />
+                                                        </td>
+                                                    </tr>
+                                                )}
+                                                </Fragment>
                                             )
                                         })}
                                     </tbody>
                                 </table>
                             </div>
+
+                            {result.dropped.length > 0 && (
+                                <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg">
+                                    Found on the shelf in the last upload but not on this sheet — will be dropped: {result.dropped.join(', ')}
+                                </p>
+                            )}
 
                             {submitError && (
                                 <p className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded-lg">{submitError}</p>
@@ -243,7 +353,7 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
                         {step === STEPS.VALIDATE && (
                             <button
                                 type="button"
-                                onClick={() => { setStep(STEPS.UPLOAD); setResult(null); setSubmitError(null) }}
+                                onClick={() => { setStep(STEPS.UPLOAD); setRows(null); setChosen({}); setAddingRow(null); setSubmitError(null) }}
                                 className="text-sm text-gray-600 hover:text-gray-900"
                             >
                                 ← Choose another file
@@ -265,12 +375,42 @@ export default function UploadCountSheetModal({ audit, items, parts, onClose }) 
                                 disabled={blocked || submitCounts.isPending}
                                 className="px-5 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
                             >
-                                {submitCounts.isPending ? 'Uploading…' : 'Upload counts'}
+                                {submitCounts.isPending
+                                    ? (replacing ? 'Replacing…' : 'Uploading…')
+                                    : (replacing ? 'Replace counts' : 'Upload counts')}
                             </button>
                         )}
                     </div>
                 </div>
             </div>
+        </div>
+    )
+}
+
+/** The New part form under a found row, filled from it (MAIN-133). No pictures: finance can't add them (MAIN-177). */
+function NewPartRowForm({ rec, parts, unit, onCreated, onCancel }) {
+    return (
+        <div className="max-w-xl">
+            <NewPartInlineForm
+                parts={parts}
+                withPictures={false}
+                title={`New part — filled from row ${rec._rowIndex}`}
+                initial={{ name: rec._newPart.name, part_number: rec._newPart.part_number, unit: unit.unit }}
+                note={
+                    <div className="space-y-1">
+                        {unit.unknown && (
+                            <p className="text-xs text-amber-800">
+                                The sheet says unit “{unit.unknown}”, which isn't in Part Units — check the unit.
+                            </p>
+                        )}
+                        <p className="text-xs text-gray-600">
+                            The part is added to the catalogue straight away, even if this sheet is not uploaded. Its Expected is 0; Counted is what the row says.
+                        </p>
+                    </div>
+                }
+                onCreated={onCreated}
+                onCancel={onCancel}
+            />
         </div>
     )
 }

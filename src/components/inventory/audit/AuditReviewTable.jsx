@@ -1,6 +1,7 @@
 import { Fragment, useState, useMemo } from 'react'
 import { formatDate } from '../../../utils/datetime'
 import {
+    ArrowUpTrayIcon,
     ExclamationTriangleIcon,
     ChevronDownIcon,
     ChevronUpIcon,
@@ -26,6 +27,7 @@ import { auditLineKey } from '../../../utils/auditSheet'
 import { companyShortLabel } from '../../../constants/vehicleCompanies'
 import { PartName } from '../../shared/CodeName'
 import CancelAuditButton from './CancelAuditButton'
+import UploadCountSheetModal from './UploadCountSheetModal'
 
 // One line of the audit is one part's stock for one company (MAIN-157).
 const lineKey = item => auditLineKey(item.part_id, item.company)
@@ -61,7 +63,7 @@ function signed(n) {
  * count was underway — but it looks exactly like one unless the movement is shown next
  * to it.
  */
-export default function AuditReviewTable({ audit, items }) {
+export default function AuditReviewTable({ audit, items, parts = [], header = null }) {
     const confirm = useConfirm()
     const { data: movements = {} } = useStockAuditMovements(audit.id)
     const saveReasons = useSetStockAuditReasons()
@@ -71,6 +73,7 @@ export default function AuditReviewTable({ audit, items }) {
     const [expanded, setExpanded] = useState(null)
     const [edits, setEdits] = useState({})
     const [error, setError] = useState(null)
+    const [replacing, setReplacing] = useState(false)
 
     const mismatches = useMemo(() => items.filter(i => i.variance !== 0), [items])
     const rows = showAll ? items : mismatches
@@ -123,6 +126,26 @@ export default function AuditReviewTable({ audit, items }) {
         }
     }
 
+    // A corrected sheet (MAIN-133). Reasons typed but not saved are saved first, so "reasons
+    // stay on lines whose count doesn't change" holds for them too.
+    async function handleReplace() {
+        setError(null)
+        const who = audit.counts_uploaded_by_name || 'finance'
+        const when = audit.counts_uploaded_at ? ` on ${formatDate(audit.counts_uploaded_at)}` : ''
+        if (!(await confirm({
+            title: 'Replace the uploaded count?',
+            message: `The counts ${who} uploaded${when} are replaced by the new sheet and every difference is worked out again. Reasons already typed stay on lines whose count doesn't change; they're cleared where it does. Found rows not on the new sheet are dropped. Stock doesn't change until the audit is completed.`,
+            confirmLabel: 'Choose the corrected sheet',
+            tone: 'primary',
+        }))) return
+        try {
+            await persistReasons()
+            setReplacing(true)
+        } catch (err) {
+            setError(err.message)
+        }
+    }
+
     async function handleComplete() {
         setError(null)
         if (!(await confirm({
@@ -143,6 +166,21 @@ export default function AuditReviewTable({ audit, items }) {
 
     return (
         <div className="space-y-4">
+            {header && (
+                <div className="bg-white rounded-lg shadow-sm p-4 flex items-center gap-3 flex-wrap">
+                    {header}
+                    <button
+                        type="button"
+                        onClick={handleReplace}
+                        disabled={busy}
+                        className="ml-auto flex items-center gap-2 px-3 py-2 text-sm border rounded-lg bg-white text-gray-700 hover:bg-gray-50 shadow-sm disabled:opacity-50"
+                    >
+                        <ArrowUpTrayIcon className="w-4 h-4" />
+                        Upload a corrected sheet
+                    </button>
+                </div>
+            )}
+
             <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-3 text-sm">
                     <span className="text-gray-700">
@@ -362,9 +400,9 @@ export default function AuditReviewTable({ audit, items }) {
             <p className="flex items-start gap-1.5 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                 <ExclamationTriangleIcon className="w-4 h-4 flex-shrink-0 mt-px" />
                 <span>
-                    Completing the audit corrects stock and cannot be undone. If the wrong sheet was
-                    uploaded, cancel this audit instead; stock stays as it is. To fix a wrong count
-                    after completing, run another audit.
+                    Completing the audit corrects stock and cannot be undone. If a count is wrong or the
+                    wrong sheet was uploaded, upload a corrected sheet; to start again from scratch, cancel
+                    this audit (stock stays as it is). To fix a wrong count after completing, run another audit.
                 </span>
             </p>
 
@@ -389,6 +427,16 @@ export default function AuditReviewTable({ audit, items }) {
                     {completeAudit.isPending ? 'Completing…' : 'Accept losses & complete'}
                 </button>
             </div>
+
+            {replacing && (
+                <UploadCountSheetModal
+                    audit={audit}
+                    items={items}
+                    parts={parts}
+                    replacing
+                    onClose={() => setReplacing(false)}
+                />
+            )}
         </div>
     )
 }
