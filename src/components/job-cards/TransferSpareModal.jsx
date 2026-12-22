@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom'
 import { XMarkIcon, ArrowRightIcon } from '@heroicons/react/24/outline'
 import { companyLabel } from '../../constants/vehicleCompanies'
-import { rupees } from '../../utils/jobCardValue'
+import { rupees, gstRowLabel } from '../../utils/jobCardValue'
 
 /**
  * Confirms a spare transfer (MAIN-159). A job card uses its vehicle's company's stock;
@@ -64,8 +64,8 @@ export default function TransferSpareModal({ quote, onConfirm, onCancel, isSavin
                             </thead>
                             <tbody className="divide-y divide-gray-100 tabular-nums">
                                 {quote.gstBreakdown.map(r => (
-                                    <tr key={r.rate}>
-                                        <td className="py-1">{r.rate}%</td>
+                                    <tr key={`${r.rate}-${r.noBill}`}>
+                                        <td className="py-1">{gstRowLabel(r)}</td>
                                         <td className="py-1 text-right">{rupees(r.beforeGst)}</td>
                                         <td className="py-1 text-right">{rupees(r.gst)}</td>
                                         <td className="py-1 text-right">{rupees(r.inclGst)}</td>
@@ -83,7 +83,7 @@ export default function TransferSpareModal({ quote, onConfirm, onCancel, isSavin
                         </table>
 
                         <p className="text-xs text-gray-500">
-                            First-in-first-out cost of the stock held by {companyLabel(quote.fromCompany)}, incl. GST at the rate it was bought at.
+                            First-in-first-out cost of the stock held by {companyLabel(quote.fromCompany)}, incl. GST at the rate it was bought at; stock found in a stock audit has no bill, so it carries no GST.
                             It is posted to both company ledgers: the spending of {companyLabel(quote.toCompany)} goes up by it, and it owes it to {companyLabel(quote.fromCompany)}.
                             Removing the spare later reverses the transfer.
                         </p>
