@@ -112,8 +112,28 @@ export function transferQuoteError(error) {
             beforeGst: Number(r.before_gst),
             gst: Number(r.gst),
             inclGst: Number(r.incl_gst),
+            noBill: r.no_bill === true,
         })),
         jobCardNumber: d.job_card_number,
         vehicle: d.vehicle,
     }
+}
+
+/**
+ * Stock found in a stock audit has no bill, so a spare transfer drawing it carries no GST
+ * (MAIN-246). Its breakdown row comes as rate 0 with no_bill, kept apart from stock bought
+ * on a 0% bill.
+ */
+export const NO_BILL_GST_LABEL = 'No GST — found in stock audit (no bill)'
+
+/** A transfer quote row's first cell: "28%", or the no-bill label. */
+export const gstRowLabel = row => (row.noBill ? NO_BILL_GST_LABEL : `${row.rate}%`)
+
+/** A saved transfer's GST in words, for the company ledger: "GST 18% included". */
+export function transferGstText(breakdown) {
+    const rows = breakdown ?? []
+    const rates = rows.filter(r => !r.no_bill).map(r => `${Number(r.rate)}%`).join(', ')
+    const noBill = rows.some(r => r.no_bill)
+    if (!rates) return noBill ? NO_BILL_GST_LABEL : ''
+    return noBill ? `GST ${rates} included; found stock: no GST (no bill)` : `GST ${rates} included`
 }

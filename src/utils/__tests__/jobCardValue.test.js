@@ -7,6 +7,9 @@ import {
     needsPriceError,
     priceFormError,
     transferQuoteError,
+    gstRowLabel,
+    transferGstText,
+    NO_BILL_GST_LABEL,
 } from '../jobCardValue'
 
 describe('canSeeCosts', () => {
@@ -111,7 +114,7 @@ describe('transferQuoteError', () => {
             changed: false, partName: '1171 belt', fromCompany: 'nvs_travels', toCompany: 'nvs_travel_solutions',
             quantity: 1, ownQuantity: 1, amount: 505, gst: 77.03, jobCardNumber: 572,
         })
-        expect(q.gstBreakdown).toEqual([{ rate: 18, beforeGst: 427.97, gst: 77.03, inclGst: 505 }])
+        expect(q.gstBreakdown).toEqual([{ rate: 18, beforeGst: 427.97, gst: 77.03, inclGst: 505, noBill: false }])
     })
 
     it('names the part with its code when the quote carries one (MAIN-196)', () => {
@@ -128,5 +131,25 @@ describe('transferQuoteError', () => {
         expect(transferQuoteError({ hint: 'NEEDS_TRANSFER', details: 'not json' })).toBeNull()
         expect(transferQuoteError({ hint: 'NEEDS_TRANSFER', details: '{}' })).toBeNull()
         expect(transferQuoteError(null)).toBeNull()
+    })
+})
+
+describe('no-bill GST (MAIN-246)', () => {
+    it('labels found stock apart from a 0% bill', () => {
+        expect(gstRowLabel({ rate: 28, noBill: false })).toBe('28%')
+        expect(gstRowLabel({ rate: 0, noBill: false })).toBe('0%')
+        expect(gstRowLabel({ rate: 0, noBill: true })).toBe(NO_BILL_GST_LABEL)
+    })
+    it('reads the no_bill flag from a quote', () => {
+        const details = JSON.stringify({ amount: '3651.76', gst: '0', quantity: '1', gst_breakdown: [
+            { rate: 0, no_bill: true, before_gst: 3651.76, gst: 0, incl_gst: 3651.76 }] })
+        expect(transferQuoteError({ hint: 'NEEDS_TRANSFER', details }).gstBreakdown[0].noBill).toBe(true)
+    })
+    it('words a saved transfer for the company ledger', () => {
+        expect(transferGstText([{ rate: 18 }])).toBe('GST 18% included')
+        expect(transferGstText([{ rate: 0, no_bill: true }])).toBe(NO_BILL_GST_LABEL)
+        expect(transferGstText([{ rate: 28 }, { rate: 0, no_bill: true }]))
+            .toBe('GST 28% included; found stock: no GST (no bill)')
+        expect(transferGstText([])).toBe('')
     })
 })

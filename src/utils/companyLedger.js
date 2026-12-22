@@ -3,6 +3,7 @@ import { formatPurchaseNumber, purchaseInvoicePath } from './purchaseInvoice'
 import { formatBatchNumber, batchPath } from './batchNumber'
 import { formatAs, toDate } from './datetime'
 import { partLabel, supplierLabel } from './codeLabels'
+import { transferGstText } from './jobCardValue'
 
 /**
  * The company ledgers (MAIN-156, epic MAIN-154), read from `get_company_ledger` rows.
@@ -164,12 +165,12 @@ export function describeEntry(line, company) {
             const incoming = line.kind.startsWith('spare_transfer_in')
             const reversed = line.kind.endsWith('_reversed')
             const qty = `${Number(d.quantity)} ${d.unit ?? ''}`.trim()
-            const rates = (d.gst_breakdown ?? []).map(r => `${Number(r.rate)}%`).join(', ')
+            const gstText = transferGstText(d.gst_breakdown)
             return {
                 title: `${partLabel(d.part, d.part_code)} × ${qty} ${incoming ? 'from' : 'to'} ${companyLabel(d.other_company)}${reversed ? ' — reversed' : ''}`,
                 sub: [
                     d.vehicle,
-                    rates && `GST ${rates} included`,
+                    gstText,
                     reversed
                         ? [`Spare removed`, d.reversed_by && `by ${d.reversed_by}`, d.posted_at && `(transferred ${fmtDay(d.posted_at)})`].filter(Boolean).join(' ')
                         : d.source === 'backfill'
