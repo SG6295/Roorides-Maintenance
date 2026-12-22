@@ -2088,6 +2088,167 @@ $$;
 ALTER FUNCTION public.assert_vehicle_assigned(p_registration text) OWNER TO postgres;
 
 --
+-- Name: audit_late_changed_message(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.audit_late_changed_message(p_audit_id uuid) RETURNS text
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    WITH c AS (
+        SELECT e FROM public.audit_late_entries_now(p_audit_id) e WHERE (e->>'changed')::boolean
+    )
+    SELECT CASE WHEN count(*) = 0 THEN NULL ELSE
+        format('Can''t complete AUD-%s: %s taken in %s since you took %s in — %s. Open Review late entries and update expected qty again.',
+               (SELECT audit_number FROM public.stock_audits WHERE id = p_audit_id),
+               CASE WHEN count(*) = 1 THEN '1 entry' ELSE count(*) || ' entries' END,
+               CASE WHEN count(*) = 1 THEN 'has changed' ELSE 'have changed' END,
+               CASE WHEN count(*) = 1 THEN 'it' ELSE 'them' END,
+               string_agg(format('%s · PRT-%s was %s, now %s',
+                                 e->>'reference', e->>'part_code',
+                                 public.audit_signed_qty((e->>'quantity_taken')::numeric),
+                                 public.audit_signed_qty((e->>'quantity_now')::numeric)), '; '))
+    END
+    FROM c
+$$;
+
+
+ALTER FUNCTION public.audit_late_changed_message(p_audit_id uuid) OWNER TO postgres;
+
+--
+-- Name: audit_late_entries_now(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.audit_late_entries_now(p_audit_id uuid) RETURNS SETOF jsonb
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    WITH a AS (
+        SELECT * FROM public.stock_audits WHERE id = p_audit_id
+    ),
+    cur AS (
+        SELECT * FROM public.audit_late_entry_rows(p_audit_id)
+    ),
+    act AS (
+        SELECT e.*, u.created_at AS taken_at, u.performed_by_name AS taken_by
+        FROM   public.stock_audit_late_entries e
+        JOIN   public.stock_audit_late_updates u ON u.id = e.taken_in_update_id
+        WHERE  e.audit_id = p_audit_id AND e.taken_out_update_id IS NULL
+    ),
+    k AS (
+        SELECT cur.source_id, cur.part_id, cur.company FROM cur
+        UNION
+        SELECT act.source_id, act.part_id, act.company FROM act
+    ),
+    j AS (
+        SELECT k.source_id, k.part_id, k.company,
+               cur.quantity AS qty_now, cur.family AS c_family, cur.kinds, cur.reference, cur.parent_id,
+               cur.detail, cur.first_at, cur.last_at, cur.recorded_by,
+               act.id AS act_id, act.quantity AS qty_taken, act.entry AS snap, act.taken_at, act.taken_by
+        FROM   k
+        LEFT   JOIN cur ON (cur.source_id, cur.part_id, cur.company) = (k.source_id, k.part_id, k.company)
+        LEFT   JOIN act ON (act.source_id, act.part_id, act.company) = (k.source_id, k.part_id, k.company)
+    )
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+               'source_id',       j.source_id,
+               'part_id',         j.part_id,
+               'company',         j.company,
+               'part_code',       p.part_code,
+               'part_name',       p.name,
+               'unit',            p.unit,
+               'family',          coalesce(j.c_family, j.snap->>'family'),
+               'kinds',           coalesce(to_jsonb(j.kinds), j.snap->'kinds'),
+               'reference',       coalesce(j.reference, j.snap->>'reference'),
+               'parent_id',       coalesce(j.parent_id::text, j.snap->>'parent_id'),
+               'vehicle_number',  coalesce(j.detail->>'vehicle_number', j.snap->>'vehicle_number'),
+               'invoice_number',  coalesce(pi.invoice_number, j.detail->>'invoice_number', j.snap->>'invoice_number'),
+               'purchase_kind',   coalesce(pi.kind, j.detail->>'purchase_kind', j.snap->>'purchase_kind'),
+               -- When it happened: a purchase's invoice date, a spare's work done, a move's time.
+               'invoice_date',    coalesce(pi.invoice_date::text, j.detail->>'invoice_date', j.snap->>'invoice_date'),
+               'work_done_at',    coalesce(i.completed_at::text, j.snap->>'work_done_at'),
+               'moved_at',        CASE WHEN coalesce(j.c_family, j.snap->>'family') = 'transfer'
+                                       THEN coalesce(j.first_at::text, j.snap->>'moved_at') END,
+               -- A correction to a record from before the audit started.
+               'record_before_start',
+                   CASE coalesce(j.c_family, j.snap->>'family')
+                       WHEN 'purchase' THEN coalesce(pi.created_at < a.started_at,
+                                                     (j.snap->>'record_before_start')::boolean, false)
+                       WHEN 'spare'    THEN coalesce(NOT ('spare_drawn' = ANY (j.kinds)),
+                                                     (j.snap->>'record_before_start')::boolean, false)
+                       ELSE false END,
+               'entered_at',      coalesce(j.last_at::text, j.snap->>'entered_at'),
+               'entered_by',      coalesce(j.recorded_by, j.snap->>'entered_by'),
+               'quantity_now',    coalesce(j.qty_now, 0),
+               'taken',           j.act_id IS NOT NULL,
+               'quantity_taken',  j.qty_taken,
+               'taken_at',        j.taken_at,
+               'taken_by',        j.taken_by,
+               'changed',         j.act_id IS NOT NULL AND coalesce(j.qty_now, 0) <> j.qty_taken,
+               'on_sheet',        EXISTS (SELECT 1 FROM public.stock_audit_items it
+                                          WHERE it.audit_id = p_audit_id AND it.part_id = j.part_id
+                                            AND it.company = j.company)
+           ))
+    FROM   j
+    CROSS  JOIN a
+    LEFT   JOIN public.parts p ON p.id = j.part_id
+    LEFT   JOIN public.purchase_invoices pi
+           ON coalesce(j.c_family, j.snap->>'family') = 'purchase'
+          AND pi.id = coalesce(j.parent_id, (j.snap->>'parent_id')::uuid)
+    LEFT   JOIN public.issues i
+           ON coalesce(j.c_family, j.snap->>'family') = 'spare'
+          AND i.id = coalesce(j.detail->>'issue_id', j.snap->>'issue_id')::uuid
+    WHERE  coalesce(j.qty_now, 0) <> 0 OR j.act_id IS NOT NULL
+    ORDER  BY coalesce(j.last_at::text, j.snap->>'entered_at'), p.name
+$$;
+
+
+ALTER FUNCTION public.audit_late_entries_now(p_audit_id uuid) OWNER TO postgres;
+
+--
+-- Name: audit_late_entry_rows(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.audit_late_entry_rows(p_audit_id uuid) RETURNS TABLE(source_id uuid, part_id uuid, company text, quantity numeric, family text, kinds text[], reference text, parent_id uuid, detail jsonb, first_at timestamp with time zone, last_at timestamp with time zone, recorded_by text)
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT m.source_id, m.part_id, m.company,
+           sum(m.quantity),
+           CASE WHEN min(m.kind) LIKE 'purchase%' THEN 'purchase'
+                WHEN min(m.kind) LIKE 'spare%'    THEN 'spare'
+                ELSE 'transfer' END,
+           array_agg(DISTINCT m.kind ORDER BY m.kind),
+           (array_agg(m.reference ORDER BY m.recorded_at DESC))[1],
+           (array_agg(m.parent_id ORDER BY m.recorded_at DESC))[1],
+           (array_agg(m.detail ORDER BY m.recorded_at DESC))[1],
+           min(m.recorded_at), max(m.recorded_at),
+           string_agg(DISTINCT nullif(m.performed_by_name, ''), ', ')
+    FROM   public.stock_audits a
+    JOIN   public.stock_movements m
+           ON  m.location_id = a.location_id
+           AND m.recorded_at > (a.started_at AT TIME ZONE 'UTC')
+           AND (a.completed_at IS NULL OR m.recorded_at <= (a.completed_at AT TIME ZONE 'UTC'))
+    WHERE  a.id = p_audit_id
+      AND  m.kind NOT IN ('opening', 'audit_difference')
+      AND  m.source_id IS NOT NULL
+    GROUP  BY m.source_id, m.part_id, m.company
+$$;
+
+
+ALTER FUNCTION public.audit_late_entry_rows(p_audit_id uuid) OWNER TO postgres;
+
+--
+-- Name: audit_signed_qty(numeric); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.audit_signed_qty(p numeric) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    AS $$ SELECT CASE WHEN p > 0 THEN '+' ELSE '' END || trim_scale(p)::text $$;
+
+
+ALTER FUNCTION public.audit_signed_qty(p numeric) OWNER TO postgres;
+
+--
 -- Name: backfill_transfers_on_assignment(); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -4152,6 +4313,7 @@ DECLARE
     v_unexplained integer;
     v_no_cost     integer;
     v_no_cost_names text;
+    v_changed     text;
     v_audit_ref   text;
 BEGIN
     SELECT role, name INTO v_role, v_name FROM public.users WHERE id = auth.uid();
@@ -4167,6 +4329,12 @@ BEGIN
     END IF;
     IF v_status <> 'review' THEN
         RAISE EXCEPTION 'Only an audit under review can be completed. This one is %.', v_status;
+    END IF;
+
+    -- MAIN-248: an entry taken in that has changed since must be taken in again first.
+    v_changed := public.audit_late_changed_message(p_audit_id);
+    IF v_changed IS NOT NULL THEN
+        RAISE EXCEPTION '%', v_changed USING HINT = 'LATE_ENTRY_CHANGED';
     END IF;
 
     SELECT count(*) INTO v_unexplained
@@ -4261,7 +4429,7 @@ BEGIN
         END IF;
 
         UPDATE public.stock_audit_items
-        SET moved_during_audit  = v_live - r.system_qty,
+        SET moved_during_audit  = v_live - (r.system_qty + r.late_qty),
             applied_delta       = COALESCE(r.variance, 0),
             final_qty           = v_live + COALESCE(r.variance, 0),
             unit_value_snapshot = v_unit_value,
@@ -5120,6 +5288,31 @@ $$;
 
 
 ALTER FUNCTION public.get_advance_statement(p_company text, p_person text) OWNER TO postgres;
+
+--
+-- Name: get_audit_late_entries(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.get_audit_late_entries(p_audit_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.users u
+                   WHERE u.id = auth.uid() AND u.role IN ('finance', 'super_admin', 'maintenance_exec')) THEN
+        RAISE EXCEPTION 'Only finance, a super admin or a maintenance exec can see an audit''s late entries.';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.stock_audits WHERE id = p_audit_id) THEN
+        RAISE EXCEPTION 'That audit no longer exists.';
+    END IF;
+    RETURN jsonb_build_object(
+        'checked_at', now(),
+        'entries',    coalesce((SELECT jsonb_agg(e) FROM public.audit_late_entries_now(p_audit_id) e), '[]'::jsonb));
+END;
+$$;
+
+
+ALTER FUNCTION public.get_audit_late_entries(p_audit_id uuid) OWNER TO postgres;
 
 --
 -- Name: get_batch_scrap(uuid); Type: FUNCTION; Schema: public; Owner: postgres
@@ -14897,7 +15090,7 @@ CREATE TABLE public.stock_audit_items (
     unit_snapshot text DEFAULT 'pcs'::text NOT NULL,
     system_qty numeric(10,2) DEFAULT 0 NOT NULL,
     counted_qty numeric(10,2),
-    variance numeric(10,2) GENERATED ALWAYS AS ((counted_qty - system_qty)) STORED,
+    variance numeric(10,2) GENERATED ALWAYS AS ((counted_qty - (system_qty + late_qty))) STORED,
     was_found_row boolean DEFAULT false NOT NULL,
     reason text,
     reason_notes text,
@@ -14908,6 +15101,8 @@ CREATE TABLE public.stock_audit_items (
     variance_value numeric(14,2),
     company text DEFAULT 'nvs_travels'::text NOT NULL,
     found_unit_cost numeric(12,2),
+    late_qty numeric(10,2) DEFAULT 0 NOT NULL,
+    added_from_late_entry boolean DEFAULT false NOT NULL,
     CONSTRAINT stock_audit_items_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
     CONSTRAINT stock_audit_items_counted_nonneg CHECK (((counted_qty IS NULL) OR (counted_qty >= (0)::numeric))),
     CONSTRAINT stock_audit_items_found_unit_cost_check CHECK (((found_unit_cost IS NULL) OR (found_unit_cost > (0)::numeric))),
@@ -14928,7 +15123,7 @@ COMMENT ON TABLE public.stock_audit_items IS 'One counted part per audit. system
 -- Name: COLUMN stock_audit_items.system_qty; Type: COMMENT; Schema: public; Owner: postgres
 --
 
-COMMENT ON COLUMN public.stock_audit_items.system_qty IS 'What the app believed was here when the count sheet was generated. Never updated.';
+COMMENT ON COLUMN public.stock_audit_items.system_qty IS 'What the app believed was here when the count sheet was generated. Never updated. Expected = system_qty + late_qty (MAIN-248).';
 
 
 --
@@ -14978,6 +15173,20 @@ COMMENT ON COLUMN public.stock_audit_items.company IS 'Whose stock this line cou
 --
 
 COMMENT ON COLUMN public.stock_audit_items.found_unit_cost IS 'MAIN-245: cost per unit incl. GST of stock found (variance above 0), entered on the review screen. The found lot''s cost in part_cost_lots, and the line''s value at completion. Required to complete; cleared when a corrected sheet changes the count.';
+
+
+--
+-- Name: COLUMN stock_audit_items.late_qty; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.late_qty IS 'MAIN-248: the late entries taken in for this part and company, at the figures they had when taken in. Set only by update_audit_late_entries.';
+
+
+--
+-- Name: COLUMN stock_audit_items.added_from_late_entry; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.added_from_late_entry IS 'MAIN-248: the line was added because a late entry was taken in for a part that was neither printed nor found (counted 0).';
 
 
 --
@@ -15425,6 +15634,7 @@ DECLARE
     v_name     text;
     v_status   text;
     v_location uuid;
+    v_started  timestamp without time zone;
     r          RECORD;
     v_blank    integer;
 BEGIN
@@ -15433,7 +15643,7 @@ BEGIN
         RAISE EXCEPTION 'Only finance or a super admin can upload a count sheet.';
     END IF;
 
-    SELECT status, location_id INTO v_status, v_location
+    SELECT status, location_id, started_at INTO v_status, v_location, v_started
     FROM   public.stock_audits WHERE id = p_audit_id FOR UPDATE;
 
     IF v_status IS NULL THEN
@@ -15482,7 +15692,14 @@ BEGIN
                 unit_snapshot, system_qty, counted_qty, was_found_row
             )
             SELECT p_audit_id, p.id, r.company, p.name, p.part_number, COALESCE(p.unit, 'pcs'),
-                   COALESCE(ps.quantity, 0), r.counted_qty, true
+                   -- MAIN-248: what the app held when the sheet was frozen, not at upload —
+                   -- stock now less every change recorded since the audit started.
+                   COALESCE(ps.quantity, 0) - COALESCE((
+                       SELECT sum(m.quantity) FROM public.stock_movements m
+                       WHERE  m.part_id = p.id AND m.location_id = v_location AND m.company = r.company
+                         AND  m.kind <> 'opening'
+                         AND  m.recorded_at > (v_started AT TIME ZONE 'UTC')), 0),
+                   r.counted_qty, true
             FROM   public.parts p
             LEFT   JOIN public.part_stock ps
                    ON ps.part_id = p.id AND ps.location_id = v_location AND ps.company = r.company
@@ -15497,6 +15714,17 @@ BEGIN
     -- A corrected sheet (MAIN-133) replaces the earlier upload: a found row it no longer
     -- has is dropped, with its reasons (ON DELETE CASCADE). Printed lines are never
     -- dropped; the check below requires every one of them.
+    -- MAIN-248: a line with late entries taken in is kept, counted 0, never dropped.
+    UPDATE public.stock_audit_items i
+    SET    counted_qty = 0, was_found_row = false, added_from_late_entry = true
+    WHERE  i.audit_id = p_audit_id
+      AND  i.was_found_row
+      AND  i.late_qty <> 0
+      AND  NOT EXISTS (
+               SELECT 1 FROM jsonb_array_elements(p_counts) AS elem
+               WHERE  (elem->>'part_id')::uuid = i.part_id
+                 AND  NULLIF(elem->>'company', '') = i.company);
+
     DELETE FROM public.stock_audit_items i
     WHERE  i.audit_id = p_audit_id
       AND  i.was_found_row
@@ -16402,6 +16630,159 @@ ALTER FUNCTION public.unit_counted_whole(p_unit text) OWNER TO postgres;
 
 COMMENT ON FUNCTION public.unit_counted_whole(p_unit text) IS 'MAIN-234: true when a part in this unit is counted in whole numbers (Part Units tick, matched ignoring capitals; a unit not in Part Units counts as whole numbers — decision D3). A NULL unit is the parts default, pcs.';
 
+
+--
+-- Name: update_audit_late_entries(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.update_audit_late_entries(p_audit_id uuid, p_change jsonb) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_role     text;
+    v_name     text;
+    v_status   text;
+    v_note     text := nullif(btrim(coalesce(p_change->>'note', '')), '');
+    v_update   uuid;
+    v_in       integer := 0;
+    v_out      integer := 0;
+    k          record;
+    e          jsonb;
+    v_active   record;
+    l          record;
+    v_old_var  numeric;
+    v_new_var  numeric;
+    v_late     numeric;
+    v_touched  jsonb := '[]'::jsonb;
+BEGIN
+    SELECT role, name INTO v_role, v_name FROM public.users WHERE id = auth.uid();
+    IF v_role IS NULL OR v_role NOT IN ('finance', 'super_admin') THEN
+        RAISE EXCEPTION 'Only finance or a super admin can update the expected qty.'
+            USING HINT = 'LATE_ENTRY_NOT_ALLOWED';
+    END IF;
+
+    SELECT status INTO v_status FROM public.stock_audits WHERE id = p_audit_id FOR UPDATE;
+    IF v_status IS NULL THEN
+        RAISE EXCEPTION 'That audit no longer exists.';
+    END IF;
+    IF v_status <> 'review' THEN
+        RAISE EXCEPTION 'Late entries can only be taken in while the audit is under review. This one is %.', v_status;
+    END IF;
+
+    INSERT INTO public.stock_audit_late_updates (audit_id, note, performed_by, performed_by_name)
+    VALUES (p_audit_id, v_note, auth.uid(), coalesce(v_name, ''))
+    RETURNING id INTO v_update;
+
+    -- Taken out.
+    FOR k IN
+        SELECT (x->>'source_id')::uuid AS source_id, (x->>'part_id')::uuid AS part_id, x->>'company' AS company
+        FROM   jsonb_array_elements(coalesce(p_change->'take_out', '[]'::jsonb)) x
+    LOOP
+        UPDATE public.stock_audit_late_entries
+        SET    taken_out_update_id = v_update, taken_out_reason = 'unticked'
+        WHERE  audit_id = p_audit_id AND source_id = k.source_id AND part_id = k.part_id
+          AND  company = k.company AND taken_out_update_id IS NULL;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'One of the entries you unticked is not taken in. Check for new entries and try again.'
+                USING HINT = 'LATE_ENTRY_STALE';
+        END IF;
+        v_out := v_out + 1;
+        v_touched := v_touched || jsonb_build_object('part_id', k.part_id, 'company', k.company);
+    END LOOP;
+
+    -- Taken in, at the figure the stock record has now.
+    FOR k IN
+        SELECT (x->>'source_id')::uuid AS source_id, (x->>'part_id')::uuid AS part_id, x->>'company' AS company
+        FROM   jsonb_array_elements(coalesce(p_change->'take_in', '[]'::jsonb)) x
+    LOOP
+        e := NULL;
+        SELECT n INTO e FROM public.audit_late_entries_now(p_audit_id) n
+        WHERE  (n->>'source_id')::uuid = k.source_id AND (n->>'part_id')::uuid = k.part_id
+          AND  n->>'company' = k.company;
+
+        IF e IS NULL OR (e->>'quantity_now')::numeric = 0 THEN
+            RAISE EXCEPTION 'One of the entries you ticked no longer changes stock at this workshop. Check for new entries and try again.'
+                USING HINT = 'LATE_ENTRY_STALE';
+        END IF;
+        IF e->>'family' = 'spare' AND v_note IS NULL THEN
+            RAISE EXCEPTION 'Say why the job card''s spares were entered after the audit started.'
+                USING HINT = 'LATE_ENTRY_NOTE_REQUIRED';
+        END IF;
+
+        SELECT * INTO v_active FROM public.stock_audit_late_entries
+        WHERE  audit_id = p_audit_id AND source_id = k.source_id AND part_id = k.part_id
+          AND  company = k.company AND taken_out_update_id IS NULL;
+
+        CONTINUE WHEN v_active.id IS NOT NULL AND v_active.quantity = (e->>'quantity_now')::numeric;
+
+        IF v_active.id IS NOT NULL THEN
+            UPDATE public.stock_audit_late_entries
+            SET    taken_out_update_id = v_update, taken_out_reason = 'replaced'
+            WHERE  id = v_active.id;
+        END IF;
+
+        INSERT INTO public.stock_audit_late_entries (audit_id, source_id, part_id, company, quantity, entry, taken_in_update_id)
+        VALUES (p_audit_id, k.source_id, k.part_id, k.company, (e->>'quantity_now')::numeric,
+                e - 'taken' - 'quantity_taken' - 'taken_at' - 'taken_by' - 'changed' - 'on_sheet' - 'quantity_now',
+                v_update);
+        v_in := v_in + 1;
+        v_touched := v_touched || jsonb_build_object('part_id', k.part_id, 'company', k.company);
+    END LOOP;
+
+    IF v_in + v_out = 0 THEN
+        RAISE EXCEPTION 'Nothing to update: every ticked entry is already taken in at its current figure.'
+            USING HINT = 'LATE_ENTRY_NOTHING';
+    END IF;
+
+    -- Each line touched: add it if the part has no line, set Expected, and clear the reasons
+    -- and cost per unit where the difference changed (as a corrected sheet does).
+    FOR l IN SELECT DISTINCT (x->>'part_id')::uuid AS part_id, x->>'company' AS company
+             FROM jsonb_array_elements(v_touched) x
+    LOOP
+        IF NOT EXISTS (SELECT 1 FROM public.stock_audit_items
+                       WHERE audit_id = p_audit_id AND part_id = l.part_id AND company = l.company) THEN
+            INSERT INTO public.stock_audit_items (
+                audit_id, part_id, company, part_name_snapshot, part_number_snapshot, unit_snapshot,
+                system_qty, counted_qty, added_from_late_entry
+            )
+            SELECT p_audit_id, p.id, l.company, p.name, p.part_number, coalesce(p.unit, 'pcs'), 0, 0, true
+            FROM   public.parts p WHERE p.id = l.part_id;
+        END IF;
+
+        SELECT coalesce(sum(quantity), 0) INTO v_late
+        FROM   public.stock_audit_late_entries
+        WHERE  audit_id = p_audit_id AND part_id = l.part_id AND company = l.company
+          AND  taken_out_update_id IS NULL;
+
+        SELECT variance INTO v_old_var FROM public.stock_audit_items
+        WHERE  audit_id = p_audit_id AND part_id = l.part_id AND company = l.company;
+
+        UPDATE public.stock_audit_items SET late_qty = v_late
+        WHERE  audit_id = p_audit_id AND part_id = l.part_id AND company = l.company
+        RETURNING variance INTO v_new_var;
+
+        IF v_new_var IS DISTINCT FROM v_old_var THEN
+            DELETE FROM public.stock_audit_item_reasons r
+            USING  public.stock_audit_items it
+            WHERE  r.audit_item_id = it.id AND it.audit_id = p_audit_id
+              AND  it.part_id = l.part_id AND it.company = l.company;
+            UPDATE public.stock_audit_items SET found_unit_cost = NULL
+            WHERE  audit_id = p_audit_id AND part_id = l.part_id AND company = l.company;
+        END IF;
+
+        -- A line added for an entry that is no longer taken in goes again.
+        DELETE FROM public.stock_audit_items
+        WHERE  audit_id = p_audit_id AND part_id = l.part_id AND company = l.company
+          AND  added_from_late_entry AND late_qty = 0 AND counted_qty = 0;
+    END LOOP;
+
+    RETURN jsonb_build_object('update_id', v_update, 'taken_in', v_in, 'taken_out', v_out);
+END;
+$$;
+
+
+ALTER FUNCTION public.update_audit_late_entries(p_audit_id uuid, p_change jsonb) OWNER TO postgres;
 
 --
 -- Name: update_ticket_status_on_issue_change(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -21776,6 +22157,58 @@ COMMENT ON TABLE public.stock_audit_item_reasons IS 'Why a counted part differed
 
 
 --
+-- Name: stock_audit_late_entries; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.stock_audit_late_entries (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    audit_id uuid NOT NULL,
+    source_id uuid NOT NULL,
+    part_id uuid NOT NULL,
+    company text NOT NULL,
+    quantity numeric(10,2) NOT NULL,
+    entry jsonb DEFAULT '{}'::jsonb NOT NULL,
+    taken_in_update_id uuid NOT NULL,
+    taken_out_update_id uuid,
+    taken_out_reason text,
+    CONSTRAINT stock_audit_late_entries_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
+    CONSTRAINT stock_audit_late_entries_out_reason_check CHECK (((taken_out_reason IS NULL) OR (taken_out_reason = ANY (ARRAY['unticked'::text, 'replaced'::text]))))
+);
+
+
+ALTER TABLE public.stock_audit_late_entries OWNER TO postgres;
+
+--
+-- Name: TABLE stock_audit_late_entries; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.stock_audit_late_entries IS 'MAIN-248: a late entry (one stock_movements source, one part and company) taken into an audit at quantity, and when it was taken out (unticked, or replaced by its new figure). entry snapshots what the screens show, so the record survives the source being deleted. source_id is not a foreign key.';
+
+
+--
+-- Name: stock_audit_late_updates; Type: TABLE; Schema: public; Owner: postgres
+--
+
+CREATE TABLE public.stock_audit_late_updates (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    audit_id uuid NOT NULL,
+    note text,
+    performed_by uuid,
+    performed_by_name text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+ALTER TABLE public.stock_audit_late_updates OWNER TO postgres;
+
+--
+-- Name: TABLE stock_audit_late_updates; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON TABLE public.stock_audit_late_updates IS 'MAIN-248: each press of "Update expected qty" — who, when, the note.';
+
+
+--
 -- Name: stock_audits; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -23639,6 +24072,22 @@ ALTER TABLE ONLY public.stock_audit_items
 
 
 --
+-- Name: stock_audit_late_entries stock_audit_late_entries_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stock_audit_late_entries
+    ADD CONSTRAINT stock_audit_late_entries_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: stock_audit_late_updates stock_audit_late_updates_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stock_audit_late_updates
+    ADD CONSTRAINT stock_audit_late_updates_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: stock_audits stock_audits_pkey; Type: CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -25111,6 +25560,27 @@ CREATE INDEX stock_audit_items_audit_idx ON public.stock_audit_items USING btree
 --
 
 CREATE INDEX stock_audit_items_part_idx ON public.stock_audit_items USING btree (part_id);
+
+
+--
+-- Name: stock_audit_late_entries_active_key; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE UNIQUE INDEX stock_audit_late_entries_active_key ON public.stock_audit_late_entries USING btree (audit_id, source_id, part_id, company) WHERE (taken_out_update_id IS NULL);
+
+
+--
+-- Name: stock_audit_late_entries_audit_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX stock_audit_late_entries_audit_idx ON public.stock_audit_late_entries USING btree (audit_id);
+
+
+--
+-- Name: stock_audit_late_updates_audit_idx; Type: INDEX; Schema: public; Owner: postgres
+--
+
+CREATE INDEX stock_audit_late_updates_audit_idx ON public.stock_audit_late_updates USING btree (audit_id);
 
 
 --
@@ -27016,6 +27486,38 @@ ALTER TABLE ONLY public.stock_audit_items
 
 
 --
+-- Name: stock_audit_late_entries stock_audit_late_entries_audit_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stock_audit_late_entries
+    ADD CONSTRAINT stock_audit_late_entries_audit_id_fkey FOREIGN KEY (audit_id) REFERENCES public.stock_audits(id) ON DELETE CASCADE;
+
+
+--
+-- Name: stock_audit_late_entries stock_audit_late_entries_taken_in_update_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stock_audit_late_entries
+    ADD CONSTRAINT stock_audit_late_entries_taken_in_update_id_fkey FOREIGN KEY (taken_in_update_id) REFERENCES public.stock_audit_late_updates(id) ON DELETE CASCADE;
+
+
+--
+-- Name: stock_audit_late_entries stock_audit_late_entries_taken_out_update_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stock_audit_late_entries
+    ADD CONSTRAINT stock_audit_late_entries_taken_out_update_id_fkey FOREIGN KEY (taken_out_update_id) REFERENCES public.stock_audit_late_updates(id) ON DELETE CASCADE;
+
+
+--
+-- Name: stock_audit_late_updates stock_audit_late_updates_audit_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
+--
+
+ALTER TABLE ONLY public.stock_audit_late_updates
+    ADD CONSTRAINT stock_audit_late_updates_audit_id_fkey FOREIGN KEY (audit_id) REFERENCES public.stock_audits(id) ON DELETE CASCADE;
+
+
+--
 -- Name: stock_audits stock_audits_cancelled_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: postgres
 --
 
@@ -27695,6 +28197,20 @@ CREATE POLICY "Exec and finance read supplier payments" ON public.supplier_payme
 CREATE POLICY "Exec and finance update vehicles" ON public.vehicles FOR UPDATE USING ((EXISTS ( SELECT 1
    FROM public.users
   WHERE ((users.id = auth.uid()) AND (users.role = ANY (ARRAY['maintenance_exec'::text, 'finance'::text, 'super_admin'::text]))))));
+
+
+--
+-- Name: stock_audit_late_entries Exec and finance view audit late entries; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY "Exec and finance view audit late entries" ON public.stock_audit_late_entries FOR SELECT TO authenticated USING ((public.is_maintenance_exec() OR public.is_finance()));
+
+
+--
+-- Name: stock_audit_late_updates Exec and finance view audit late updates; Type: POLICY; Schema: public; Owner: postgres
+--
+
+CREATE POLICY "Exec and finance view audit late updates" ON public.stock_audit_late_updates FOR SELECT TO authenticated USING ((public.is_maintenance_exec() OR public.is_finance()));
 
 
 --
@@ -28716,6 +29232,18 @@ ALTER TABLE public.stock_audit_item_reasons ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE public.stock_audit_items ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: stock_audit_late_entries; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.stock_audit_late_entries ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: stock_audit_late_updates; Type: ROW SECURITY; Schema: public; Owner: postgres
+--
+
+ALTER TABLE public.stock_audit_late_updates ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: stock_audits; Type: ROW SECURITY; Schema: public; Owner: postgres
@@ -29847,6 +30375,39 @@ GRANT ALL ON FUNCTION public.assert_vehicle_assigned(p_registration text) TO ser
 
 
 --
+-- Name: FUNCTION audit_late_changed_message(p_audit_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.audit_late_changed_message(p_audit_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.audit_late_changed_message(p_audit_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION audit_late_entries_now(p_audit_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.audit_late_entries_now(p_audit_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.audit_late_entries_now(p_audit_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION audit_late_entry_rows(p_audit_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.audit_late_entry_rows(p_audit_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.audit_late_entry_rows(p_audit_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION audit_signed_qty(p numeric); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.audit_signed_qty(p numeric) TO anon;
+GRANT ALL ON FUNCTION public.audit_signed_qty(p numeric) TO authenticated;
+GRANT ALL ON FUNCTION public.audit_signed_qty(p numeric) TO service_role;
+
+
+--
 -- Name: FUNCTION backfill_transfers_on_assignment(); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -30287,6 +30848,15 @@ GRANT ALL ON FUNCTION public.get_advance_repayment_choices(p_company text, p_per
 REVOKE ALL ON FUNCTION public.get_advance_statement(p_company text, p_person text) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.get_advance_statement(p_company text, p_person text) TO authenticated;
 GRANT ALL ON FUNCTION public.get_advance_statement(p_company text, p_person text) TO service_role;
+
+
+--
+-- Name: FUNCTION get_audit_late_entries(p_audit_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.get_audit_late_entries(p_audit_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_audit_late_entries(p_audit_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.get_audit_late_entries(p_audit_id uuid) TO service_role;
 
 
 --
@@ -32309,6 +32879,15 @@ GRANT ALL ON FUNCTION public.unit_counted_whole(p_unit text) TO service_role;
 
 
 --
+-- Name: FUNCTION update_audit_late_entries(p_audit_id uuid, p_change jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.update_audit_late_entries(p_audit_id uuid, p_change jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.update_audit_late_entries(p_audit_id uuid, p_change jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.update_audit_late_entries(p_audit_id uuid, p_change jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION update_ticket_status_on_issue_change(); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -33199,6 +33778,24 @@ GRANT ALL ON TABLE public.spare_transfers TO service_role;
 GRANT ALL ON TABLE public.stock_audit_item_reasons TO anon;
 GRANT ALL ON TABLE public.stock_audit_item_reasons TO authenticated;
 GRANT ALL ON TABLE public.stock_audit_item_reasons TO service_role;
+
+
+--
+-- Name: TABLE stock_audit_late_entries; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT SELECT,REFERENCES,TRIGGER,MAINTAIN ON TABLE public.stock_audit_late_entries TO anon;
+GRANT SELECT,REFERENCES,TRIGGER,MAINTAIN ON TABLE public.stock_audit_late_entries TO authenticated;
+GRANT ALL ON TABLE public.stock_audit_late_entries TO service_role;
+
+
+--
+-- Name: TABLE stock_audit_late_updates; Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT SELECT,REFERENCES,TRIGGER,MAINTAIN ON TABLE public.stock_audit_late_updates TO anon;
+GRANT SELECT,REFERENCES,TRIGGER,MAINTAIN ON TABLE public.stock_audit_late_updates TO authenticated;
+GRANT ALL ON TABLE public.stock_audit_late_updates TO service_role;
 
 
 --
