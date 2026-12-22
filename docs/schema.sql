@@ -15163,10 +15163,21 @@ BEGIN
             WHERE  p.id = r.part_id;
 
             IF NOT FOUND THEN
-                RAISE EXCEPTION 'A part written onto the sheet is not in the catalogue. Add it under Parts Catalog first, then upload again.';
+                RAISE EXCEPTION 'A part written onto the sheet is no longer in the catalogue. Choose the file again.';
             END IF;
         END IF;
     END LOOP;
+
+    -- A corrected sheet (MAIN-133) replaces the earlier upload: a found row it no longer
+    -- has is dropped, with its reasons (ON DELETE CASCADE). Printed lines are never
+    -- dropped; the check below requires every one of them.
+    DELETE FROM public.stock_audit_items i
+    WHERE  i.audit_id = p_audit_id
+      AND  i.was_found_row
+      AND  NOT EXISTS (
+               SELECT 1 FROM jsonb_array_elements(p_counts) AS elem
+               WHERE  (elem->>'part_id')::uuid = i.part_id
+                 AND  NULLIF(elem->>'company', '') = i.company);
 
     -- Nothing printed on the sheet may come back blank.
     SELECT count(*) INTO v_blank

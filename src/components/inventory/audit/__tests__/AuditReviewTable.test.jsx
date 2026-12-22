@@ -23,6 +23,11 @@ vi.mock('../../../../hooks/useStockAudits', () => ({
     useCancelStockAudit: () => ({ mutateAsync: cancelAudit, isPending: false }),
 }))
 
+// The corrected-sheet popup (MAIN-133) reaches the database; here only whether it opens matters.
+vi.mock('../UploadCountSheetModal', () => ({
+    default: ({ replacing }) => <div>{replacing ? 'Upload Corrected Sheet' : 'Upload Count Sheet'}</div>,
+}))
+
 import AuditReviewTable from '../AuditReviewTable'
 import { FeedbackProvider } from '../../../shared/Feedback'
 
@@ -140,5 +145,54 @@ describe('AuditReviewTable cancel', () => {
         await user.click(screen.getByRole('button', { name: 'Cancel this audit' }))
         await user.click(screen.getByRole('button', { name: 'Keep reviewing' }))
         expect(cancelAudit).not.toHaveBeenCalled()
+    })
+})
+
+describe('AuditReviewTable corrected sheet (MAIN-133)', () => {
+    beforeEach(() => saveReasons.mockClear())
+
+    const renderWithHeader = items => render(
+        <FeedbackProvider>
+            <AuditReviewTable
+                audit={{ id: 'audit-1', status: 'review', counts_uploaded_by_name: 'vijay', counts_uploaded_at: '2026-12-22T01:40:00Z' }}
+                items={items}
+                header={<span>AUD-3</span>}
+            />
+        </FeedbackProvider>,
+    )
+
+    it('no longer tells finance to cancel the audit when the wrong sheet was uploaded', () => {
+        renderTable([item()])
+        expect(screen.getByText(/If a count is wrong or the wrong sheet was uploaded, upload a corrected sheet; to start again from scratch, cancel this audit/)).toBeInTheDocument()
+        expect(screen.queryByText(/cancel this audit instead/)).not.toBeInTheDocument()
+    })
+
+    it('asks first, saves the reasons typed, then opens the corrected sheet upload', async () => {
+        const user = userEvent.setup()
+        renderWithHeader([item()])
+
+        await user.clear(quantities()[0])
+        await user.type(quantities()[0], '10')
+        await user.click(screen.getByRole('button', { name: /Upload a corrected sheet/ }))
+        expect(screen.getByText('Replace the uploaded count?')).toBeInTheDocument()
+        expect(screen.getByText(/The counts vijay uploaded on 22 Dec 2026 are replaced by the new sheet/)).toBeInTheDocument()
+
+        await user.click(screen.getByRole('button', { name: 'Choose the corrected sheet' }))
+        expect(saveReasons).toHaveBeenCalledTimes(1)
+        expect(screen.getByText('Upload Corrected Sheet')).toBeInTheDocument()
+    })
+
+    it('opens nothing and saves nothing when the question is cancelled', async () => {
+        const user = userEvent.setup()
+        renderWithHeader([item()])
+        await user.click(screen.getByRole('button', { name: /Upload a corrected sheet/ }))
+        await user.click(screen.getByRole('button', { name: 'Cancel' }))
+        expect(saveReasons).not.toHaveBeenCalled()
+        expect(screen.queryByText('Upload Corrected Sheet')).not.toBeInTheDocument()
+    })
+
+    it('has no corrected sheet button without the header (the exec view has none)', () => {
+        renderTable([item()])
+        expect(screen.queryByRole('button', { name: /Upload a corrected sheet/ })).not.toBeInTheDocument()
     })
 })

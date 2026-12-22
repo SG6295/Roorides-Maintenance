@@ -154,7 +154,7 @@ function CountingCard({ audit, items, parts, canAudit }) {
         <>
             <div className="bg-white rounded-lg shadow-sm p-6">
                 <div className="flex items-start justify-between gap-4 flex-wrap">
-                    <div>
+                    <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono text-sm font-semibold text-gray-900">{auditRef(audit)}</span>
                             <StatusBadge status={audit.status} />
@@ -165,7 +165,7 @@ function CountingCard({ audit, items, parts, canAudit }) {
                         <p className="text-sm text-gray-700 mt-2">
                             {items.length === 0
                                 ? 'This workshop holds no stock yet. Download the sheet and write in whatever is physically on the shelves — that becomes its opening stock.'
-                                : `${items.length} line${items.length === 1 ? '' : 's'} to count (one per part per company), plus blank rows for anything found that isn't listed.`}
+                                : `${items.length} line${items.length === 1 ? '' : 's'} to count (one per part per company), plus blank rows for anything found that isn't listed — copy its code from the sheet's Part catalogue tab.`}
                         </p>
                         {audit.notes && <p className="text-xs text-gray-500 mt-1">“{audit.notes}”</p>}
                     </div>
@@ -173,7 +173,7 @@ function CountingCard({ audit, items, parts, canAudit }) {
                     {canAudit && (
                         <div className="flex gap-2">
                             <button
-                                onClick={() => buildCountSheet({ audit, items, locationName: audit.location?.name })}
+                                onClick={() => buildCountSheet({ audit, items, parts, locationName: audit.location?.name })}
                                 className="flex items-center gap-2 px-3 py-2 text-sm border rounded-lg bg-white text-gray-700 hover:bg-gray-50 shadow-sm"
                             >
                                 <ArrowDownTrayIcon className="w-4 h-4" />
@@ -314,27 +314,43 @@ function LocationAudit({ location, canAudit, onViewAudit }) {
 
             {openAudit && !loadingItems && openAudit.status === 'review' && (
                 <div className="space-y-4">
-                    <div className="bg-white rounded-lg shadow-sm p-4 flex items-center gap-3 flex-wrap">
-                        <span className="font-mono text-sm font-semibold text-gray-900">{auditRef(openAudit)}</span>
-                        <StatusBadge status={openAudit.status} />
-                        <span className="text-sm text-gray-500">
-                            counted {openAudit.counts_uploaded_at
-                                ? formatDate(openAudit.counts_uploaded_at)
-                                : ''} by {openAudit.counts_uploaded_by_name || '—'}
-                        </span>
-                    </div>
                     {canAudit ? (
-                        <AuditReviewTable audit={openAudit} items={items} />
+                        <AuditReviewTable
+                            audit={openAudit}
+                            items={items}
+                            parts={parts}
+                            header={<ReviewHeader audit={openAudit} />}
+                        />
                     ) : (
-                        <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
-                            A count is under review by finance.
-                        </div>
+                        <>
+                            <div className="bg-white rounded-lg shadow-sm p-4 flex items-center gap-3 flex-wrap">
+                                <ReviewHeader audit={openAudit} />
+                            </div>
+                            <div className="bg-white rounded-lg shadow-sm p-12 text-center text-gray-400 text-sm">
+                                A count is under review by finance.
+                            </div>
+                        </>
                     )}
                 </div>
             )}
 
             {past.length > 0 && <PastAudits audits={past} onViewAudit={onViewAudit} />}
         </div>
+    )
+}
+
+/** The Under review audit's reference, status and who uploaded the count (the latest upload). */
+function ReviewHeader({ audit }) {
+    return (
+        <>
+            <span className="font-mono text-sm font-semibold text-gray-900">{auditRef(audit)}</span>
+            <StatusBadge status={audit.status} />
+            <span className="text-sm text-gray-500">
+                counted {audit.counts_uploaded_at
+                    ? formatDate(audit.counts_uploaded_at)
+                    : ''} by {audit.counts_uploaded_by_name || '—'}
+            </span>
+        </>
     )
 }
 

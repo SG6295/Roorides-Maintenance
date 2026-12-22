@@ -20,14 +20,20 @@ import { partRowLabel } from '../../utils/codeLabels'
  * If the upload fails the part is still added, and its line offers the camera again.
  * `withPictures={false}` leaves the pictures out — a job card invoice line (MAIN-214), where
  * pictures are not added (MAIN-177).
+ * `initial` fills the boxes (a found row on a stock audit count sheet, MAIN-133), `title`
+ * replaces "New part" and `note` is shown above the buttons; all three are optional.
  */
-export default function NewPartInlineForm({ parts = [], onCreated, onCancel, where = 'record_purchase', purchaseInvoiceId = null, onPicturesAdded, withPictures = true }) {
+export default function NewPartInlineForm({ parts = [], onCreated, onCancel, where = 'record_purchase', purchaseInvoiceId = null, onPicturesAdded, withPictures = true, initial = null, title = 'New part', note = null }) {
     const { data: partUnits = [] } = usePartUnits()
     const createPart = useCreatePart()
     const addPictures = useAddPartPictures()
     const toast = useToast()
     const [pictures, setPictures] = useState([])
-    const [form, setForm] = useState({ name: '', part_number: '', unit: 'pcs' })
+    const [form, setForm] = useState({
+        name: initial?.name ?? '',
+        part_number: initial?.part_number ?? '',
+        unit: initial?.unit || 'pcs',
+    })
     const [error, setError] = useState(null)
     const [takenBy, setTakenBy] = useState(null)
 
@@ -86,7 +92,7 @@ export default function NewPartInlineForm({ parts = [], onCreated, onCancel, whe
 
     return (
         <div className="border border-blue-300 rounded-lg p-2 bg-blue-50 space-y-1.5">
-            <p className="text-xs font-medium text-blue-700">New part</p>
+            <p className="text-xs font-medium text-blue-700">{title}</p>
             <input
                 autoFocus
                 type="text"
@@ -114,6 +120,7 @@ export default function NewPartInlineForm({ parts = [], onCreated, onCancel, whe
                 </div>
             </div>
             {withPictures && <PendingPictures value={pictures} onChange={setPictures} uploading={addPictures.isPending} />}
+            {note}
             {error && <p className="text-xs text-red-600">{error}</p>}
             <div className="flex gap-2 pt-0.5">
                 <button
