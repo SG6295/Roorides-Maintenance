@@ -2528,6 +2528,7 @@ export type Database = {
       }
       stock_audit_items: {
         Row: {
+          added_from_late_entry: boolean
           applied_delta: number | null
           audit_id: string
           company: string
@@ -2535,6 +2536,7 @@ export type Database = {
           final_qty: number | null
           found_unit_cost: number | null
           id: string
+          late_qty: number
           moved_during_audit: number | null
           part_id: string
           part_name_snapshot: string
@@ -2551,6 +2553,7 @@ export type Database = {
         }
         ComputedFields: "stock_audit_item_last_price"
         Insert: {
+          added_from_late_entry?: boolean
           applied_delta?: number | null
           audit_id: string
           company?: string
@@ -2558,6 +2561,7 @@ export type Database = {
           final_qty?: number | null
           found_unit_cost?: number | null
           id?: string
+          late_qty?: number
           moved_during_audit?: number | null
           part_id: string
           part_name_snapshot?: string
@@ -2572,6 +2576,7 @@ export type Database = {
           was_found_row?: boolean
         }
         Update: {
+          added_from_late_entry?: boolean
           applied_delta?: number | null
           audit_id?: string
           company?: string
@@ -2579,6 +2584,7 @@ export type Database = {
           final_qty?: number | null
           found_unit_cost?: number | null
           id?: string
+          late_qty?: number
           moved_during_audit?: number | null
           part_id?: string
           part_name_snapshot?: string
@@ -2605,6 +2611,104 @@ export type Database = {
             columns: ["part_id"]
             isOneToOne: false
             referencedRelation: "parts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      stock_audit_late_entries: {
+        Row: {
+          audit_id: string
+          company: string
+          entry: NonNullable<Json>
+          id: string
+          part_id: string
+          quantity: number
+          source_id: string
+          taken_in_update_id: string
+          taken_out_reason: string | null
+          taken_out_update_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          audit_id: string
+          company: string
+          entry?: NonNullable<Json>
+          id?: string
+          part_id: string
+          quantity: number
+          source_id: string
+          taken_in_update_id: string
+          taken_out_reason?: string | null
+          taken_out_update_id?: string | null
+        }
+        Update: {
+          audit_id?: string
+          company?: string
+          entry?: NonNullable<Json>
+          id?: string
+          part_id?: string
+          quantity?: number
+          source_id?: string
+          taken_in_update_id?: string
+          taken_out_reason?: string | null
+          taken_out_update_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "stock_audit_late_entries_audit_id_fkey"
+            columns: ["audit_id"]
+            isOneToOne: false
+            referencedRelation: "stock_audits"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stock_audit_late_entries_taken_in_update_id_fkey"
+            columns: ["taken_in_update_id"]
+            isOneToOne: false
+            referencedRelation: "stock_audit_late_updates"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stock_audit_late_entries_taken_out_update_id_fkey"
+            columns: ["taken_out_update_id"]
+            isOneToOne: false
+            referencedRelation: "stock_audit_late_updates"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      stock_audit_late_updates: {
+        Row: {
+          audit_id: string
+          created_at: string
+          id: string
+          note: string | null
+          performed_by: string | null
+          performed_by_name: string
+        }
+        ComputedFields: never
+        Insert: {
+          audit_id: string
+          created_at?: string
+          id?: string
+          note?: string | null
+          performed_by?: string | null
+          performed_by_name?: string
+        }
+        Update: {
+          audit_id?: string
+          created_at?: string
+          id?: string
+          note?: string | null
+          performed_by?: string | null
+          performed_by_name?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "stock_audit_late_updates_audit_id_fkey"
+            columns: ["audit_id"]
+            isOneToOne: false
+            referencedRelation: "stock_audits"
             referencedColumns: ["id"]
           },
         ]
@@ -4167,6 +4271,29 @@ export type Database = {
         Args: { p_registration: string }
         Returns: undefined
       }
+      audit_late_changed_message: {
+        Args: { p_audit_id: string }
+        Returns: string
+      }
+      audit_late_entries_now: { Args: { p_audit_id: string }; Returns: Json[] }
+      audit_late_entry_rows: {
+        Args: { p_audit_id: string }
+        Returns: {
+          company: string
+          detail: Json
+          family: string
+          first_at: string
+          kinds: string[]
+          last_at: string
+          parent_id: string
+          part_id: string
+          quantity: number
+          recorded_by: string
+          reference: string
+          source_id: string
+        }[]
+      }
+      audit_signed_qty: { Args: { p: number }; Returns: string }
       batch_activity_at: { Args: { p_batch_id: string }; Returns: string }
       batch_bill_line_keys: {
         Args: { p_keys: string[]; p_line: Json }
@@ -4366,6 +4493,7 @@ export type Database = {
           line_id: string
         }[]
       }
+      get_audit_late_entries: { Args: { p_audit_id: string }; Returns: Json }
       get_batch_scrap: { Args: { p_batch_id: string }; Returns: Json }
       get_blocking_scrap_for_issue_part: {
         Args: { p_issue_part_id: string }
@@ -5237,6 +5365,10 @@ export type Database = {
         Returns: number
       }
       unit_counted_whole: { Args: { p_unit: string }; Returns: boolean }
+      update_audit_late_entries: {
+        Args: { p_audit_id: string; p_change: Json }
+        Returns: Json
+      }
       user_names: {
         Args: { p_ids: string[] }
         Returns: {
