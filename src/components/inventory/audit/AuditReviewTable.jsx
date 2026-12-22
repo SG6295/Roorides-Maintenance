@@ -22,6 +22,16 @@ import {
     isMismatchExplained,
     savableAuditLines,
 } from '../../../utils/auditReasons'
+import {
+    FOUND_COST_LABEL,
+    isFoundLine,
+    initialCost,
+    costError,
+    costMissing,
+    costValue,
+    costSourceText,
+    missingCostHint,
+} from '../../../utils/auditFoundCost'
 import { useConfirm } from '../../../hooks/useFeedback'
 import { auditLineKey } from '../../../utils/auditSheet'
 import { companyShortLabel } from '../../../constants/vehicleCompanies'
@@ -72,6 +82,8 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
     const [showAll, setShowAll] = useState(false)
     const [expanded, setExpanded] = useState(null)
     const [edits, setEdits] = useState({})
+    // Cost per unit of stock found (MAIN-245), as typed; a line not typed into shows initialCost.
+    const [costs, setCosts] = useState({})
     const [error, setError] = useState(null)
     const [replacing, setReplacing] = useState(false)
 
@@ -101,20 +113,48 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
         setLines(item, linesFor(item).filter((_, i) => i !== index))
     }
 
-    const dirty = Object.keys(edits).length > 0
+    const costFor = item => costs[lineKey(item)] ?? initialCost(item)
+
+    function setCost(item, text) {
+        setError(null)
+        setCosts(prev => ({ ...prev, [lineKey(item)]: text }))
+    }
+
+    const foundLines = mismatches.filter(isFoundLine)
+
+    // Found lines whose box differs from what is saved — a prefill not yet saved counts, so Save
+    // progress and Complete keep it. A wrong figure is never sent; an emptied box clears it.
+    const costChanges = foundLines.flatMap(item => {
+        const text = costFor(item)
+        if (costError(text)) return []
+        const value = costValue(text)
+        return value === (item.found_unit_cost ?? null) ? [] : [{ item, value }]
+    })
+
+    const dirty = Object.keys(edits).length > 0 || costChanges.length > 0
 
     const unexplained = mismatches.filter(i => !isMismatchExplained(i.variance, linesFor(i)))
+    const needCost = foundLines.filter(i => costMissing(costFor(i)))
 
-    const pendingItems = () =>
-        Object.entries(edits).map(([key, lines]) => {
+    function pendingItems() {
+        const byKey = {}
+        for (const [key, lines] of Object.entries(edits)) {
             const [part_id, company] = key.split('|')
-            return { part_id, company, lines: savableAuditLines(lines) }
-        })
+            byKey[key] = { part_id, company, lines: savableAuditLines(lines) }
+        }
+        for (const { item, value } of costChanges) {
+            const key = lineKey(item)
+            byKey[key] = { ...(byKey[key] ?? { part_id: item.part_id, company: item.company }), unit_cost: value }
+        }
+        return Object.values(byKey)
+    }
 
     async function persistReasons() {
         if (!dirty) return
+        const sentCosts = costChanges.map(c => lineKey(c.item))
         await saveReasons.mutateAsync({ auditId: audit.id, items: pendingItems() })
         setEdits({})
+        setCosts(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => !sentCosts.includes(k))))
     }
 
     async function handleSave() {
@@ -134,7 +174,7 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
         const when = audit.counts_uploaded_at ? ` on ${formatDate(audit.counts_uploaded_at)}` : ''
         if (!(await confirm({
             title: 'Replace the uploaded count?',
-            message: `The counts ${who} uploaded${when} are replaced by the new sheet and every difference is worked out again. Reasons already typed stay on lines whose count doesn't change; they're cleared where it does. Found rows not on the new sheet are dropped. Stock doesn't change until the audit is completed.`,
+            message: `The counts ${who} uploaded${when} are replaced by the new sheet and every difference is worked out again. Reasons and costs per unit already typed stay on lines whose count doesn't change; they're cleared where it does. Found rows not on the new sheet are dropped. Stock doesn't change until the audit is completed.`,
             confirmLabel: 'Choose the corrected sheet',
             tone: 'primary',
         }))) return
@@ -192,6 +232,11 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                             {unexplained.length} still need reasons
                         </span>
                     )}
+                    {needCost.length > 0 && (
+                        <span className="text-xs px-2 py-1 bg-yellow-100 text-yellow-700 rounded-full">
+                            {needCost.length} still need{needCost.length === 1 ? 's' : ''} a cost
+                        </span>
+                    )}
                 </div>
                 <label className="flex items-center gap-2 text-sm text-gray-600">
                     <input
@@ -237,7 +282,8 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                                     return (
                                         <Fragment key={key}>
                                             <tr className={`align-top ${
-                                                item.variance !== 0 && !isMismatchExplained(item.variance, lines)
+                                                item.variance !== 0 && (!isMismatchExplained(item.variance, lines)
+                                                    || (isFoundLine(item) && costMissing(costFor(item))))
                                                     ? 'bg-yellow-50/50'
                                                     : 'hover:bg-gray-50'
                                             }`}>
@@ -347,6 +393,14 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                                                                     </span>
                                                                 )}
                                                             </div>
+                                                            {isFoundLine(item) && (
+                                                                <FoundCost
+                                                                    id={`found-cost-${key}`}
+                                                                    item={item}
+                                                                    text={costFor(item)}
+                                                                    onChange={text => setCost(item, text)}
+                                                                />
+                                                            )}
                                                         </div>
                                                     )}
                                                 </td>
@@ -421,12 +475,15 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                 </button>
                 <button
                     onClick={handleComplete}
-                    disabled={unexplained.length > 0 || busy}
+                    disabled={unexplained.length > 0 || needCost.length > 0 || busy}
                     className="px-5 py-2 bg-blue-600 text-white text-sm rounded-lg hover:bg-blue-700 disabled:opacity-50"
                 >
                     {completeAudit.isPending ? 'Completing…' : 'Accept losses & complete'}
                 </button>
             </div>
+            {needCost.length > 0 && (
+                <p className="text-xs text-red-600 text-right -mt-2">{missingCostHint(needCost.length)}</p>
+            )}
 
             {replacing && (
                 <UploadCountSheetModal
@@ -437,6 +494,34 @@ export default function AuditReviewTable({ audit, items, parts = [], header = nu
                     onClose={() => setReplacing(false)}
                 />
             )}
+        </div>
+    )
+}
+
+/** The cost per unit of stock found on one line (MAIN-245): required, prefilled, sourced. */
+function FoundCost({ id, item, text, onChange }) {
+    const error = costError(text)
+    return (
+        <div className="pt-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <label htmlFor={id} className="text-xs font-medium text-gray-700">{FOUND_COST_LABEL}</label>
+                <div className={`flex items-center border rounded-lg bg-white focus-within:ring-2 focus-within:ring-blue-500 ${
+                    error ? 'border-red-400' : costMissing(text) ? 'border-yellow-400' : ''
+                }`}>
+                    <span className="pl-2 text-sm text-gray-500">₹</span>
+                    <input
+                        id={id}
+                        type="text"
+                        inputMode="decimal"
+                        value={text}
+                        onChange={e => onChange(e.target.value)}
+                        placeholder="Required"
+                        className="w-28 px-2 py-1.5 text-sm text-right rounded-lg focus:outline-none"
+                    />
+                </div>
+                <span className="text-xs text-gray-500">{costSourceText(item, text)}</span>
+            </div>
+            {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
         </div>
     )
 }

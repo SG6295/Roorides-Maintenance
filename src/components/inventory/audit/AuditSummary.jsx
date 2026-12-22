@@ -6,6 +6,7 @@ import { TicketListSkeleton } from '../../shared/LoadingSkeleton'
 import { companyLabel, companyShortLabel } from '../../../constants/vehicleCompanies'
 import { PartName } from '../../shared/CodeName'
 import { formatPartCode } from '../../../utils/codeLabels'
+import { valueBasis } from '../../../utils/auditFoundCost'
 
 const rupees = n =>
     `₹${Math.abs(Number(n ?? 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -69,6 +70,7 @@ export default function AuditSummary({ audit }) {
             'Reasons': reasonsText(i),
             'Unit Value': i.unit_value_snapshot === null ? '' : Number(i.unit_value_snapshot),
             'Value': i.variance_value === null ? '' : Number(i.variance_value),
+            'Value Basis': valueBasis(i),
             'Found On Shelf': i.was_found_row ? 'Yes' : '',
         }))
         const ws = XLSX.utils.json_to_sheet(rows)
@@ -173,13 +175,18 @@ export default function AuditSummary({ audit }) {
                                             {Number(i.moved_during_audit ?? 0) === 0 ? '—' : signed(i.moved_during_audit)}
                                         </td>
                                         <td className="px-4 py-3 text-right text-gray-900">{fmt(i.final_qty)}</td>
-                                        <td className="px-4 py-3 text-right text-gray-600">
+                                        <td className="px-4 py-3 text-right text-gray-600" title={valueBasis(i) || 'Never purchased — not valued'}>
                                             {i.variance_value === null ? (
                                                 <span className="text-xs text-gray-400">not valued</span>
                                             ) : (
                                                 <span className={Number(i.variance_value) < 0 ? 'text-red-600' : ''}>
                                                     {rupees(i.variance_value)}
                                                 </span>
+                                            )}
+                                            {Number(i.variance) > 0 && i.unit_value_snapshot !== null && (
+                                                <div className="text-xs text-gray-400 whitespace-nowrap">
+                                                    {fmt(i.variance)} × {rupees(i.unit_value_snapshot)} entered (incl. GST)
+                                                </div>
                                             )}
                                         </td>
                                         <td className="px-4 py-3 space-y-1">

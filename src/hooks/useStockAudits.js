@@ -144,6 +144,7 @@ export function useStockAuditItems(auditId) {
                 .from('stock_audit_items')
                 .select(`
                     *,
+                    last_price:stock_audit_item_last_price,
                     part:parts(part_code, default_exclude_from_scrap),
                     reason_lines:stock_audit_item_reasons(
                         id, quantity, reason, notes, sort_order,
@@ -159,6 +160,7 @@ export function useStockAuditItems(auditId) {
                 system_qty: Number(row.system_qty ?? 0),
                 counted_qty: row.counted_qty === null ? null : Number(row.counted_qty),
                 variance: row.variance === null ? null : Number(row.variance),
+                found_unit_cost: row.found_unit_cost === null ? null : Number(row.found_unit_cost),
             }))
         },
     })
