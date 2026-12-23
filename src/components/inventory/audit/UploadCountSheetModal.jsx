@@ -5,11 +5,10 @@ import {
     ExclamationTriangleIcon,
     CheckCircleIcon,
 } from '@heroicons/react/24/outline'
-import { parseCountSheet, validateCountSheet } from '../../../utils/auditSheet'
+import { parseCountSheet, partsOfAudit, validateCountSheet } from '../../../utils/auditSheet'
 import { auditRef, useSubmitStockAuditCounts } from '../../../hooks/useStockAudits'
 import { usePartUnits } from '../../../hooks/useInventory'
 import { useToast } from '../../../hooks/useFeedback'
-import { companyShortLabel } from '../../../constants/vehicleCompanies'
 import { formatPartCode, partRowLabel } from '../../../utils/codeLabels'
 import { partNameKey } from '../../../utils/partName'
 import NewPartInlineForm from '../NewPartInlineForm'
@@ -75,7 +74,7 @@ export default function UploadCountSheetModal({ audit, items, parts, replacing =
         () => (checkedRows ? validateCountSheet(checkedRows, { audit, items, parts: catalogue, replacing }) : null),
         [checkedRows, audit, items, catalogue, replacing],
     )
-    const printedCount = items.filter(i => !i.was_found_row).length
+    const printedCount = partsOfAudit(items).filter(p => p.printed).length
 
     async function processFile(file) {
         setParseError(null)
@@ -113,11 +112,11 @@ export default function UploadCountSheetModal({ audit, items, parts, replacing =
 
     const rowErrors = result?.records.filter(r => r._errors.length > 0) ?? []
     const foundRows = result?.records.filter(r => r._isFound && r._errors.length === 0) ?? []
-    // One part may be written on several rows (one per company): count the parts.
+    // One new part may be written on several rows: count the parts.
     const newPartCount = new Set(
         (result?.records ?? []).filter(r => r._newPart).map(r => partNameKey(r._newPart.name) || r._newPart.part_number.toLowerCase())
     ).size
-    const mismatches = result?.records.filter(r => r._errors.length === 0 && r._variance !== 0) ?? []
+    const mismatches = result?.records.filter(r => r._errors.length === 0 && r._variance !== null && r._variance !== 0) ?? []
     const blocked = !result || result.fatal.length > 0 || rowErrors.length > 0
 
     async function handleSubmit() {
@@ -141,7 +140,7 @@ export default function UploadCountSheetModal({ audit, items, parts, replacing =
                         <h2 className="text-lg font-semibold text-gray-900">{replacing ? 'Upload Corrected Sheet' : 'Upload Count Sheet'}</h2>
                         <p className="text-xs text-gray-500 mt-0.5">
                             {step === STEPS.UPLOAD
-                                ? `${audit.location?.name} — ${printedCount} line${printedCount === 1 ? '' : 's'} to count (one per part per company)`
+                                ? `${audit.location?.name} — ${printedCount} line${printedCount === 1 ? '' : 's'} to count (one per part)`
                                 : `${result?.records.length ?? 0} rows read`}
                         </p>
                     </div>
@@ -188,9 +187,9 @@ export default function UploadCountSheetModal({ audit, items, parts, replacing =
 
                             <div className="text-xs text-gray-500 space-y-1">
                                 <p>Every printed row needs a number in <span className="font-mono">counted_qty</span> — a blank row is rejected rather than treated as zero.</p>
-                                <p>Anything found on the shelf but not listed goes on the blank rows at the foot of the sheet: write the part's code (e.g. PRT-57) or its name, Belongs to and the quantity. The sheet's Part catalogue tab lists every part with its code. A part that isn't in the catalogue at all can be added while you upload.</p>
+                                <p>Anything found on the shelf but not listed goes on the blank rows at the foot of the sheet: write the part's code (e.g. PRT-57) or its name, and the quantity. The sheet's Part catalogue tab lists every part with its code. A part that isn't in the catalogue at all can be added while you upload.</p>
                                 {replacing && (
-                                    <p>The counts uploaded {audit.counts_uploaded_by_name ? `by ${audit.counts_uploaded_by_name}` : 'earlier'} are replaced by this sheet. Reasons stay on lines whose count doesn't change.</p>
+                                    <p>The counts uploaded {audit.counts_uploaded_by_name ? `by ${audit.counts_uploaded_by_name}` : 'earlier'} are replaced by this sheet. Where a part's count doesn't change, its split between the companies and its reasons stay.</p>
                                 )}
                             </div>
                         </div>
@@ -243,7 +242,6 @@ export default function UploadCountSheetModal({ audit, items, parts, replacing =
                                         <tr>
                                             <th className="px-3 py-2 font-medium w-10">Row</th>
                                             <th className="px-3 py-2 font-medium">Part</th>
-                                            <th className="px-3 py-2 font-medium">Belongs to</th>
                                             <th className="px-3 py-2 font-medium text-right w-24">{replacing ? 'Expected' : 'System'}</th>
                                             <th className="px-3 py-2 font-medium text-right w-24">Counted</th>
                                             <th className="px-3 py-2 font-medium text-right w-24">Difference</th>
@@ -267,14 +265,11 @@ export default function UploadCountSheetModal({ audit, items, parts, replacing =
                                                             <span className="ml-1 text-purple-700">· new part</span>
                                                         )}
                                                     </td>
-                                                    <td className="px-3 py-1.5 text-gray-700 whitespace-nowrap">
-                                                        {rec._company ? companyShortLabel(rec._company) : '—'}
-                                                    </td>
                                                     <td className="px-3 py-1.5 text-right text-gray-500">
-                                                        {hasErr ? '—' : rec._systemQty}
+                                                        {hasErr || rec._addedTo ? '—' : rec._systemQty}
                                                     </td>
                                                     <td className="px-3 py-1.5 text-right text-gray-900">
-                                                        {rec._countedQty ?? '—'}
+                                                        {rec._addedTo ? '—' : rec._countedQty ?? '—'}
                                                     </td>
                                                     <td className={`px-3 py-1.5 text-right font-medium ${
                                                         hasErr || rec._variance === null ? 'text-gray-400'
@@ -308,7 +303,8 @@ export default function UploadCountSheetModal({ audit, items, parts, replacing =
                                                         ) : (
                                                             <div>
                                                                 <span className="text-green-600 flex items-center gap-1">
-                                                                    <CheckCircleIcon className="w-3 h-3" /> OK
+                                                                    <CheckCircleIcon className="w-3 h-3" />
+                                                                    {rec._addedTo ? `OK — added to row ${rec._addedTo}` : 'OK'}
                                                                 </span>
                                                                 {rec._change && <div className="text-amber-700">{rec._change}</div>}
                                                             </div>
@@ -317,7 +313,7 @@ export default function UploadCountSheetModal({ audit, items, parts, replacing =
                                                 </tr>
                                                 {adding && (
                                                     <tr className="bg-red-50">
-                                                        <td colSpan={7} className="pl-12 pr-3 pb-3">
+                                                        <td colSpan={6} className="pl-12 pr-3 pb-3">
                                                             <NewPartRowForm
                                                                 rec={rec}
                                                                 parts={catalogue}

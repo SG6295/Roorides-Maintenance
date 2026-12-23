@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event'
 const saveReasons = vi.fn().mockResolvedValue(null)
 const cancelAudit = vi.fn().mockResolvedValue(null)
 const completeAudit = vi.fn().mockResolvedValue(null)
+const saveSplit = vi.fn().mockResolvedValue(null)
 let lateData = { checkedAt: '2026-12-22T11:10:00Z', entries: [] }
 let freshLate = null
 const refetchLate = vi.fn()
@@ -28,6 +29,7 @@ vi.mock('../../../../hooks/useStockAudits', () => ({
     useAuditLateEntries: () => ({ data: lateData, isLoading: false, isFetching: false, error: null, refetch: refetchLate }),
     fetchAuditLateEntries: async () => freshLate ?? lateData,
     useSetStockAuditReasons: () => ({ mutateAsync: saveReasons, isPending: false }),
+    useSetStockAuditSplit: () => ({ mutateAsync: saveSplit, isPending: false }),
     useCompleteStockAudit: () => ({ mutateAsync: completeAudit, isPending: false }),
     useCancelStockAudit: () => ({ mutateAsync: cancelAudit, isPending: false }),
 }))
@@ -272,5 +274,86 @@ describe('AuditReviewTable late entries (MAIN-248)', () => {
         renderTable([item({ reason_lines: [savedLine(10, 'missing')] })])
         await user.click(completeButton())
         expect(await screen.findByText('Complete audit?')).toBeInTheDocument()
+    })
+})
+
+describe('AuditReviewTable one row per part, split by company (MAIN-249)', () => {
+    beforeEach(() => { saveSplit.mockClear(); lateData = { checkedAt: '2026-12-22T11:10:00Z', entries: [] } })
+
+    // PRT-21 · 7.50 Flap: NVS Travels holds 14, Pvt Ltd 10; counted 20 — the app put the 4 on NVS Travels.
+    const flap = [
+        item({ id: 'a', part_id: 'p21', part: { part_code: 21, default_exclude_from_scrap: false }, part_name_snapshot: '7.50 Flap', company: 'nvs_travels', system_qty: 14, counted_qty: 10, variance: -4 }),
+        item({ id: 'b', part_id: 'p21', part: { part_code: 21, default_exclude_from_scrap: false }, part_name_snapshot: '7.50 Flap', company: 'nvs_travel_solutions', system_qty: 10, counted_qty: 10, variance: 0 }),
+    ]
+
+    it('shows the part once, with no Belongs to column, and the boxes filled in', () => {
+        renderTable(flap)
+        expect(screen.queryByText('Belongs to')).toBeNull()
+        expect(screen.getAllByText(/7\.50 Flap/)).toHaveLength(1)
+        expect(screen.getByText('24')).toBeInTheDocument()
+        expect(screen.getByText('Who loses the 4')).toBeInTheDocument()
+        expect(screen.getByText('(filled in oldest stock first)')).toBeInTheDocument()
+        expect(screen.getByLabelText('loses', { selector: '#share-p21-nvs_travels' })).toHaveValue('4')
+        expect(screen.getByText(/mismatch of 1 counted/)).toBeInTheDocument()
+    })
+
+    it('refuses a share above what a company holds, and a split that doesn\'t add up', async () => {
+        renderTable(flap)
+        const pvt = document.getElementById('share-p21-nvs_travel_solutions')
+        await userEvent.clear(pvt)
+        await userEvent.type(pvt, '11')
+        expect(screen.getByText('Pvt Ltd holds only 10 here.')).toBeInTheDocument()
+        await userEvent.clear(pvt)
+        await userEvent.type(pvt, '1')
+        expect(screen.getAllByText('The split for PRT-21 · 7.50 Flap must add up to the difference (−4).').length).toBeGreaterThan(0)
+        expect(completeButton()).toBeDisabled()
+        expect(screen.getByRole('button', { name: 'Use this split' })).toBeDisabled()
+    })
+
+    it('uses a split that adds up, and asks for reasons only after', async () => {
+        renderTable(flap)
+        const nvs = document.getElementById('share-p21-nvs_travels')
+        const pvt = document.getElementById('share-p21-nvs_travel_solutions')
+        await userEvent.clear(nvs)
+        await userEvent.type(nvs, '1')
+        await userEvent.clear(pvt)
+        await userEvent.type(pvt, '3')
+        expect(screen.getByText('Use this split, then give the reasons for each company.')).toBeInTheDocument()
+        expect(screen.queryAllByLabelText('Quantity')).toHaveLength(0)
+        await userEvent.click(screen.getByRole('button', { name: 'Use this split' }))
+        expect(saveSplit).toHaveBeenCalledWith({ auditId: 'audit-1', change: { part_id: 'p21', losses: { nvs_travels: 1, nvs_travel_solutions: 3 } } })
+    })
+
+    it('heads each company\'s reasons once the split puts a loss on both', () => {
+        renderTable([
+            { ...flap[0], counted_qty: 13, variance: -1, split_by_hand: true },
+            { ...flap[1], counted_qty: 7, variance: -3, split_by_hand: true },
+        ])
+        expect(screen.getByText('(changed by you)')).toBeInTheDocument()
+        expect(screen.getByText('NVS Travels −1')).toBeInTheDocument()
+        expect(screen.getByText('NVS Travel Solutions Pvt Ltd −3')).toBeInTheDocument()
+        expect(quantities()).toHaveLength(2)
+    })
+
+    it('says why the app filled the split in again', () => {
+        const note = { split_note: { reason: 'count_changed', from: 20, to: 22 } }
+        renderTable([{ ...flap[0], counted_qty: 12, variance: -2, ...note }, { ...flap[1], ...note }])
+        expect(screen.getByText('Count changed 20 → 22 · split filled in again')).toBeInTheDocument()
+    })
+
+    it('offers the company for an extra, with who holds the part here', () => {
+        renderTable([
+            { ...flap[0], counted_qty: 17, variance: 3 },
+            flap[1],
+        ])
+        expect(screen.getByText('Goes to')).toBeInTheDocument()
+        expect(screen.getByText('Both companies hold this here')).toBeInTheDocument()
+        expect(screen.queryByText(/Who loses/)).toBeNull()
+    })
+
+    it('shows a found row with "Neither company holds this here"', () => {
+        renderTable([item({ part_id: 'p514', part_name_snapshot: 'Horn Relay 24V', system_qty: 0, counted_qty: 2, variance: 2, was_found_row: true })])
+        expect(screen.getByText('Neither company holds this here')).toBeInTheDocument()
+        expect(screen.getByText('found on shelf')).toBeInTheDocument()
     })
 })
