@@ -2543,6 +2543,8 @@ export type Database = {
           part_number_snapshot: string | null
           reason: string | null
           reason_notes: string | null
+          split_by_hand: boolean
+          split_note: Json | null
           system_qty: number
           unit_snapshot: string
           unit_value_snapshot: number | null
@@ -2568,6 +2570,8 @@ export type Database = {
           part_number_snapshot?: string | null
           reason?: string | null
           reason_notes?: string | null
+          split_by_hand?: boolean
+          split_note?: Json | null
           system_qty?: number
           unit_snapshot?: string
           unit_value_snapshot?: number | null
@@ -2591,6 +2595,8 @@ export type Database = {
           part_number_snapshot?: string | null
           reason?: string | null
           reason_notes?: string | null
+          split_by_hand?: boolean
+          split_note?: Json | null
           system_qty?: number
           unit_snapshot?: string
           unit_value_snapshot?: number | null
@@ -4947,6 +4953,17 @@ export type Database = {
         Returns: undefined
       }
       part_picture_where: { Args: { p_where: string }; Returns: string }
+      part_unused_lots: {
+        Args: { p_part_id: string }
+        Returns: {
+          at_time: string
+          company: string
+          lot_id: string
+          quantity_left: number
+          recorded_at: string
+          rnk: number
+        }[]
+      }
       payment_run_for: { Args: { p_date: string }; Returns: string }
       post_backfill_spare_transfers: {
         Args: { p_registration: string }
@@ -5109,6 +5126,10 @@ export type Database = {
         Args: { p_audit_id: string; p_items: Json }
         Returns: undefined
       }
+      set_stock_audit_split: {
+        Args: { p_audit_id: string; p_change: Json }
+        Returns: undefined
+      }
       set_supplier_credit_days: {
         Args: { p_days: number; p_supplier_id: string }
         Returns: undefined
@@ -5225,6 +5246,16 @@ export type Database = {
         Args: { p_location_id: string; p_notes?: string }
         Returns: string
       }
+      stock_audit_fill_split: {
+        Args: {
+          p_audit_id: string
+          p_clear_all: boolean
+          p_note: Json
+          p_part_id: string
+          p_total: number
+        }
+        Returns: undefined
+      }
       stock_audit_item_last_price: {
         Args: {
           i: Omit<
@@ -5234,7 +5265,22 @@ export type Database = {
         }
         Returns: Json
       }
+      stock_audit_write_split: {
+        Args: {
+          p_audit_id: string
+          p_by_hand: boolean
+          p_clear_all: boolean
+          p_counts: Json
+          p_note: Json
+          p_part_id: string
+        }
+        Returns: undefined
+      }
       stock_company_label: { Args: { p_company: string }; Returns: string }
+      stock_company_short_label: {
+        Args: { p_company: string }
+        Returns: string
+      }
       stock_movement_gaps: {
         Args: Record<PropertyKey, never>
         Returns: {
