@@ -276,6 +276,21 @@ export function useSetStockAuditReasons() {
     })
 }
 
+/**
+ * Which company a part's difference belongs to (MAIN-249): each company's share of a
+ * shortage ({ part_id, losses: { nvs_travels, nvs_travel_solutions } }) or the one company
+ * an extra goes to ({ part_id, company }). Clears reasons and cost where a company's
+ * difference changed.
+ */
+export function useSetStockAuditSplit() {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: ({ auditId, change }) =>
+            callAuditRpc('set_stock_audit_split', { p_audit_id: auditId, p_change: change }),
+        onSuccess: () => invalidateAudit(queryClient),
+    })
+}
+
 export function useCompleteStockAudit() {
     const queryClient = useQueryClient()
     return useMutation({

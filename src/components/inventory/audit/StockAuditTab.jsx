@@ -149,6 +149,8 @@ function StartAuditCard({ location, canAudit }) {
 function CountingCard({ audit, items, parts, canAudit }) {
     const [showUpload, setShowUpload] = useState(false)
     const [error, setError] = useState(null)
+    // The sheet prints one row per part (MAIN-249).
+    const partCount = new Set(items.map(i => i.part_id)).size
 
     return (
         <>
@@ -165,7 +167,7 @@ function CountingCard({ audit, items, parts, canAudit }) {
                         <p className="text-sm text-gray-700 mt-2">
                             {items.length === 0
                                 ? 'This workshop holds no stock yet. Download the sheet and write in whatever is physically on the shelves — that becomes its opening stock.'
-                                : `${items.length} line${items.length === 1 ? '' : 's'} to count (one per part per company), plus blank rows for anything found that isn't listed — copy its code from the sheet's Part catalogue tab.`}
+                                : `${partCount} line${partCount === 1 ? '' : 's'} to count (one per part), plus blank rows for anything found that isn't listed — copy its code from the sheet's Part catalogue tab.`}
                         </p>
                         {audit.notes && <p className="text-xs text-gray-500 mt-1">“{audit.notes}”</p>}
                     </div>

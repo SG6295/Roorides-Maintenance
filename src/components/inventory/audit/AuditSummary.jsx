@@ -8,6 +8,8 @@ import { PartName } from '../../shared/CodeName'
 import { formatPartCode } from '../../../utils/codeLabels'
 import { valueBasis } from '../../../utils/auditFoundCost'
 import { expectedNote, expectedOf, recordRows, recordSheetRows, signedQty } from '../../../utils/auditLateEntries'
+import { partsOfAudit } from '../../../utils/auditSheet'
+import { companyHeading, splitSummary } from '../../../utils/auditSplit'
 import { istWhen } from '../../../utils/istClock'
 
 const rupees = n =>
@@ -35,6 +37,22 @@ const reasonsText = item =>
         })
         .join('; ')
 
+/** A part's figures added up across its company lines (MAIN-249). */
+function summaryOf(g) {
+    const diffLines = g.lines.filter(l => Number(l.variance) !== 0)
+    const valued = diffLines.filter(l => l.variance_value !== null)
+    return {
+        ...g,
+        diffLines,
+        expected: g.lines.reduce((s, l) => s + expectedOf(l), 0),
+        variance: g.lines.reduce((s, l) => s + Number(l.variance ?? 0), 0),
+        moved: g.lines.reduce((s, l) => s + Number(l.moved_during_audit ?? 0), 0),
+        final: g.lines.reduce((s, l) => s + Number(l.final_qty ?? 0), 0),
+        value: valued.length === 0 ? null : valued.reduce((s, l) => s + Number(l.variance_value), 0),
+        basis: diffLines.map(l => valueBasis(l)).filter(Boolean).join(' · '),
+    }
+}
+
 function Stat({ label, value, hint, tone = 'text-gray-900' }) {
     return (
         <div className="bg-white rounded-lg shadow-sm p-4">
@@ -53,9 +71,11 @@ export default function AuditSummary({ audit }) {
     const { data: items = [], isLoading } = useStockAuditItems(audit.id)
     const { data: lateUpdates = [] } = useAuditLateRecord(audit.id)
 
-    const variances = items.filter(i => Number(i.variance) !== 0)
-    const shortfalls = variances.filter(i => Number(i.variance) < 0)
-    const surpluses = variances.filter(i => Number(i.variance) > 0)
+    // One row per part (MAIN-249); the export keeps a row per company line.
+    const groups = partsOfAudit(items).map(g => summaryOf(g))
+    const variances = groups.filter(g => g.lines.some(l => Number(l.variance) !== 0))
+    const shortfalls = variances.filter(g => g.variance < 0)
+    const surpluses = variances.filter(g => g.variance > 0)
 
     function handleExport() {
         if (items.length === 0) return
@@ -95,10 +115,10 @@ export default function AuditSummary({ audit }) {
     return (
         <div className="space-y-4">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <Stat label="Parts counted" value={audit.total_parts} />
+                <Stat label="Parts counted" value={groups.length} />
                 <Stat
                     label="Mismatches"
-                    value={audit.variance_parts}
+                    value={variances.length}
                     hint={`${shortfalls.length} short · ${surpluses.length} extra`}
                 />
                 <Stat
@@ -149,7 +169,6 @@ export default function AuditSummary({ audit }) {
                             <thead className="bg-gray-50 text-xs font-medium text-gray-500 uppercase tracking-wide">
                                 <tr>
                                     <th className="px-4 py-3 text-left">Part</th>
-                                    <th className="px-4 py-3 text-left">Belongs to</th>
                                     <th className="px-4 py-3 text-right">Expected</th>
                                     <th className="px-4 py-3 text-right">Counted</th>
                                     <th className="px-4 py-3 text-right">Difference</th>
@@ -160,59 +179,66 @@ export default function AuditSummary({ audit }) {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-gray-50">
-                                {variances.map(i => (
-                                    <tr key={i.id} className="hover:bg-gray-50">
+                                {variances.map(g => (
+                                    <tr key={g.part_id} className="hover:bg-gray-50 align-top">
                                         <td className="px-4 py-3">
-                                            <div className="font-medium text-gray-900"><PartName name={i.part_name_snapshot} code={i.part?.part_code} /></div>
+                                            <div className="font-medium text-gray-900"><PartName name={g.name} code={g.code} /></div>
                                             <div className="text-xs text-gray-400">
-                                                {i.part_number_snapshot && (
-                                                    <span className="font-mono">{i.part_number_snapshot} · </span>
+                                                {g.part_number && (
+                                                    <span className="font-mono">{g.part_number} · </span>
                                                 )}
-                                                {i.unit_snapshot}
-                                                {i.was_found_row && <span className="ml-1 text-blue-600">found on shelf</span>}
-                                                {i.added_from_late_entry && <span className="ml-1 text-blue-600">added from late entry</span>}
+                                                {g.unit}
+                                                {g.was_found_row && <span className="ml-1 text-blue-600">found on shelf</span>}
+                                                {g.added_from_late_entry && <span className="ml-1 text-blue-600">added from late entry</span>}
                                             </div>
+                                            {splitSummary(g) && <div className="text-xs text-gray-600 mt-0.5">{splitSummary(g)}</div>}
                                         </td>
-                                        <td className="px-4 py-3 text-gray-700 whitespace-nowrap">{companyShortLabel(i.company)}</td>
                                         <td className="px-4 py-3 text-right text-gray-500">
-                                            {fmt(expectedOf(i))}
-                                            {expectedNote(i) && <div className="text-xs text-gray-400 whitespace-nowrap">{expectedNote(i)}</div>}
+                                            {fmt(g.expected)}
+                                            {expectedNote(g) && <div className="text-xs text-gray-400 whitespace-nowrap">{expectedNote(g)}</div>}
                                         </td>
-                                        <td className="px-4 py-3 text-right text-gray-900">{fmt(i.counted_qty)}</td>
+                                        <td className="px-4 py-3 text-right text-gray-900">{fmt(g.counted_qty)}</td>
                                         <td className={`px-4 py-3 text-right font-semibold ${
-                                            i.variance < 0 ? 'text-red-600' : 'text-green-700'
+                                            g.variance < 0 ? 'text-red-600' : g.variance > 0 ? 'text-green-700' : 'text-gray-400'
                                         }`}>
-                                            {signed(i.variance)}
+                                            {signed(g.variance)}
                                         </td>
                                         <td className="px-4 py-3 text-right text-gray-500">
-                                            {Number(i.moved_during_audit ?? 0) === 0 ? '—' : signed(i.moved_during_audit)}
+                                            {g.moved === 0 ? '—' : signed(g.moved)}
                                         </td>
-                                        <td className="px-4 py-3 text-right text-gray-900">{fmt(i.final_qty)}</td>
-                                        <td className="px-4 py-3 text-right text-gray-600" title={valueBasis(i) || 'Never purchased — not valued'}>
-                                            {i.variance_value === null ? (
+                                        <td className="px-4 py-3 text-right text-gray-900">{fmt(g.final)}</td>
+                                        <td className="px-4 py-3 text-right text-gray-600" title={g.basis || 'Never purchased — not valued'}>
+                                            {g.value === null ? (
                                                 <span className="text-xs text-gray-400">not valued</span>
                                             ) : (
-                                                <span className={Number(i.variance_value) < 0 ? 'text-red-600' : ''}>
-                                                    {rupees(i.variance_value)}
+                                                <span className={g.value < 0 ? 'text-red-600' : ''}>
+                                                    {rupees(g.value)}
                                                 </span>
                                             )}
-                                            {Number(i.variance) > 0 && i.unit_value_snapshot !== null && (
-                                                <div className="text-xs text-gray-400 whitespace-nowrap">
+                                            {g.diffLines.filter(i => Number(i.variance) > 0 && i.unit_value_snapshot !== null).map(i => (
+                                                <div key={i.id} className="text-xs text-gray-400 whitespace-nowrap">
                                                     {fmt(i.variance)} × {rupees(i.unit_value_snapshot)} entered (incl. GST)
                                                 </div>
-                                            )}
+                                            ))}
                                         </td>
-                                        <td className="px-4 py-3 space-y-1">
-                                            {sortedLines(i).length === 0 && <span className="text-gray-700">—</span>}
-                                            {sortedLines(i).map(l => (
-                                                <div key={l.id}>
-                                                    <div className="text-gray-700">
-                                                        <span className="font-medium">{fmt(l.quantity)}</span> {reasonLabel(l.reason)}
-                                                    </div>
-                                                    {l.notes && <div className="text-xs text-gray-400">{l.notes}</div>}
-                                                    {skippedScrap(l) && (
-                                                        <div className="text-xs text-amber-700">Not sent to scrap</div>
+                                        <td className="px-4 py-3 space-y-2">
+                                            {g.diffLines.map(i => (
+                                                <div key={i.id} className="space-y-1">
+                                                    {g.diffLines.length > 1 && (
+                                                        <div className="text-xs font-semibold text-gray-700">{companyHeading(i)}</div>
                                                     )}
+                                                    {sortedLines(i).length === 0 && <span className="text-gray-700">—</span>}
+                                                    {sortedLines(i).map(l => (
+                                                        <div key={l.id}>
+                                                            <div className="text-gray-700">
+                                                                <span className="font-medium">{fmt(l.quantity)}</span> {reasonLabel(l.reason)}
+                                                            </div>
+                                                            {l.notes && <div className="text-xs text-gray-400">{l.notes}</div>}
+                                                            {skippedScrap(l) && (
+                                                                <div className="text-xs text-amber-700">Not sent to scrap</div>
+                                                            )}
+                                                        </div>
+                                                    ))}
                                                 </div>
                                             ))}
                                         </td>
@@ -222,7 +248,7 @@ export default function AuditSummary({ audit }) {
                         </table>
                     </div>
                     <div className="px-4 py-2 bg-gray-50 text-xs text-gray-400 border-t">
-                        {variances.length} mismatch{variances.length === 1 ? '' : 'es'} of {items.length} counted
+                        {variances.length} mismatch{variances.length === 1 ? '' : 'es'} of {groups.length} counted
                     </div>
                 </div>
             )}
