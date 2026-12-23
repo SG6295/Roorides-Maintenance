@@ -4443,6 +4443,13 @@ BEGIN
         v_total := v_total + 1;
     END LOOP;
 
+    -- MAIN-249: the totals count parts, not company lines, as the screens show them.
+    SELECT count(DISTINCT part_id),
+           count(DISTINCT part_id) FILTER (WHERE COALESCE(applied_delta, 0) <> 0)
+    INTO   v_total, v_var_parts
+    FROM   public.stock_audit_items
+    WHERE  audit_id = p_audit_id;
+
     UPDATE public.stock_audits
     SET status            = 'completed',
         completed_by      = auth.uid(),
