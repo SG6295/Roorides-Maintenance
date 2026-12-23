@@ -10141,6 +10141,30 @@ $$;
 ALTER FUNCTION public.part_picture_where(p_where text) OWNER TO postgres;
 
 --
+-- Name: part_unused_lots(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.part_unused_lots(p_part_id uuid) RETURNS TABLE(company text, quantity_left numeric, rnk integer, at_time timestamp without time zone, recorded_at timestamp without time zone, lot_id uuid)
+    LANGUAGE sql STABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT c.company, l.quantity - coalesce(d.taken, 0), l.rnk, l.at_time, l.recorded_at, l.lot_id
+    FROM   (VALUES ('nvs_travels'), ('nvs_travel_solutions')) AS c(company)
+    CROSS  JOIN LATERAL public.part_cost_lots(p_part_id, c.company) l
+    LEFT   JOIN LATERAL (
+               SELECT sum(x.quantity) AS taken
+               FROM   public.stock_cost_draws x
+               WHERE  x.part_id = p_part_id AND x.company = c.company
+                 AND  l.lot_id IN (x.purchase_item_id, x.opening_lot_id, x.found_audit_item_id)
+           ) d ON true
+    WHERE  l.quantity - coalesce(d.taken, 0) > 0
+    ORDER  BY l.rnk, l.at_time, l.recorded_at, (c.company <> 'nvs_travels'), l.lot_id
+$$;
+
+
+ALTER FUNCTION public.part_unused_lots(p_part_id uuid) OWNER TO postgres;
+
+--
 -- Name: payment_run_for(date); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -14067,6 +14091,110 @@ $$;
 ALTER FUNCTION public.set_stock_audit_reasons(p_audit_id uuid, p_items jsonb) OWNER TO postgres;
 
 --
+-- Name: set_stock_audit_split(uuid, jsonb); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.set_stock_audit_split(p_audit_id uuid, p_change jsonb) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_role    text;
+    v_status  text;
+    v_part    uuid := nullif(p_change->>'part_id', '')::uuid;
+    v_label   text;
+    v_holds   jsonb := '{"nvs_travels": 0, "nvs_travel_solutions": 0}'::jsonb;
+    v_counted numeric;
+    v_sum     numeric;
+    v_diff    numeric;
+    v_loss    numeric;
+    v_given   numeric := 0;
+    v_counts  jsonb;
+    r         record;
+    c         text;
+BEGIN
+    SELECT role INTO v_role FROM public.users WHERE id = auth.uid();
+    IF v_role IS NULL OR v_role NOT IN ('finance', 'super_admin') THEN
+        RAISE EXCEPTION 'Only finance or a super admin can change how a difference is split.';
+    END IF;
+
+    SELECT status INTO v_status FROM public.stock_audits WHERE id = p_audit_id FOR UPDATE;
+    IF v_status IS NULL THEN
+        RAISE EXCEPTION 'That audit no longer exists.';
+    END IF;
+    IF v_status <> 'review' THEN
+        RAISE EXCEPTION 'A split can only be changed while the audit is under review. This one is %.', v_status;
+    END IF;
+
+    v_counted := 0;
+    FOR r IN SELECT company, system_qty + late_qty AS expected, counted_qty, part_name_snapshot
+             FROM   public.stock_audit_items
+             WHERE  audit_id = p_audit_id AND part_id = v_part
+    LOOP
+        v_holds := jsonb_set(v_holds, ARRAY[r.company], to_jsonb(greatest(r.expected, 0)));
+        v_counted := v_counted + coalesce(r.counted_qty, 0);
+        v_label := public.part_label(v_part, r.part_name_snapshot);
+    END LOOP;
+    IF v_label IS NULL THEN
+        RAISE EXCEPTION 'That part is not part of this audit.';
+    END IF;
+
+    v_sum  := (v_holds->>'nvs_travels')::numeric + (v_holds->>'nvs_travel_solutions')::numeric;
+    v_diff := v_counted - v_sum;
+
+    IF p_change ? 'losses' THEN
+        IF v_diff >= 0 THEN
+            RAISE EXCEPTION 'Only a shortage is split between the companies (%).', v_label
+                USING HINT = 'SPLIT_NOT_SHORTAGE';
+        END IF;
+        FOREACH c IN ARRAY ARRAY['nvs_travels', 'nvs_travel_solutions'] LOOP
+            v_loss := coalesce(nullif(p_change->'losses'->>c, '')::numeric, 0);
+            IF v_loss < 0 THEN
+                RAISE EXCEPTION 'A share of the loss can''t be below 0 (%).', v_label
+                    USING HINT = 'SPLIT_NEGATIVE';
+            END IF;
+            IF v_loss > (v_holds->>c)::numeric THEN
+                RAISE EXCEPTION '% holds only % here.', public.stock_company_short_label(c),
+                    trim_scale((v_holds->>c)::numeric)
+                    USING HINT = 'SPLIT_ABOVE_HOLDS';
+            END IF;
+            v_given := v_given + v_loss;
+            v_counts := coalesce(v_counts, '{}'::jsonb)
+                        || jsonb_build_object(c, (v_holds->>c)::numeric - v_loss);
+        END LOOP;
+        IF v_given <> -v_diff THEN
+            RAISE EXCEPTION 'The split for % must add up to the difference (%).', v_label, public.audit_signed_qty(v_diff)
+                USING HINT = 'SPLIT_DOESNT_ADD_UP';
+        END IF;
+    ELSIF p_change ? 'company' THEN
+        c := p_change->>'company';
+        IF c IS NULL OR c NOT IN ('nvs_travels', 'nvs_travel_solutions') THEN
+            RAISE EXCEPTION 'Say which company the extra goes to: NVS Travels or NVS Travel Solutions Pvt Ltd.';
+        END IF;
+        IF v_diff <= 0 THEN
+            RAISE EXCEPTION 'Only stock counted above Expected goes to a company (%).', v_label
+                USING HINT = 'SPLIT_NOT_EXTRA';
+        END IF;
+        v_counts := jsonb_set(v_holds, ARRAY[c], to_jsonb((v_holds->>c)::numeric + v_diff));
+    ELSE
+        RAISE EXCEPTION 'Nothing to change.';
+    END IF;
+
+    PERFORM public.stock_audit_write_split(p_audit_id, v_part, v_counts, true, NULL, false);
+END;
+$$;
+
+
+ALTER FUNCTION public.set_stock_audit_split(p_audit_id uuid, p_change jsonb) OWNER TO postgres;
+
+--
+-- Name: FUNCTION set_stock_audit_split(p_audit_id uuid, p_change jsonb); Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON FUNCTION public.set_stock_audit_split(p_audit_id uuid, p_change jsonb) IS 'MAIN-249: finance changes which company a part''s difference belongs to — each company''s share of a shortage (never more than it holds here, adding up to the difference) or the one company an extra goes to. Clears reasons and cost per unit where a company''s difference changed. Do not add a parameter.';
+
+
+--
 -- Name: set_supplier_credit_days(uuid, integer); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -15079,6 +15207,67 @@ $$;
 ALTER FUNCTION public.start_stock_audit(p_location_id uuid, p_notes text) OWNER TO postgres;
 
 --
+-- Name: stock_audit_fill_split(uuid, uuid, numeric, jsonb, boolean); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.stock_audit_fill_split(p_audit_id uuid, p_part_id uuid, p_total numeric, p_note jsonb, p_clear_all boolean) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_holds  jsonb := '{"nvs_travels": 0, "nvs_travel_solutions": 0}'::jsonb;
+    v_loss   jsonb := '{"nvs_travels": 0, "nvs_travel_solutions": 0}'::jsonb;
+    v_counts jsonb;
+    r        record;
+    v_sum    numeric;
+    v_need   numeric;
+    v_take   numeric;
+    c        text;
+BEGIN
+    FOR r IN SELECT company, system_qty + late_qty AS expected
+             FROM   public.stock_audit_items
+             WHERE  audit_id = p_audit_id AND part_id = p_part_id
+    LOOP
+        v_holds := jsonb_set(v_holds, ARRAY[r.company], to_jsonb(greatest(r.expected, 0)));
+    END LOOP;
+
+    v_sum := (v_holds->>'nvs_travels')::numeric + (v_holds->>'nvs_travel_solutions')::numeric;
+
+    IF p_total >= v_sum THEN
+        c := CASE WHEN (v_holds->>'nvs_travels')::numeric = 0
+                   AND (v_holds->>'nvs_travel_solutions')::numeric > 0
+                  THEN 'nvs_travel_solutions' ELSE 'nvs_travels' END;
+        v_counts := jsonb_set(v_holds, ARRAY[c], to_jsonb((v_holds->>c)::numeric + (p_total - v_sum)));
+    ELSE
+        v_need := v_sum - p_total;
+        FOR r IN SELECT * FROM public.part_unused_lots(p_part_id) LOOP
+            EXIT WHEN v_need <= 0;
+            v_take := least(r.quantity_left, v_need,
+                            (v_holds->>r.company)::numeric - (v_loss->>r.company)::numeric);
+            CONTINUE WHEN v_take <= 0;
+            v_loss := jsonb_set(v_loss, ARRAY[r.company], to_jsonb((v_loss->>r.company)::numeric + v_take));
+            v_need := v_need - v_take;
+        END LOOP;
+        FOREACH c IN ARRAY ARRAY['nvs_travels', 'nvs_travel_solutions'] LOOP
+            EXIT WHEN v_need <= 0;
+            v_take := least(v_need, (v_holds->>c)::numeric - (v_loss->>c)::numeric);
+            CONTINUE WHEN v_take <= 0;
+            v_loss := jsonb_set(v_loss, ARRAY[c], to_jsonb((v_loss->>c)::numeric + v_take));
+            v_need := v_need - v_take;
+        END LOOP;
+        v_counts := jsonb_build_object(
+            'nvs_travels', (v_holds->>'nvs_travels')::numeric - (v_loss->>'nvs_travels')::numeric,
+            'nvs_travel_solutions', (v_holds->>'nvs_travel_solutions')::numeric - (v_loss->>'nvs_travel_solutions')::numeric);
+    END IF;
+
+    PERFORM public.stock_audit_write_split(p_audit_id, p_part_id, v_counts, false, p_note, p_clear_all);
+END;
+$$;
+
+
+ALTER FUNCTION public.stock_audit_fill_split(p_audit_id uuid, p_part_id uuid, p_total numeric, p_note jsonb, p_clear_all boolean) OWNER TO postgres;
+
+--
 -- Name: stock_audit_items; Type: TABLE; Schema: public; Owner: postgres
 --
 
@@ -15104,6 +15293,8 @@ CREATE TABLE public.stock_audit_items (
     found_unit_cost numeric(12,2),
     late_qty numeric(10,2) DEFAULT 0 NOT NULL,
     added_from_late_entry boolean DEFAULT false NOT NULL,
+    split_by_hand boolean DEFAULT false NOT NULL,
+    split_note jsonb,
     CONSTRAINT stock_audit_items_company_check CHECK ((company = ANY (ARRAY['nvs_travels'::text, 'nvs_travel_solutions'::text]))),
     CONSTRAINT stock_audit_items_counted_nonneg CHECK (((counted_qty IS NULL) OR (counted_qty >= (0)::numeric))),
     CONSTRAINT stock_audit_items_found_unit_cost_check CHECK (((found_unit_cost IS NULL) OR (found_unit_cost > (0)::numeric))),
@@ -15191,6 +15382,20 @@ COMMENT ON COLUMN public.stock_audit_items.added_from_late_entry IS 'MAIN-248: t
 
 
 --
+-- Name: COLUMN stock_audit_items.split_by_hand; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.split_by_hand IS 'MAIN-249: finance changed this part''s split between the companies (set_stock_audit_split). Kept on every line of the part.';
+
+
+--
+-- Name: COLUMN stock_audit_items.split_note; Type: COMMENT; Schema: public; Owner: postgres
+--
+
+COMMENT ON COLUMN public.stock_audit_items.split_note IS 'MAIN-249: why the app last filled this part''s split in again — {"reason":"count_changed","from":20,"to":22} or {"reason":"late_entries"}. NULL when there is nothing to say.';
+
+
+--
 -- Name: stock_audit_item_last_price(public.stock_audit_items); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -15232,6 +15437,90 @@ COMMENT ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_item
 
 
 --
+-- Name: stock_audit_write_split(uuid, uuid, jsonb, boolean, jsonb, boolean); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.stock_audit_write_split(p_audit_id uuid, p_part_id uuid, p_counts jsonb, p_by_hand boolean, p_note jsonb, p_clear_all boolean) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+DECLARE
+    v_location uuid;
+    v_started  timestamp without time zone;
+    c          text;
+    v_qty      numeric;
+    v_old      numeric;
+    v_new      numeric;
+    v_found    boolean;
+BEGIN
+    SELECT location_id, started_at INTO v_location, v_started
+    FROM   public.stock_audits WHERE id = p_audit_id;
+
+    -- A part that came only from found rows keeps that mark on any line added for it.
+    SELECT bool_and(was_found_row) INTO v_found
+    FROM   public.stock_audit_items WHERE audit_id = p_audit_id AND part_id = p_part_id;
+
+    FOREACH c IN ARRAY ARRAY['nvs_travels', 'nvs_travel_solutions'] LOOP
+        v_qty := coalesce((p_counts->>c)::numeric, 0);
+
+        IF NOT EXISTS (SELECT 1 FROM public.stock_audit_items
+                       WHERE audit_id = p_audit_id AND part_id = p_part_id AND company = c) THEN
+            CONTINUE WHEN v_qty = 0;
+            INSERT INTO public.stock_audit_items (
+                audit_id, part_id, company, part_name_snapshot, part_number_snapshot,
+                unit_snapshot, system_qty, counted_qty, was_found_row
+            )
+            SELECT p_audit_id, p.id, c, p.name, p.part_number, coalesce(p.unit, 'pcs'),
+                   -- What this company held here when the sheet was frozen (MAIN-248's rule).
+                   coalesce(ps.quantity, 0) - coalesce((
+                       SELECT sum(m.quantity) FROM public.stock_movements m
+                       WHERE  m.part_id = p.id AND m.location_id = v_location AND m.company = c
+                         AND  m.kind <> 'opening'
+                         AND  m.recorded_at > (v_started AT TIME ZONE 'UTC')), 0),
+                   NULL, coalesce(v_found, true)
+            FROM   public.parts p
+            LEFT   JOIN public.part_stock ps
+                   ON ps.part_id = p.id AND ps.location_id = v_location AND ps.company = c
+            WHERE  p.id = p_part_id;
+        END IF;
+
+        SELECT variance INTO v_old FROM public.stock_audit_items
+        WHERE  audit_id = p_audit_id AND part_id = p_part_id AND company = c;
+
+        UPDATE public.stock_audit_items
+        SET    counted_qty = v_qty
+        WHERE  audit_id = p_audit_id AND part_id = p_part_id AND company = c
+        RETURNING variance INTO v_new;
+
+        IF p_clear_all OR v_new IS DISTINCT FROM v_old THEN
+            DELETE FROM public.stock_audit_item_reasons r
+            USING  public.stock_audit_items i
+            WHERE  r.audit_item_id = i.id AND i.audit_id = p_audit_id
+              AND  i.part_id = p_part_id AND i.company = c;
+            UPDATE public.stock_audit_items SET found_unit_cost = NULL
+            WHERE  audit_id = p_audit_id AND part_id = p_part_id AND company = c;
+        END IF;
+    END LOOP;
+
+    -- A line with nothing expected and nothing counted says nothing; drop it, but never
+    -- the part's last line.
+    DELETE FROM public.stock_audit_items i
+    WHERE  i.audit_id = p_audit_id AND i.part_id = p_part_id
+      AND  i.system_qty = 0 AND i.late_qty = 0 AND i.counted_qty = 0
+      AND  EXISTS (SELECT 1 FROM public.stock_audit_items o
+                   WHERE o.audit_id = p_audit_id AND o.part_id = p_part_id AND o.id <> i.id
+                     AND NOT (o.system_qty = 0 AND o.late_qty = 0 AND o.counted_qty = 0));
+
+    UPDATE public.stock_audit_items
+    SET    split_by_hand = p_by_hand, split_note = p_note
+    WHERE  audit_id = p_audit_id AND part_id = p_part_id;
+END;
+$$;
+
+
+ALTER FUNCTION public.stock_audit_write_split(p_audit_id uuid, p_part_id uuid, p_counts jsonb, p_by_hand boolean, p_note jsonb, p_clear_all boolean) OWNER TO postgres;
+
+--
 -- Name: stock_company_label(text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -15255,6 +15544,24 @@ ALTER FUNCTION public.stock_company_label(p_company text) OWNER TO postgres;
 
 COMMENT ON FUNCTION public.stock_company_label(p_company text) IS 'Display name of a stock company (MAIN-157). Mirrors companyLabel() in src/constants/vehicleCompanies.js.';
 
+
+--
+-- Name: stock_company_short_label(text); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.stock_company_short_label(p_company text) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'public'
+    AS $$
+    SELECT CASE p_company
+               WHEN 'nvs_travels'          THEN 'NVS Travels'
+               WHEN 'nvs_travel_solutions' THEN 'Pvt Ltd'
+               ELSE coalesce(p_company, '—')
+           END
+$$;
+
+
+ALTER FUNCTION public.stock_company_short_label(p_company text) OWNER TO postgres;
 
 --
 -- Name: stock_cost_on_audit_completed(); Type: FUNCTION; Schema: public; Owner: postgres
@@ -15554,6 +15861,9 @@ DECLARE
     v_started  timestamp without time zone;
     r          RECORD;
     v_blank    integer;
+    v_before   numeric;
+    v_lines    integer;
+    v_uncounted integer;
 BEGIN
     SELECT role, name INTO v_role, v_name FROM public.users WHERE id = auth.uid();
     IF v_role IS NULL OR v_role NOT IN ('finance', 'super_admin') THEN
@@ -15570,85 +15880,83 @@ BEGIN
         RAISE EXCEPTION 'This audit is already % and cannot take new counts.', v_status;
     END IF;
 
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_counts) e
+               WHERE nullif(e->>'part_id', '') IS NULL OR nullif(e->>'counted_qty', '') IS NULL) THEN
+        RAISE EXCEPTION 'Every row on the sheet needs a part and a counted quantity.';
+    END IF;
+
+    -- MAIN-249: one count per part. A sheet from before carries a row per company; its
+    -- rows are added up and the company ignored.
     FOR r IN
-        SELECT (elem->>'part_id')::uuid        AS part_id,
-               (elem->>'counted_qty')::numeric AS counted_qty,
-               NULLIF(elem->>'company', '')    AS company
+        SELECT (elem->>'part_id')::uuid AS part_id, sum((elem->>'counted_qty')::numeric) AS counted_qty,
+               bool_or((elem->>'counted_qty')::numeric < 0) AS negative
         FROM   jsonb_array_elements(p_counts) AS elem
+        GROUP  BY 1
     LOOP
-        IF r.part_id IS NULL OR r.counted_qty IS NULL THEN
-            RAISE EXCEPTION 'Every row on the sheet needs a part and a counted quantity.';
-        END IF;
-        IF r.counted_qty < 0 THEN
+        IF r.negative THEN
             RAISE EXCEPTION 'A counted quantity cannot be negative.';
         END IF;
-        IF r.company IS NULL OR r.company NOT IN ('nvs_travels', 'nvs_travel_solutions') THEN
-            RAISE EXCEPTION 'Every row on the sheet needs Belongs to: NVS Travels or NVS Travel Solutions Pvt Ltd.';
-        END IF;
 
-        -- A changed count makes the explanation of the old difference meaningless.
-        DELETE FROM public.stock_audit_item_reasons l
-        USING  public.stock_audit_items i
-        WHERE  l.audit_item_id = i.id
-          AND  i.audit_id = p_audit_id
-          AND  i.part_id = r.part_id
-          AND  i.company = r.company
-          AND  i.counted_qty IS DISTINCT FROM r.counted_qty;
+        SELECT count(*), count(*) FILTER (WHERE counted_qty IS NULL), sum(counted_qty)
+        INTO   v_lines, v_uncounted, v_before
+        FROM   public.stock_audit_items
+        WHERE  audit_id = p_audit_id AND part_id = r.part_id;
 
-        -- ...and so does a cost per unit typed for the old found quantity (MAIN-245).
-        UPDATE public.stock_audit_items
-        SET counted_qty     = r.counted_qty,
-            found_unit_cost = CASE WHEN counted_qty IS DISTINCT FROM r.counted_qty
-                                   THEN NULL ELSE found_unit_cost END
-        WHERE audit_id = p_audit_id AND part_id = r.part_id AND company = r.company;
-
-        IF NOT FOUND THEN
-            -- Written onto a blank row: stock the app did not know was here.
+        IF v_lines = 0 THEN
+            -- Written onto a blank row: stock the app did not know was here. Its line starts
+            -- on NVS Travels (neither company holds it here — decision 3) at what the app
+            -- held when the sheet was frozen (MAIN-248).
             INSERT INTO public.stock_audit_items (
                 audit_id, part_id, company, part_name_snapshot, part_number_snapshot,
                 unit_snapshot, system_qty, counted_qty, was_found_row
             )
-            SELECT p_audit_id, p.id, r.company, p.name, p.part_number, COALESCE(p.unit, 'pcs'),
-                   -- MAIN-248: what the app held when the sheet was frozen, not at upload —
-                   -- stock now less every change recorded since the audit started.
+            SELECT p_audit_id, p.id, 'nvs_travels', p.name, p.part_number, COALESCE(p.unit, 'pcs'),
                    COALESCE(ps.quantity, 0) - COALESCE((
                        SELECT sum(m.quantity) FROM public.stock_movements m
-                       WHERE  m.part_id = p.id AND m.location_id = v_location AND m.company = r.company
+                       WHERE  m.part_id = p.id AND m.location_id = v_location AND m.company = 'nvs_travels'
                          AND  m.kind <> 'opening'
                          AND  m.recorded_at > (v_started AT TIME ZONE 'UTC')), 0),
-                   r.counted_qty, true
+                   NULL, true
             FROM   public.parts p
             LEFT   JOIN public.part_stock ps
-                   ON ps.part_id = p.id AND ps.location_id = v_location AND ps.company = r.company
+                   ON ps.part_id = p.id AND ps.location_id = v_location AND ps.company = 'nvs_travels'
             WHERE  p.id = r.part_id;
 
             IF NOT FOUND THEN
                 RAISE EXCEPTION 'A part written onto the sheet is no longer in the catalogue. Choose the file again.';
             END IF;
+            PERFORM public.stock_audit_fill_split(p_audit_id, r.part_id, r.counted_qty, NULL, true);
+
+        ELSIF v_uncounted > 0 THEN
+            -- First upload of a printed part: the app fills its split in.
+            PERFORM public.stock_audit_fill_split(p_audit_id, r.part_id, r.counted_qty, NULL, true);
+
+        ELSIF v_before IS DISTINCT FROM r.counted_qty THEN
+            -- A corrected sheet with a new count: fill the split in again, clearing the
+            -- part's reasons and cost, as a changed count always did (MAIN-133).
+            PERFORM public.stock_audit_fill_split(p_audit_id, r.part_id, r.counted_qty,
+                jsonb_build_object('reason', 'count_changed', 'from', v_before, 'to', r.counted_qty), true);
         END IF;
+        -- Same count as before: the split, its reasons and cost stay (decision 5).
     END LOOP;
 
-    -- A corrected sheet (MAIN-133) replaces the earlier upload: a found row it no longer
-    -- has is dropped, with its reasons (ON DELETE CASCADE). Printed lines are never
-    -- dropped; the check below requires every one of them.
+    -- A corrected sheet (MAIN-133) replaces the earlier upload: a part found on the shelf
+    -- that it no longer has is dropped, with its reasons (ON DELETE CASCADE). Printed parts
+    -- are never dropped; the check below requires every one of them.
     -- MAIN-248: a line with late entries taken in is kept, counted 0, never dropped.
     UPDATE public.stock_audit_items i
     SET    counted_qty = 0, was_found_row = false, added_from_late_entry = true
     WHERE  i.audit_id = p_audit_id
       AND  i.was_found_row
       AND  i.late_qty <> 0
-      AND  NOT EXISTS (
-               SELECT 1 FROM jsonb_array_elements(p_counts) AS elem
-               WHERE  (elem->>'part_id')::uuid = i.part_id
-                 AND  NULLIF(elem->>'company', '') = i.company);
+      AND  NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_counts) AS elem
+                       WHERE (elem->>'part_id')::uuid = i.part_id);
 
     DELETE FROM public.stock_audit_items i
     WHERE  i.audit_id = p_audit_id
       AND  i.was_found_row
-      AND  NOT EXISTS (
-               SELECT 1 FROM jsonb_array_elements(p_counts) AS elem
-               WHERE  (elem->>'part_id')::uuid = i.part_id
-                 AND  NULLIF(elem->>'company', '') = i.company);
+      AND  NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_counts) AS elem
+                       WHERE (elem->>'part_id')::uuid = i.part_id);
 
     -- Nothing printed on the sheet may come back blank.
     SELECT count(*) INTO v_blank
@@ -16572,6 +16880,10 @@ DECLARE
     v_new_var  numeric;
     v_late     numeric;
     v_touched  jsonb := '[]'::jsonb;
+    p          record;
+    v_parts_before jsonb := '{}'::jsonb;
+    v_part_var numeric;
+    v_part_counted numeric;
 BEGIN
     SELECT role, name INTO v_role, v_name FROM public.users WHERE id = auth.uid();
     IF v_role IS NULL OR v_role NOT IN ('finance', 'super_admin') THEN
@@ -16652,6 +16964,13 @@ BEGIN
             USING HINT = 'LATE_ENTRY_NOTHING';
     END IF;
 
+    -- MAIN-249: each touched part's difference before, to tell whether it changed.
+    FOR p IN SELECT DISTINCT (x->>'part_id')::uuid AS part_id FROM jsonb_array_elements(v_touched) x LOOP
+        SELECT sum(variance) INTO v_part_var FROM public.stock_audit_items
+        WHERE  audit_id = p_audit_id AND part_id = p.part_id;
+        v_parts_before := v_parts_before || jsonb_build_object(p.part_id::text, coalesce(v_part_var, 0));
+    END LOOP;
+
     -- Each line touched: add it if the part has no line, set Expected, and clear the reasons
     -- and cost per unit where the difference changed (as a corrected sheet does).
     FOR l IN SELECT DISTINCT (x->>'part_id')::uuid AS part_id, x->>'company' AS company
@@ -16692,6 +17011,18 @@ BEGIN
         DELETE FROM public.stock_audit_items
         WHERE  audit_id = p_audit_id AND part_id = l.part_id AND company = l.company
           AND  added_from_late_entry AND late_qty = 0 AND counted_qty = 0;
+    END LOOP;
+
+    -- MAIN-249 (decision 6): a part whose difference changed has its split filled in again.
+    FOR p IN SELECT DISTINCT (x->>'part_id')::uuid AS part_id FROM jsonb_array_elements(v_touched) x LOOP
+        SELECT sum(variance), sum(counted_qty) INTO v_part_var, v_part_counted
+        FROM   public.stock_audit_items
+        WHERE  audit_id = p_audit_id AND part_id = p.part_id;
+        CONTINUE WHEN v_part_counted IS NULL;
+        IF coalesce(v_part_var, 0) <> (v_parts_before->>p.part_id::text)::numeric THEN
+            PERFORM public.stock_audit_fill_split(p_audit_id, p.part_id, v_part_counted,
+                jsonb_build_object('reason', 'late_entries'), true);
+        END IF;
     END LOOP;
 
     RETURN jsonb_build_object('update_id', v_update, 'taken_in', v_in, 'taken_out', v_out);
@@ -31848,6 +32179,14 @@ GRANT ALL ON FUNCTION public.part_picture_where(p_where text) TO service_role;
 
 
 --
+-- Name: FUNCTION part_unused_lots(p_part_id uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.part_unused_lots(p_part_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.part_unused_lots(p_part_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION payment_run_for(p_date date); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -32270,6 +32609,15 @@ GRANT ALL ON FUNCTION public.set_stock_audit_reasons(p_audit_id uuid, p_items js
 
 
 --
+-- Name: FUNCTION set_stock_audit_split(p_audit_id uuid, p_change jsonb); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.set_stock_audit_split(p_audit_id uuid, p_change jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.set_stock_audit_split(p_audit_id uuid, p_change jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.set_stock_audit_split(p_audit_id uuid, p_change jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION set_supplier_credit_days(p_supplier_id uuid, p_days integer); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -32507,6 +32855,14 @@ GRANT ALL ON FUNCTION public.start_stock_audit(p_location_id uuid, p_notes text)
 
 
 --
+-- Name: FUNCTION stock_audit_fill_split(p_audit_id uuid, p_part_id uuid, p_total numeric, p_note jsonb, p_clear_all boolean); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.stock_audit_fill_split(p_audit_id uuid, p_part_id uuid, p_total numeric, p_note jsonb, p_clear_all boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.stock_audit_fill_split(p_audit_id uuid, p_part_id uuid, p_total numeric, p_note jsonb, p_clear_all boolean) TO service_role;
+
+
+--
 -- Name: TABLE stock_audit_items; Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -32525,12 +32881,29 @@ GRANT ALL ON FUNCTION public.stock_audit_item_last_price(i public.stock_audit_it
 
 
 --
+-- Name: FUNCTION stock_audit_write_split(p_audit_id uuid, p_part_id uuid, p_counts jsonb, p_by_hand boolean, p_note jsonb, p_clear_all boolean); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.stock_audit_write_split(p_audit_id uuid, p_part_id uuid, p_counts jsonb, p_by_hand boolean, p_note jsonb, p_clear_all boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.stock_audit_write_split(p_audit_id uuid, p_part_id uuid, p_counts jsonb, p_by_hand boolean, p_note jsonb, p_clear_all boolean) TO service_role;
+
+
+--
 -- Name: FUNCTION stock_company_label(p_company text); Type: ACL; Schema: public; Owner: postgres
 --
 
 GRANT ALL ON FUNCTION public.stock_company_label(p_company text) TO anon;
 GRANT ALL ON FUNCTION public.stock_company_label(p_company text) TO authenticated;
 GRANT ALL ON FUNCTION public.stock_company_label(p_company text) TO service_role;
+
+
+--
+-- Name: FUNCTION stock_company_short_label(p_company text); Type: ACL; Schema: public; Owner: postgres
+--
+
+GRANT ALL ON FUNCTION public.stock_company_short_label(p_company text) TO anon;
+GRANT ALL ON FUNCTION public.stock_company_short_label(p_company text) TO authenticated;
+GRANT ALL ON FUNCTION public.stock_company_short_label(p_company text) TO service_role;
 
 
 --
