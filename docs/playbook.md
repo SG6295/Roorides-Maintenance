@@ -107,6 +107,8 @@ Shipped work is undone only by a revert PR the owner merges, never by resetting 
 - **One writer.** Only the lead chat edits the canvas. A change made by Claude inside the page doesn't know this chat's history, so the lead checks it and keeps or undoes it, saying which (a bulky chart added from the page, 31 Dec).
 - **Connection.** The lead reconnects to the canvas at the start of each session. If the connection drops, it tells the owner to type "check comments" in chat. If the canvas itself is lost, the guide file holds every decision.
 - **Pointers** give the canvas link and the exact section heading (owner unsure which page, 30 Dec).
+- **Cold review before showing.** A fresh helper reads any finished document (Playbook, ticket, deck) against its sources before the owner sees it, as the build-readiness check does for plans (Playbook draft shown with gaps, 31 Dec).
+- **Answer the original request.** Before refining something another chat or the page made, re-read what the owner asked for and answer that (scope chart, 31 Dec).
 
 ## 6. The stages
 
