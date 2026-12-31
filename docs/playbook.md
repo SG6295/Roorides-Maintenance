@@ -330,7 +330,7 @@ flowchart TB
 | Pilot on Inspections, Tasks and Service Schedule, then a Playbook review from what it teaches | owner, 31 Dec |
 | Stage names 1 Discover … 13 Retro, with "3 Sign-off" | owner, 31 Dec |
 | One Part on staging at a time | owner, 31 Dec |
-| A `tidy` item in every 10th PR, starting with PR #110 | owner, 31 Dec |
+| A `tidy` item in every 10th PR, starting with PR #120 (#110 is this Playbook's own docs PR) | owner, 31 Dec |
 | Measures in every PR description | owner, 31 Dec |
 | Won't Do status with a reason comment | owner, 30 Dec |
 | "Introduced in" as a Bug field | owner, 26 Dec |
