@@ -327,12 +327,12 @@ flowchart TB
 | Decision | Settled |
 |---|---|
 | One lead chat, helpers in worktrees, a canvas per epic, replacing the coordinating chat and Part chats | owner, 30 Dec |
-| Pilot on Inspections, Tasks and Service Schedule, then a Playbook review from what it teaches | recommended, owner to confirm |
-| Stage names 1 Discover … 13 Retro, with "3 Sign-off" | recommended, owner to confirm |
-| One Part on staging at a time | recommended, owner to confirm |
-| A `tidy` item in every 10th PR | recommended, owner to confirm |
-| Measures in every PR description | recommended, owner to confirm |
+| Pilot on Inspections, Tasks and Service Schedule, then a Playbook review from what it teaches | owner, 31 Dec |
+| Stage names 1 Discover … 13 Retro, with "3 Sign-off" | owner, 31 Dec |
+| One Part on staging at a time | owner, 31 Dec |
+| A `tidy` item in every 10th PR, starting with PR #110 | owner, 31 Dec |
+| Measures in every PR description | owner, 31 Dec |
 | Won't Do status with a reason comment | owner, 30 Dec |
 | "Introduced in" as a Bug field | owner, 26 Dec |
-| Retire the memory notes this Playbook replaces. Keep the product decisions, the test logins and the column-names habit | recommended, owner to confirm |
-| Stage skills (`/ticket`, `/plan` …) are added in a follow-up commit, once this text is approved | recommended, owner to confirm |
+| Claude's process memory notes are kept for now, and re-checked against this Playbook at its first review | owner, 31 Dec |
+| Stage skills (`/ticket`, `/plan` …) are added in a follow-up commit | owner, 31 Dec |
